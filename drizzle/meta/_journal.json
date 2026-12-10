@@ -22,6 +22,20 @@
       "when": 1796944492869,
       "tag": "0002_schema_league",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796944588822,
+      "tag": "0003_pgvector",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796944591853,
+      "tag": "0004_schema_discord_gogo",
+      "breakpoints": true
     }
   ]
 }
