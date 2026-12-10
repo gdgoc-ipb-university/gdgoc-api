@@ -67,3 +67,76 @@ export const gogoTeachers = pgTable("gogo_teachers", {
   convexIndex("gogo_teachers", "by_removed", t, t.removedAt),
 ]);
 
+export const gogoChannels = pgTable("gogo_channels", {
+  ...system,
+  channelId: text().notNull(),
+  name: text().notNull(),
+  category: text(),
+  position: doublePrecision().notNull(),
+  envChat: boolean().notNull(),
+  gone: boolean().notNull(),
+  goneAt: doublePrecision(),
+  reads: boolean().notNull(),
+  chimes: boolean().notNull(),
+  liveliness: text({ enum: gogoLivelinesses }).notNull(),
+  paused: boolean().notNull(),
+  pausedUntil: doublePrecision(),
+  version: doublePrecision().notNull(),
+  updatedAt: doublePrecision().notNull(),
+}, (t) => [
+  convexIndex("gogo_channels", "by_channel", t, t.channelId),
+  convexIndex("gogo_channels", "by_version", t, t.version),
+  oneOf("gogo_channels", t.liveliness, gogoLivelinesses),
+]);
+
+export const gogoActivity = pgTable("gogo_activity", {
+  ...system,
+  day: text().notNull(),
+  channelId: text().notNull(),
+  answers: doublePrecision().notNull(),
+  chimeIns: doublePrecision().notNull(),
+  reactions: doublePrecision().notNull(),
+  requests: doublePrecision().notNull(),
+  limited: doublePrecision().notNull(),
+  learned: doublePrecision().notNull(),
+  costMicroUsd: doublePrecision().notNull(),
+  updatedAt: doublePrecision().notNull(),
+}, (t) => [convexIndex("gogo_activity", "by_day", t, t.day, t.channelId)]);
+
+export const gogoDays = pgTable("gogo_days", {
+  ...system,
+  day: text().notNull(),
+  limits: jsonb().notNull().$type<{ answers: GogoLimit; chimeIns: GogoLimit; digests: GogoLimit; triage: GogoLimit }>(),
+  updatedAt: doublePrecision().notNull(),
+}, (t) => [convexIndex("gogo_days", "by_day", t, t.day)]);
+
+export const gogoAudit = pgTable("gogo_audit", {
+  ...system,
+  at: doublePrecision().notNull(),
+  via: text({ enum: gogoVias }).notNull(),
+  actorId: text(),
+  discordId: text(),
+  action: text({ enum: gogoActions }).notNull(),
+  target: text().notNull(),
+  detail: text(),
+}, (t) => [
+  convexIndex("gogo_audit", "by_at", t, t.at),
+  oneOf("gogo_audit", t.via, gogoVias),
+  oneOf("gogo_audit", t.action, gogoActions),
+]);
+
+export const gogoState = pgTable("gogo_state", {
+  ...system,
+  version: doublePrecision().notNull(),
+  floor: doublePrecision().notNull(),
+  channelsConfigured: boolean().notNull(),
+  importedAt: doublePrecision(),
+  storeId: text(),
+});
+
+export const gogoRequests = pgTable("gogo_requests", {
+  ...system,
+  tokens: doublePrecision().notNull(),
+  tokensAt: doublePrecision().notNull(),
+  lastSeenAt: doublePrecision(),
+});
