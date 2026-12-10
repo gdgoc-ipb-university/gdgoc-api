@@ -51,6 +51,12 @@ docker run -d --name gdgoc-api-pg -p 55432:5432 \
 export DATABASE_URL=postgres://gdgoc:gdgoc@127.0.0.1:55432/gdgoc
 ```
 
+After changing a table in `src/db/schema/`, generate its migration and commit it with the change:
+
+```bash
+bun run db:generate   # writes drizzle/NNNN_*.sql; the tests apply every migration to a fresh database per test file
+```
+
 Run the API:
 
 ```bash
