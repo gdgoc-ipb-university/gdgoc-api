@@ -147,3 +147,70 @@ export const submissionFiles = pgTable("submission_files", {
   convexIndex("submission_files", "by_assignment", t, t.assignmentId),
 ]);
 
+export const assignmentFlags = pgTable("assignment_flags", {
+  ...system,
+  assignmentId: text().notNull(),
+  flag: text().notNull(),
+  updatedAt: doublePrecision().notNull(),
+  updatedBy: text().notNull(),
+}, (t) => [convexIndex("assignment_flags", "by_assignment", t, t.assignmentId)]);
+
+export const flagSolves = pgTable("flag_solves", {
+  ...system,
+  assignmentId: text().notNull(),
+  ownerId: text().notNull(),
+  points: doublePrecision().notNull(),
+  place: doublePrecision().notNull(),
+  solvedAt: doublePrecision().notNull(),
+}, (t) => [
+  convexIndex("flag_solves", "by_assignment", t, t.assignmentId, t.solvedAt),
+  convexIndex("flag_solves", "by_assignment_owner", t, t.assignmentId, t.ownerId),
+  convexIndex("flag_solves", "by_owner", t, t.ownerId),
+]);
+
+export const flagBoard = pgTable("flag_board", {
+  ...system,
+  players: doublePrecision().notNull(),
+  solves: doublePrecision().notNull(),
+  builtAt: doublePrecision().notNull(),
+});
+
+export const flagBoardRanks = pgTable("flag_board_ranks", {
+  ...system,
+  ownerId: text().notNull(),
+  rank: doublePrecision().notNull(),
+  name: text().notNull(),
+  points: doublePrecision().notNull(),
+  tasks: doublePrecision().notNull(),
+  firstBloods: doublePrecision().notNull(),
+  reachedAt: doublePrecision().notNull(),
+}, (t) => [
+  convexIndex("flag_board_ranks", "by_owner", t, t.ownerId),
+  convexIndex("flag_board_ranks", "by_rank", t, t.rank),
+]);
+
+export const flagTaskStats = pgTable("flag_task_stats", {
+  ...system,
+  assignmentId: text().notNull(),
+  solves: doublePrecision().notNull(),
+  firstBlood: jsonb().$type<{ ownerId: string; name: string }>(),
+}, (t) => [convexIndex("flag_task_stats", "by_assignment", t, t.assignmentId)]);
+
+export const flagBoardState = pgTable("flag_board_state", {
+  ...system,
+  pendingAt: doublePrecision(),
+});
+
+export const flagAttempts = pgTable("flag_attempts", {
+  ...system,
+  assignmentId: text().notNull(),
+  ownerId: text().notNull(),
+  wrong: doublePrecision().notNull(),
+  lastWrongAt: doublePrecision().notNull(),
+  tokens: doublePrecision().notNull(),
+  tokensAt: doublePrecision().notNull(),
+}, (t) => [
+  convexIndex("flag_attempts", "by_assignment_owner", t, t.assignmentId, t.ownerId),
+  convexIndex("flag_attempts", "by_owner", t, t.ownerId),
+]);
+
