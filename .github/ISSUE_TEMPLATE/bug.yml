@@ -1,0 +1,52 @@
+name: Bug
+description: A route, job or live update does not behave as documented.
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Do not include names, emails, tokens, keys or anything personal; describe the situation instead.
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: Route, job or WebSocket topic, e.g. `POST /league/payments/ngonlenin`
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Sign in as a participant
+        2. Call ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: The response or log line, with personal data removed.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Landing & 3D
+        - Bogor Run
+        - Dashboard
+        - Tugas & penilaian
+        - Apresiasi
+        - Anggota & akses
+        - Program
+        - Infra & DevEx
+        - Docs
