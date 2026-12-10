@@ -64,6 +64,92 @@ export const memberOprec = pgTable("member_oprec", {
   updatedAt: doublePrecision().notNull(),
 });
 
+export const roles = pgTable("roles", {
+  ...system,
+  name: text().notNull(),
+  description: text().notNull(),
+  permissions: text().array().notNull(),
+  tagDivision: text(),
+  system: text(),
+  updatedAt: doublePrecision().notNull(),
+  updatedBy: text().notNull(),
+}, (t) => [
+  convexIndex("roles", "by_system", t, t.system),
+  convexIndex("roles", "by_tag_division", t, t.tagDivision),
+]);
+
+export const roleAssignments = pgTable("role_assignments", {
+  ...system,
+  ownerId: text().notNull(),
+  roleId: text().notNull(),
+  assignedBy: text().notNull(),
+  assignedAt: doublePrecision().notNull(),
+}, (t) => [
+  convexIndex("role_assignments", "by_owner", t, t.ownerId, t.roleId),
+  convexIndex("role_assignments", "by_role", t, t.roleId),
+]);
+
+export const viewAs = pgTable("view_as", {
+  ...system,
+  sessionId: text().notNull(),
+  actorId: text().notNull(),
+  mode: text({ enum: viewAsModes }).notNull(),
+  targetId: text(),
+  roleId: text(),
+  detail: text().notNull(),
+  reason: text().notNull(),
+  startedAt: doublePrecision().notNull(),
+  expiresAt: doublePrecision().notNull(),
+}, (t) => [
+  convexIndex("view_as", "by_session", t, t.sessionId),
+  oneOf("view_as", t.mode, viewAsModes),
+]);
+
+export const accessLog = pgTable("access_log", {
+  ...system,
+  at: doublePrecision().notNull(),
+  actorId: text().notNull(),
+  targetId: text().notNull(),
+  change: text({ enum: accessChanges }).notNull(),
+  from: text().notNull(),
+  to: text().notNull(),
+  assignmentId: text(),
+  cohortId: text(),
+  enrolmentId: text(),
+  gatheringId: text(),
+  roleId: text(),
+  detail: text(),
+  viewAs: jsonb().$type<{ id: string; targetId: string; detail: string }>(),
+}, (t) => [
+  convexIndex("access_log", "by_at", t, t.at),
+  convexIndex("access_log", "by_target", t, t.targetId, t.at),
+  oneOf("access_log", t.change, accessChanges),
+]);
+
+export const incidentAlerts = pgTable("incident_alerts", {
+  ...system,
+  key: text().notNull(),
+  lastPostedAt: doublePrecision().notNull(),
+  suppressed: doublePrecision().notNull(),
+  ips: text().array(),
+}, (t) => [convexIndex("incident_alerts", "by_key", t, t.key)]);
+
+/** How many rows of each kind went with a deleted account; the optional kinds were added later, so older rows lack them. */
+export type AccountDeletionCounts = {
+  appreciations: number; appreciationReviews: number; submissions: number; submissionReviews: number; files: number;
+  gameRuns: number; gameBests: number; reviewerGrants: number; sessions: number; accounts: number;
+  enrolments?: number; mentorGrants?: number; cards?: number; checkIns?: number; helperGrants?: number;
+  techSupportRequests?: number; photos?: number; leagueTeams?: number; flagSolves?: number; flagAttempts?: number;
+  discordLinks?: number; leagueParticipants?: number; roleAssignments?: number;
+};
+
+export const accountDeletions = pgTable("account_deletions", {
+  ...system,
+  deletedAt: doublePrecision().notNull(),
+  deletedBy: text().notNull(),
+  counts: jsonb().notNull().$type<AccountDeletionCounts>(),
+}, (t) => [convexIndex("account_deletions", "by_deleted", t, t.deletedAt)]);
+
 export const memberCards = pgTable("member_cards", {
   ...system,
   ownerId: text().notNull(),
