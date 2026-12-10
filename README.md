@@ -71,7 +71,13 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 
 | Variable | Used by | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | API, worker, tests | Postgres connection string |
+| `DATABASE_URL` | API, worker, tests | Postgres connection string. Required |
+| `SITE_URL` | API | Where sign-in starts and Google returns: the site, which forwards `/api/auth` here (`https://www.gdgocipb.com`). Required |
+| `LEAGUE_URL` | API | Tech League's host, trusted as a sign-in origin (`https://league.gdgocipb.com`) |
+| `AUTH_COOKIE_DOMAIN` | API | Parent domain for the auth cookies, so one login covers both hosts (`gdgocipb.com`) |
+| `BETTER_AUTH_SECRET` | API | Signs cookies, encrypts OAuth tokens; production's value, or every member is signed out. A secret, required |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | API | Google sign-in, set together. The secret is a secret |
+| `AUTH_FORWARD_KEY` | API | Shared with gdgoc-web's `/api/auth` forward so the member's IP it sends is believed. A secret |
 | `API_URL` | API | Its public origin, as incident alerts name it (`https://api.gdgocipb.com`) |
 | `INCIDENT_WEBHOOK_URL` | API | Discord webhook of the incident channel; unset turns alerts off. A secret |
 | `PORT` | API | Port on 127.0.0.1, default 3340 |
