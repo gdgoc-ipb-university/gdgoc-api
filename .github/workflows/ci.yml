@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # The name is the required status check on main; keep it in step with the ruleset.
+    name: Lint, typecheck and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: gdgoc
+          POSTGRES_PASSWORD: gdgoc
+          POSTGRES_DB: gdgoc
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U gdgoc" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://gdgoc:gdgoc@127.0.0.1:5432/gdgoc
+    steps:
+      # A change that only touches Markdown files and docs/ skips the rest, as in gdgoc-web: nothing in the app or the
+      # tests reads them. The job still reports success, so the required check passes.
+      - name: Find what changed
+        id: changes
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const docs = (path) => path.endsWith(".md") || path.startsWith("docs/");
+            const paths = (files) => files.flatMap((file) => [file.filename, file.previous_filename].filter(Boolean));
+            let files = null;
+            if (context.eventName === "pull_request") {
+              files = await github.paginate(
+                github.rest.pulls.listFiles,
+                { ...context.repo, pull_number: context.payload.pull_request.number, per_page: 100 },
+                (response) => paths(response.data),
+              );
+            } else if (context.payload.before && !/^0+$/.test(context.payload.before)) {
+              const { data } = await github.rest.repos.compareCommitsWithBasehead({ ...context.repo, basehead: `${context.payload.before}...${context.payload.after}` });
+              // The compare API lists at most 300 files; past that, run everything.
+              if (data.files.length < 300) files = paths(data.files);
+            }
+            const code = !files || files.length === 0 || files.some((path) => !docs(path));
+            core.info(files ? `${files.length} changed paths; ${code ? "running" : "docs only, skipping the rest"}.` : "Changed files unknown; running everything.");
+            core.setOutput("code", String(code));
+
+      - if: steps.changes.outputs.code == 'true'
+        uses: actions/checkout@v5
+
+      # Version from "packageManager" in package.json.
+      - if: steps.changes.outputs.code == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - if: steps.changes.outputs.code == 'true'
+        run: bun install --frozen-lockfile
+
+      - name: Lint and typecheck
+        if: steps.changes.outputs.code == 'true'
+        run: bun run check
+
+      - name: Shared code matches gdgoc-web
+        if: steps.changes.outputs.code == 'true'
+        run: bun run drift
+
+      - name: Test
+        if: steps.changes.outputs.code == 'true'
+        run: bun test
