@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { type TestDatabase, testDatabase } from "../../../test/db";
-import { authSession, authUser } from "./auth";
+import { authAccount, authSession, authUser } from "./auth";
 
 let t: TestDatabase;
 beforeAll(async () => {
@@ -25,5 +25,12 @@ describe("Better Auth's tables", () => {
     await t.db.insert(authSession).values({ id: "s1", ...session });
     await expect(Promise.resolve(t.db.insert(authSession).values({ id: "s2", ...session })))
       .rejects.toMatchObject({ cause: { constraint: "auth_session_token" } });
+  });
+
+  it("refuse a second account for the same provider identity, which two members linking one Discord account at once would make", async () => {
+    const account = { providerId: "discord", accountId: "111", createdAt: now, updatedAt: now };
+    await t.db.insert(authAccount).values({ id: "a1", userId: "k57a9x2m4q8w1e3r5t7y9u0i2o4p6a8s", ...account });
+    await expect(Promise.resolve(t.db.insert(authAccount).values({ id: "a2", userId: "someone-else", ...account })))
+      .rejects.toMatchObject({ cause: { constraint: "auth_account_provider_id_account_id" } });
   });
 });

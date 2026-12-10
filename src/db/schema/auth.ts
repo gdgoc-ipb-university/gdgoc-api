@@ -50,7 +50,9 @@ export const authAccount = pgTable("auth_account", {
   createdAt: at().notNull(),
   updatedAt: at().notNull(),
 }, (t) => [
-  index("auth_account_account_id_provider_id").on(t.accountId, t.providerId),
+  // One account per provider identity. Better Auth checks it before linking, but two members linking the same Discord
+  // account at once both pass that check; this settles the race in Postgres (#3). The component held no duplicates.
+  uniqueIndex("auth_account_provider_id_account_id").on(t.providerId, t.accountId),
   index("auth_account_provider_id_user_id").on(t.providerId, t.userId),
   index("auth_account_user_id").on(t.userId),
 ]);
