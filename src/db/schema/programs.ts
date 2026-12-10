@@ -214,3 +214,62 @@ export const flagAttempts = pgTable("flag_attempts", {
   convexIndex("flag_attempts", "by_owner", t, t.ownerId),
 ]);
 
+export const cohorts = pgTable("cohorts", {
+  ...system,
+  slug: text().notNull(),
+  name: text().notNull(),
+  roles: jsonb().notNull().$type<{ key: string; name: string }[]>(),
+  status: text({ enum: cohortStatuses }).notNull(),
+  attendanceTarget: doublePrecision(),
+  createdBy: text().notNull(),
+  createdAt: doublePrecision().notNull(),
+  updatedAt: doublePrecision().notNull(),
+}, (t) => [
+  convexIndex("cohorts", "by_slug", t, t.slug),
+  oneOf("cohorts", t.status, cohortStatuses),
+]);
+
+export const enrolments = pgTable("enrolments", {
+  ...system,
+  cohortId: text().notNull(),
+  email: text().notNull(),
+  name: text().notNull(),
+  role: text().notNull(),
+  ownerId: text(),
+  claimedAt: doublePrecision(),
+  status: text({ enum: ["active", "withdrawn"] }).notNull(),
+  teamId: text(),
+  importedAt: doublePrecision().notNull(),
+  importedBy: text().notNull(),
+  withdrawnAt: doublePrecision(),
+  withdrawnBy: text(),
+}, (t) => [
+  convexIndex("enrolments", "by_cohort_email", t, t.cohortId, t.email),
+  convexIndex("enrolments", "by_email", t, t.email),
+  convexIndex("enrolments", "by_owner", t, t.ownerId),
+  convexIndex("enrolments", "by_cohort_role", t, t.cohortId, t.role),
+  convexIndex("enrolments", "by_team", t, t.teamId),
+  oneOf("enrolments", t.status, ["active", "withdrawn"]),
+]);
+
+export const teams = pgTable("teams", {
+  ...system,
+  cohortId: text().notNull(),
+  name: text().notNull(),
+  createdBy: text().notNull(),
+  createdAt: doublePrecision().notNull(),
+  updatedAt: doublePrecision().notNull(),
+}, (t) => [convexIndex("teams", "by_cohort", t, t.cohortId)]);
+
+export const cohortMentors = pgTable("cohort_mentors", {
+  ...system,
+  cohortId: text().notNull(),
+  ownerId: text().notNull(),
+  role: text().notNull(),
+  addedBy: text().notNull(),
+  addedAt: doublePrecision().notNull(),
+}, (t) => [
+  convexIndex("cohort_mentors", "by_owner_cohort", t, t.ownerId, t.cohortId),
+  convexIndex("cohort_mentors", "by_cohort_role", t, t.cohortId, t.role),
+]);
+
