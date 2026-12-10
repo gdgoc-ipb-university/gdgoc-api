@@ -1,5 +1,5 @@
 {
-  "id": "14049885-f003-41c2-b9fd-9fc4278efc33",
+  "id": "40e4e174-47c5-4759-853b-9e2f7e2fb9f1",
   "prevId": "4e9f2c68-cd42-499f-b69f-9f966f77b5a4",
   "version": "7",
   "dialect": "postgresql",
@@ -88,23 +88,23 @@
         }
       },
       "indexes": {
-        "auth_account_account_id_provider_id": {
-          "name": "auth_account_account_id_provider_id",
+        "auth_account_provider_id_account_id": {
+          "name": "auth_account_provider_id_account_id",
           "columns": [
-            {
-              "expression": "account_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "provider_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
+            },
+            {
+              "expression": "account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
             }
           ],
-          "isUnique": false,
+          "isUnique": true,
           "concurrently": false,
           "method": "btree",
           "with": {}

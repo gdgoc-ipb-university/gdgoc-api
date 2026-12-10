@@ -51,7 +51,7 @@ CREATE TABLE "auth_verification" (
 	"updated_at" timestamp with time zone NOT NULL
 );
 --> statement-breakpoint
-CREATE INDEX "auth_account_account_id_provider_id" ON "auth_account" USING btree ("account_id","provider_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "auth_account_provider_id_account_id" ON "auth_account" USING btree ("provider_id","account_id");--> statement-breakpoint
 CREATE INDEX "auth_account_provider_id_user_id" ON "auth_account" USING btree ("provider_id","user_id");--> statement-breakpoint
 CREATE INDEX "auth_account_user_id" ON "auth_account" USING btree ("user_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "auth_rate_limit_key" ON "auth_rate_limit" USING btree ("key");--> statement-breakpoint
