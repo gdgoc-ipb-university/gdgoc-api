@@ -273,3 +273,63 @@ export const cohortMentors = pgTable("cohort_mentors", {
   convexIndex("cohort_mentors", "by_cohort_role", t, t.cohortId, t.role),
 ]);
 
+export const gatherings = pgTable("gatherings", {
+  ...system,
+  title: text().notNull(),
+  startsAt: doublePrecision().notNull(),
+  endsAt: doublePrecision().notNull(),
+  venue: text().notNull(),
+  audience: text().array().notNull().$type<(typeof memberTypes)[number][]>(),
+  status: text({ enum: gatheringStatuses }).notNull(),
+  helpers: text().array().notNull(),
+  createdBy: text().notNull(),
+  createdAt: doublePrecision().notNull(),
+  updatedAt: doublePrecision().notNull(),
+}, (t) => [
+  convexIndex("gatherings", "by_starts", t, t.startsAt),
+  convexIndex("gatherings", "by_status", t, t.status, t.startsAt),
+  oneOf("gatherings", t.status, gatheringStatuses),
+  everyOf("gatherings", t.audience, memberTypes),
+]);
+
+export const checkIns = pgTable("check_ins", {
+  ...system,
+  gatheringId: text().notNull(),
+  ownerId: text().notNull(),
+  checkedInAt: doublePrecision().notNull(),
+  checkedInBy: text().notNull(),
+  method: text({ enum: ["scan", "manual"] }).notNull(),
+  outsideAudience: boolean().notNull(),
+}, (t) => [
+  convexIndex("check_ins", "by_gathering_owner", t, t.gatheringId, t.ownerId),
+  convexIndex("check_ins", "by_owner", t, t.ownerId, t.checkedInAt),
+  oneOf("check_ins", t.method, ["scan", "manual"]),
+]);
+
+export const techSupportRequests = pgTable("tech_support_requests", {
+  ...system,
+  ownerId: text().notNull(),
+  competition: text().notNull(),
+  competitionUrl: text().notNull(),
+  deadline: text().notNull(),
+  participation: text({ enum: ["team", "solo"] }).notNull(),
+  teamName: text(),
+  helpKinds: text().array().notNull(),
+  progress: text().notNull(),
+  progressDoc: text(),
+  status: text({ enum: techSupportStatuses }).notNull(),
+  whatsapp: text(),
+  discord: text(),
+  mentorName: text(),
+  note: text(),
+  submittedAt: doublePrecision().notNull(),
+  updatedAt: doublePrecision().notNull(),
+  matchedAt: doublePrecision(),
+  closedAt: doublePrecision(),
+  handledBy: text(),
+}, (t) => [
+  convexIndex("tech_support_requests", "by_owner", t, t.ownerId, t.submittedAt),
+  convexIndex("tech_support_requests", "by_submitted", t, t.submittedAt),
+  oneOf("tech_support_requests", t.participation, ["team", "solo"]),
+  oneOf("tech_support_requests", t.status, techSupportStatuses),
+]);
