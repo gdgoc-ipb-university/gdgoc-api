@@ -51,7 +51,13 @@ docker run -d --name gdgoc-api-pg -p 55432:5432 \
 export DATABASE_URL=postgres://gdgoc:gdgoc@127.0.0.1:55432/gdgoc
 ```
 
-Running the server and the worker locally is documented here when #2 adds them.
+Run the API:
+
+```bash
+bun run dev     # restarts on change; http://127.0.0.1:3340/health, the API spec at /openapi
+```
+
+The worker's command comes with [#5](https://github.com/gdgoc-ipb-university/gdgoc-api/issues/5).
 
 ## Environment variables
 
@@ -60,6 +66,7 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | Variable | Used by | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | API, worker, tests | Postgres connection string |
+| `PORT` | API | Port on 127.0.0.1, default 3340 |
 
 ## Deployment
 
