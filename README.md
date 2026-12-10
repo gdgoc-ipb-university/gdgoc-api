@@ -1,2 +1,74 @@
 # gdgoc-api
-API gdgocipb.com dan league.gdgocipb.com: Elysia di Bun dengan Postgres.
+
+The backend of [gdgocipb.com](https://www.gdgocipb.com) and [league.gdgocipb.com](https://league.gdgocipb.com): sign-in, members, programs, Challenge, Tech League registration and payments, Discord linking, and the API the chapter's Discord bot reads. The frontend lives in [gdgoc-web](https://github.com/gdgoc-ipb-university/gdgoc-web).
+
+**Status: being built.** Production still runs on Convex from `gdgoc-web/convex/`. This repository replaces it under epic [E20](https://github.com/gdgoc-ipb-university/gdgoc-web/issues/846), decided in [gdgoc-web ADR 0025](https://github.com/gdgoc-ipb-university/gdgoc-web/blob/main/docs/decisions/0025-backend-on-elysia-bun-postgres.md). Production switches over in one scripted night once every check in the epic's gate holds.
+
+## Tech stack
+
+| Part | Choice |
+| --- | --- |
+| Runtime | [Bun](https://bun.sh) |
+| HTTP and WebSockets | [Elysia](https://elysiajs.com) |
+| Database | PostgreSQL 17 with `pgvector` and `pg_trgm` |
+| Schema and migrations | [Drizzle](https://orm.drizzle.team) |
+| Jobs and crons | [pg-boss](https://github.com/timgit/pg-boss), in a separate worker process |
+| Sign-in | [Better Auth](https://www.better-auth.com) with cookie sessions, shared with `www` and `league` |
+| Files | Cloudflare R2, presigned uploads and downloads |
+| Frontend types | [Eden Treaty](https://elysiajs.com/eden/treaty/overview), from the `App` type in `packages/shared` |
+
+## Layout
+
+```text
+src/               the Elysia app: app.ts, modules/<name>/, auth/, live/, jobs/
+packages/shared/   rules shared with gdgoc-web, and the API's type for Eden Treaty
+drizzle/           schema and migrations
+tools/             convert (Convex export to Postgres), compare, delta, cutover.sh
+deploy/            systemd units and the deploy script
+test/              helpers for bun test against Postgres
+docs/              architecture, decisions
+```
+
+The layout fills in as the sub-issues of E20 land; [#2](https://github.com/gdgoc-ipb-university/gdgoc-api/issues/2) lays the foundation.
+
+## Setup and run
+
+You need Bun 1.4 or newer and Docker (for a local Postgres).
+
+```bash
+bun install
+bun run check   # ESLint, then TypeScript
+bun test        # needs DATABASE_URL pointing at a Postgres 17 database
+```
+
+A local database:
+
+```bash
+docker run -d --name gdgoc-api-pg -p 55432:5432 \
+  -e POSTGRES_USER=gdgoc -e POSTGRES_PASSWORD=gdgoc -e POSTGRES_DB=gdgoc \
+  pgvector/pgvector:pg17
+export DATABASE_URL=postgres://gdgoc:gdgoc@127.0.0.1:55432/gdgoc
+```
+
+Running the server and the worker locally is documented here when #2 adds them.
+
+## Environment variables
+
+Every pull request that adds a variable adds its row here, and says in its "Deployment prerequisites" where it must be set. Never commit a value: `.env` files are ignored, and production secrets live on the hosts only.
+
+| Variable | Used by | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | API, worker, tests | Postgres connection string |
+
+## Deployment
+
+Production deploys from `release` and staging from `main`, each by a timer on its host that builds, migrates, switches and health-checks, with a switch back on failure ([#17](https://github.com/gdgoc-ipb-university/gdgoc-api/issues/17)):
+
+- **Production:** `aws-dev`, the VM that runs production's Convex backend today, reached at `api.gdgocipb.com` (and at `convex-site.gdgocipb.com` from the switch on).
+- **Staging:** Evergarden OCI, called by the staging frontend at `www.gdgocipb.space`.
+
+Releasing is a `main` → `release` pull request merged with a merge commit, only when the maintainer asks.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before your first pull request: issue and approach comment first, `feature/`, `fix/` or `chore/` branches, small Conventional Commits, pull requests under about 500 lines. Architecture is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), decisions in [docs/decisions/](docs/decisions/README.md).
