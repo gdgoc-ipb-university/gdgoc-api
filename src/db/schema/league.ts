@@ -82,3 +82,58 @@ export const leagueParticipants = pgTable("league_participants", {
   oneOf("league_participants", t.institutionKind, institutionKinds),
 ]);
 
+export const leaguePayments = pgTable("league_payments", {
+  ...system,
+  teamId: text().notNull(),
+  season: text().notNull(),
+  reference: text().notNull(),
+  status: text({ enum: leaguePaymentStatuses }).notNull(),
+  method: text({ enum: leaguePaymentMethods }).notNull(),
+  bank: text(),
+  amount: doublePrecision().notNull(),
+  price: doublePrecision(),
+  fee: doublePrecision(),
+  wave: text({ enum: leagueWaves }).notNull(),
+  paymentTransactionId: text(),
+  qrCode: text(),
+  vaNumber: text(),
+  paymentUrl: text(),
+  expiresAt: doublePrecision(),
+  startedBy: text().notNull(),
+  createdAt: doublePrecision().notNull(),
+  updatedAt: doublePrecision().notNull(),
+  checkedAt: doublePrecision(),
+  error: text(),
+  paidAt: doublePrecision(),
+  confirmedVia: text({ enum: leaguePaymentVias }),
+  confirmedBy: text(),
+  reason: text(),
+}, (t) => [
+  convexIndex("league_payments", "by_team", t, t.teamId, t.createdAt),
+  convexIndex("league_payments", "by_transaction", t, t.paymentTransactionId),
+  convexIndex("league_payments", "by_reference", t, t.reference),
+  convexIndex("league_payments", "by_status", t, t.status, t.expiresAt),
+  convexIndex("league_payments", "by_season", t, t.season, t.createdAt),
+  oneOf("league_payments", t.status, leaguePaymentStatuses),
+  oneOf("league_payments", t.method, leaguePaymentMethods),
+  oneOf("league_payments", t.wave, leagueWaves),
+  oneOf("league_payments", t.confirmedVia, leaguePaymentVias),
+]);
+
+export const leaguePaymentEvents = pgTable("league_payment_events", {
+  ...system,
+  paymentTransactionId: text().notNull(),
+  receivedAt: doublePrecision().notNull(),
+  outcome: text({ enum: leaguePaymentOutcomes }).notNull(),
+  paymentId: text(),
+  amount: doublePrecision(),
+  paidAt: doublePrecision(),
+  orderId: text(),
+  readStatus: text(),
+  readAmount: doublePrecision(),
+}, (t) => [
+  convexIndex("league_payment_events", "by_transaction", t, t.paymentTransactionId),
+  convexIndex("league_payment_events", "by_outcome", t, t.outcome, t.receivedAt),
+  oneOf("league_payment_events", t.outcome, leaguePaymentOutcomes),
+]);
+
