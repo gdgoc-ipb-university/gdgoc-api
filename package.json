@@ -4,6 +4,8 @@
   "type": "module",
   "packageManager": "bun@1.4.4",
   "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "check": "bun run lint && bun run typecheck",
@@ -16,5 +18,9 @@
     "eslint": "^9",
     "typescript": "^5",
     "typescript-eslint": "^8.75.0"
+  },
+  "dependencies": {
+    "@elysiajs/openapi": "^1.4.17",
+    "elysia": "^1.4.32"
   }
 }
