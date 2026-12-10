@@ -8,6 +8,13 @@
       "when": 1796944273983,
       "tag": "0000_schema_members",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796944355614,
+      "tag": "0001_schema_programs",
+      "breakpoints": true
     }
   ]
 }
