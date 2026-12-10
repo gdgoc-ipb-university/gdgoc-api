@@ -25,4 +25,10 @@ describe("loadConfig", () => {
   it("names a malformed variable instead of starting", () => {
     expect(() => loadConfig({ PORT: "eighty" })).toThrow('PORT must be a port number, not "eighty"');
   });
+
+  it("refuses a webhook that isn't https without showing its value, which is a secret", () => {
+    const attempt = () => loadConfig({ INCIDENT_WEBHOOK_URL: "http://discord.example/secret-token" });
+    expect(attempt).toThrow("INCIDENT_WEBHOOK_URL must be an https URL");
+    expect(attempt).not.toThrow("secret-token");
+  });
 });

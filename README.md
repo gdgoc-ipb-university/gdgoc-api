@@ -72,6 +72,8 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | Variable | Used by | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | API, worker, tests | Postgres connection string |
+| `API_URL` | API | Its public origin, as incident alerts name it (`https://api.gdgocipb.com`) |
+| `INCIDENT_WEBHOOK_URL` | API | Discord webhook of the incident channel; unset turns alerts off. A secret |
 | `PORT` | API | Port on 127.0.0.1, default 3340 |
 
 ## Deployment
