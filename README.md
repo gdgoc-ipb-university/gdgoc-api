@@ -38,6 +38,7 @@ You need Bun 1.4 or newer and Docker (for a local Postgres).
 ```bash
 bun install
 bun run check   # ESLint, then TypeScript
+bun run drift   # packages/shared still matches gdgoc-web
 bun test        # needs DATABASE_URL pointing at a Postgres 17 database
 ```
 
