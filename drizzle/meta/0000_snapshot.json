@@ -1,5 +1,5 @@
 {
-  "id": "009cb5de-af36-42e0-b139-a5a84e2a02db",
+  "id": "963a8298-5289-43e3-b66f-52904d2a8377",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -708,7 +708,7 @@
               "expression": "completed_at",
               "isExpression": false,
               "asc": true,
-              "nulls": "last"
+              "nulls": "first"
             },
             {
               "expression": "creation_time",
@@ -729,7 +729,7 @@
               "expression": "photo_storage_id",
               "isExpression": false,
               "asc": true,
-              "nulls": "last"
+              "nulls": "first"
             },
             {
               "expression": "creation_time",
@@ -750,7 +750,7 @@
               "expression": "division",
               "isExpression": false,
               "asc": true,
-              "nulls": "last"
+              "nulls": "first"
             },
             {
               "expression": "creation_time",
@@ -1006,7 +1006,7 @@
               "expression": "system",
               "isExpression": false,
               "asc": true,
-              "nulls": "last"
+              "nulls": "first"
             },
             {
               "expression": "creation_time",
@@ -1027,7 +1027,7 @@
               "expression": "tag_division",
               "isExpression": false,
               "asc": true,
-              "nulls": "last"
+              "nulls": "first"
             },
             {
               "expression": "creation_time",

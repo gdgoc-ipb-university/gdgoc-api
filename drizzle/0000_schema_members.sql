@@ -144,12 +144,12 @@ CREATE INDEX "member_cards_by_owner" ON "member_cards" USING btree ("owner_id","
 CREATE INDEX "member_cards_by_token" ON "member_cards" USING btree ("token","creation_time");--> statement-breakpoint
 CREATE INDEX "member_cards_by_number" ON "member_cards" USING btree ("number","creation_time");--> statement-breakpoint
 CREATE INDEX "member_profiles_by_owner" ON "member_profiles" USING btree ("owner_id","creation_time");--> statement-breakpoint
-CREATE INDEX "member_profiles_by_completed" ON "member_profiles" USING btree ("completed_at","creation_time");--> statement-breakpoint
-CREATE INDEX "member_profiles_by_photo" ON "member_profiles" USING btree ("photo_storage_id","creation_time");--> statement-breakpoint
-CREATE INDEX "member_profiles_by_division" ON "member_profiles" USING btree ("division","creation_time");--> statement-breakpoint
+CREATE INDEX "member_profiles_by_completed" ON "member_profiles" USING btree ("completed_at" NULLS FIRST,"creation_time");--> statement-breakpoint
+CREATE INDEX "member_profiles_by_photo" ON "member_profiles" USING btree ("photo_storage_id" NULLS FIRST,"creation_time");--> statement-breakpoint
+CREATE INDEX "member_profiles_by_division" ON "member_profiles" USING btree ("division" NULLS FIRST,"creation_time");--> statement-breakpoint
 CREATE INDEX "member_profiles_search_name" ON "member_profiles" USING gin (to_tsvector('simple', "full_name"));--> statement-breakpoint
 CREATE INDEX "role_assignments_by_owner" ON "role_assignments" USING btree ("owner_id","role_id","creation_time");--> statement-breakpoint
 CREATE INDEX "role_assignments_by_role" ON "role_assignments" USING btree ("role_id","creation_time");--> statement-breakpoint
-CREATE INDEX "roles_by_system" ON "roles" USING btree ("system","creation_time");--> statement-breakpoint
-CREATE INDEX "roles_by_tag_division" ON "roles" USING btree ("tag_division","creation_time");--> statement-breakpoint
+CREATE INDEX "roles_by_system" ON "roles" USING btree ("system" NULLS FIRST,"creation_time");--> statement-breakpoint
+CREATE INDEX "roles_by_tag_division" ON "roles" USING btree ("tag_division" NULLS FIRST,"creation_time");--> statement-breakpoint
 CREATE INDEX "view_as_by_session" ON "view_as" USING btree ("session_id","creation_time");

@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { type AnyPgColumn, check, doublePrecision, index, text } from "drizzle-orm/pg-core";
+import { type AnyPgColumn, check, doublePrecision, type ExtraConfigColumn, index, text } from "drizzle-orm/pg-core";
 import { newId } from "../id";
 
 // How a Convex table becomes a Postgres one (mapping table on #2). The helpers keep all 63 tables to the same rules.
@@ -13,9 +13,15 @@ export const system = {
 /**
  * A Convex index: `<table>_<name>` on its fields, then `creation_time`, which Convex orders every index by last, so
  * ties and pages come out in the same order. Not unique: uniqueness was the code's job, and `write()` still keeps it.
+ * Convex sorts a missing value before every other, and code relies on it (`by_status_due` reads tasks without a
+ * deadline as the range before the dated ones), so an optional field is indexed NULLS FIRST; queries that walk such
+ * an index order it the same way.
  */
-export function convexIndex(table: string, name: string, t: { creationTime: AnyPgColumn }, first: AnyPgColumn, ...rest: AnyPgColumn[]) {
-  return index(`${table}_${name}`).on(first, ...rest, t.creationTime);
+export function convexIndex(
+  table: string, name: string, t: { creationTime: ExtraConfigColumn }, first: ExtraConfigColumn, ...rest: ExtraConfigColumn[]
+) {
+  const [head, ...tail] = [first, ...rest].map((column) => (column.notNull ? column : column.asc().nullsFirst()));
+  return index(`${table}_${name}`).on(head!, ...tail, t.creationTime);
 }
 
 /** A Convex search index: full text with the `simple` configuration (no stemming), as Convex's search had none. */
