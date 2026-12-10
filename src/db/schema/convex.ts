@@ -34,8 +34,19 @@ export function searchIndex(table: string, name: string, column: AnyPgColumn) {
  * The values are this repository's own constants, inlined because a constraint can't take parameters.
  */
 export function oneOf(table: string, column: AnyPgColumn & { name: string }, values: readonly (string | number)[]) {
-  const list = values.map((value) => (typeof value === "number" ? String(value) : `'${value.replaceAll("'", "''")}'`)).join(", ");
-  // `column.name` is still the TypeScript key here; the constraint is named for the Postgres column, as casing makes it.
-  const snake = column.name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
-  return check(`${table}_${snake}_values`, sql`${column} in (${sql.raw(list)})`);
+  return check(`${table}_${snakeName(column)}_values`, sql`${column} in (${sql.raw(literals(values))})`);
+}
+
+/** The same for an array of literals (`v.array(union)`): every element must be one of the values. */
+export function everyOf(table: string, column: AnyPgColumn & { name: string }, values: readonly string[]) {
+  return check(`${table}_${snakeName(column)}_values`, sql`${column} <@ array[${sql.raw(literals(values))}]::text[]`);
+}
+
+function literals(values: readonly (string | number)[]) {
+  return values.map((value) => (typeof value === "number" ? String(value) : `'${value.replaceAll("'", "''")}'`)).join(", ");
+}
+
+// `column.name` is still the TypeScript key here; a constraint is named for the Postgres column, as casing makes it.
+function snakeName(column: { name: string }) {
+  return column.name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 }
