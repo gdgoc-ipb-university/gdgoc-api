@@ -5,5 +5,6 @@ import tseslint from "typescript-eslint";
 export default defineConfig([
   js.configs.recommended,
   ...tseslint.configs.recommended,
-  globalIgnores(["node_modules/**", "drizzle/meta/**"]),
+  // packages/shared/src holds byte-identical copies of gdgoc-web files, linted there under its own config.
+  globalIgnores(["node_modules/**", "drizzle/meta/**", "packages/shared/src/**"]),
 ]);
