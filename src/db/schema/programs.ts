@@ -55,3 +55,95 @@ export const appreciationReviews = pgTable("appreciation_reviews", {
   oneOf("appreciation_reviews", t.status, appreciationStatuses),
 ]);
 
+export const assignments = pgTable("assignments", {
+  ...system,
+  title: text().notNull(),
+  slug: text(),
+  description: text().notNull(),
+  descriptionDoc: text(),
+  dueAt: doublePrecision(),
+  status: text({ enum: assignmentStatuses }).notNull(),
+  revision: doublePrecision().notNull(),
+  createdBy: text().notNull(),
+  createdAt: doublePrecision().notNull(),
+  updatedAt: doublePrecision().notNull(),
+  publishedAt: doublePrecision(),
+  maxScore: doublePrecision(),
+  rubric: jsonb().$type<{ name: string; max: number }[]>(),
+  reviewers: text().array(),
+  audience: text().array().$type<(typeof memberTypes)[number][]>(),
+  cohortId: text(),
+  cohortRoles: text().array(),
+  kind: text({ enum: ["flag"] }),
+  maxPoints: doublePrecision(),
+  minPoints: doublePrecision(),
+  decrement: doublePrecision(),
+}, (t) => [
+  convexIndex("assignments", "by_status_due", t, t.status, t.dueAt),
+  convexIndex("assignments", "by_updated", t, t.updatedAt),
+  convexIndex("assignments", "by_cohort", t, t.cohortId),
+  oneOf("assignments", t.status, assignmentStatuses),
+  oneOf("assignments", t.kind, ["flag"]),
+  everyOf("assignments", t.audience, memberTypes),
+]);
+
+export const assignmentSlugs = pgTable("assignment_slugs", {
+  ...system,
+  slug: text().notNull(),
+  assignmentId: text().notNull(),
+}, (t) => [
+  convexIndex("assignment_slugs", "by_slug", t, t.slug),
+  convexIndex("assignment_slugs", "by_assignment", t, t.assignmentId),
+]);
+
+export const assignmentSubmissions = pgTable("assignment_submissions", {
+  ...system,
+  assignmentId: text().notNull(),
+  ownerId: text().notNull(),
+  answer: text().notNull(),
+  answerDoc: text(),
+  revision: doublePrecision().notNull(),
+  submittedAt: doublePrecision().notNull(),
+  score: doublePrecision(),
+  feedback: text(),
+  feedbackDoc: text(),
+  reviewedAt: doublePrecision(),
+  reviewedBy: text(),
+  breakdown: jsonb().$type<RubricBreakdown>(),
+  revisionRequestedAt: doublePrecision(),
+}, (t) => [
+  convexIndex("assignment_submissions", "by_assignment_owner", t, t.assignmentId, t.ownerId),
+  convexIndex("assignment_submissions", "by_assignment_submitted", t, t.assignmentId, t.submittedAt),
+  convexIndex("assignment_submissions", "by_owner", t, t.ownerId),
+]);
+
+export const submissionReviews = pgTable("submission_reviews", {
+  ...system,
+  submissionId: text().notNull(),
+  assignmentId: text().notNull(),
+  reviewerId: text().notNull(),
+  score: doublePrecision(),
+  breakdown: jsonb().$type<RubricBreakdown>(),
+  feedback: text().notNull(),
+  feedbackDoc: text(),
+  createdAt: doublePrecision().notNull(),
+  revisionRequested: boolean(),
+}, (t) => [convexIndex("submission_reviews", "by_submission", t, t.submissionId, t.createdAt)]);
+
+export const submissionFiles = pgTable("submission_files", {
+  ...system,
+  assignmentId: text().notNull(),
+  ownerId: text().notNull(),
+  storageId: text().notNull(),
+  name: text().notNull(),
+  contentType: text().notNull(),
+  size: doublePrecision().notNull(),
+  createdAt: doublePrecision().notNull(),
+  submissionId: text(),
+}, (t) => [
+  convexIndex("submission_files", "by_storage", t, t.storageId),
+  convexIndex("submission_files", "by_submission", t, t.submissionId, t.createdAt),
+  convexIndex("submission_files", "by_owner_assignment", t, t.ownerId, t.assignmentId),
+  convexIndex("submission_files", "by_assignment", t, t.assignmentId),
+]);
+
