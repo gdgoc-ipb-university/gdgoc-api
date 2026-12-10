@@ -210,3 +210,54 @@ export const leaguePaymentLogTeams = pgTable("league_payment_log_teams", {
   oneOf("league_payment_log_teams", t.lastKind, leaguePaymentLogKinds),
 ]);
 
+export const leagueSubmissions = pgTable("league_submissions", {
+  ...system,
+  teamId: text().notNull(),
+  season: text().notNull(),
+  revision: doublePrecision().notNull(),
+  links: jsonb().notNull().$type<LeagueWorkLinks>(),
+  files: jsonb().notNull().$type<LeagueWorkFiles>(),
+  updatedAt: doublePrecision().notNull(),
+  updatedBy: text().notNull(),
+}, (t) => [convexIndex("league_submissions", "by_team", t, t.teamId)]);
+
+export const leagueSubmissionVersions = pgTable("league_submission_versions", {
+  ...system,
+  teamId: text().notNull(),
+  season: text().notNull(),
+  track: text({ enum: leagueTracks }).notNull(),
+  version: doublePrecision().notNull(),
+  draftRevision: doublePrecision().notNull(),
+  receipt: text().notNull(),
+  links: jsonb().notNull().$type<LeagueWorkLinks>(),
+  files: jsonb().notNull().$type<LeagueWorkFiles>(),
+  submittedAt: doublePrecision().notNull(),
+  submittedBy: text().notNull(),
+  guidebookAccepted: boolean().notNull(),
+}, (t) => [
+  convexIndex("league_submission_versions", "by_team", t, t.teamId, t.version),
+  convexIndex("league_submission_versions", "by_season", t, t.season, t.submittedAt),
+  oneOf("league_submission_versions", t.track, leagueTracks),
+]);
+
+export const leagueUploads = pgTable("league_uploads", {
+  ...system,
+  teamId: text().notNull(),
+  season: text().notNull(),
+  field: text().notNull(),
+  format: text().notNull(),
+  key: text().notNull(),
+  name: text().notNull(),
+  type: text().notNull(),
+  size: doublePrecision().notNull(),
+  status: text({ enum: leagueUploadStatuses }).notNull(),
+  sha256: text(),
+  error: text(),
+  createdBy: text().notNull(),
+  createdAt: doublePrecision().notNull(),
+  checkedAt: doublePrecision(),
+}, (t) => [
+  convexIndex("league_uploads", "by_team", t, t.teamId, t.createdAt),
+  oneOf("league_uploads", t.status, leagueUploadStatuses),
+]);
+
