@@ -15,6 +15,13 @@
       "when": 1796944355614,
       "tag": "0001_schema_programs",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796944492869,
+      "tag": "0002_schema_league",
+      "breakpoints": true
     }
   ]
 }
