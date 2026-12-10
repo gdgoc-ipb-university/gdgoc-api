@@ -1,0 +1,35 @@
+import { sql } from "drizzle-orm";
+import { type AnyPgColumn, check, doublePrecision, index, text } from "drizzle-orm/pg-core";
+import { newId } from "../id";
+
+// How a Convex table becomes a Postgres one (mapping table on #2). The helpers keep all 63 tables to the same rules.
+
+/** Every table's first two columns, as Convex had them: `_id` and `_creationTime` (ms, a float like every number). */
+export const system = {
+  id: text().primaryKey().$defaultFn(newId),
+  creationTime: doublePrecision().notNull().$defaultFn(() => Date.now()),
+};
+
+/**
+ * A Convex index: `<table>_<name>` on its fields, then `creation_time`, which Convex orders every index by last, so
+ * ties and pages come out in the same order. Not unique: uniqueness was the code's job, and `write()` still keeps it.
+ */
+export function convexIndex(table: string, name: string, t: { creationTime: AnyPgColumn }, first: AnyPgColumn, ...rest: AnyPgColumn[]) {
+  return index(`${table}_${name}`).on(first, ...rest, t.creationTime);
+}
+
+/** A Convex search index: full text with the `simple` configuration (no stemming), as Convex's search had none. */
+export function searchIndex(table: string, name: string, column: AnyPgColumn) {
+  return index(`${table}_${name}`).using("gin", sql`to_tsvector('simple', ${column})`);
+}
+
+/**
+ * Convex refused any value outside a union of literals; this CHECK refuses it too. NULL passes, for optional fields.
+ * The values are this repository's own constants, inlined because a constraint can't take parameters.
+ */
+export function oneOf(table: string, column: AnyPgColumn & { name: string }, values: readonly (string | number)[]) {
+  const list = values.map((value) => (typeof value === "number" ? String(value) : `'${value.replaceAll("'", "''")}'`)).join(", ");
+  // `column.name` is still the TypeScript key here; the constraint is named for the Postgres column, as casing makes it.
+  const snake = column.name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+  return check(`${table}_${snake}_values`, sql`${column} in (${sql.raw(list)})`);
+}
