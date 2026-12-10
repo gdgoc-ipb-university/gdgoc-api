@@ -87,4 +87,4 @@ Releasing is a `main` → `release` pull request merged with a merge commit, onl
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before your first pull request: issue and approach comment first, `feature/`, `fix/` or `chore/` branches, small Conventional Commits, pull requests under about 500 lines. Architecture is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), decisions in [docs/decisions/](docs/decisions/README.md).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before your first pull request: issue and approach comment first, `feature/`, `fix/` or `chore/` branches, small Conventional Commits, pull requests under about 500 lines. Architecture is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), decisions in [docs/decisions/](docs/decisions/README.md), and how to port a Convex module in [docs/PORTING.md](docs/PORTING.md).
