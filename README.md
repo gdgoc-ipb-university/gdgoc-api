@@ -93,6 +93,7 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | API | Google sign-in, set together. The secret is a secret |
 | `AUTH_FORWARD_KEY` | API | Shared with gdgoc-web's `/api/auth` forward so the member's IP it sends is believed. A secret |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` | API, worker | Discord linking and the server join; all four or Discord stays off. The secret and token are secrets |
+| `DISCORD_ROLE_IDS` | API, worker | The Discord roles the site manages, as gdgoc-web reads it; the member page says whether the role sync is on |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `LEAGUE_SUBMISSIONS_BUCKET` | API | Private league files: sign five-minute download URLs. Use the deployment’s own bucket and credentials. Without a complete configuration downloads are off. |
 | `MEMBER_PHOTOS_BUCKET` | API, worker | Members' profile photos, with the same R2 credentials: presigned uploads, one-hour photo URLs, deletes by the worker. Without it, photo uploads are off and the Google photo shows |
 | `R2_ENDPOINT` | API | Optional S3-compatible endpoint in place of the R2 account endpoint |
