@@ -1,7 +1,8 @@
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 import { isDeepStrictEqual } from "node:util";
-import { assignmentAudience, assignmentMaxScore, fromJakartaInput, inAudience, isLate, isStaleReview, maxSlugLength, normalizeAssignment, parseRubric, reservedSlugs, slugify, validateAssignment } from "../../../packages/shared/src/lib/assignment";
+import { assignmentLimits, cleanFileName, fileProblem, maxFileBytes, maxSubmissionFiles, pendingFileLifetime, assignmentAudience, assignmentMaxScore, fromJakartaInput, inAudience, isLate, isStaleReview, maxSlugLength, normalizeAssignment, parseRubric, reservedSlugs, slugify, validateAssignment } from "../../../packages/shared/src/lib/assignment";
+import { parseRichDoc, richLength, richText } from "../../../packages/shared/src/lib/rich-text";
 import { pageSlice } from "../../../packages/shared/src/lib/member-table";
 import { attachment, presign } from "../../../packages/shared/src/lib/s3-sign";
 import { authUser } from "../../db/schema/auth";
@@ -11,9 +12,9 @@ import { memberProfiles } from "../../db/schema/members";
 import { normalizeFlag, parseFlagPoints, validateFlag, type FlagInput } from "../../../packages/shared/src/lib/flag-task";
 import { unique } from "../../db/unique";
 import { assignments, assignmentSlugs, assignmentSubmissions, cohorts, flagSolves, submissionFiles } from "../../db/schema/programs";
-import { ApiError, mutation, query, type MutationCtx, type QueryCtx } from "../../functions";
+import { action, ApiError, mutation, query, type MutationCtx, type QueryCtx } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
-import { requireMember, requirePermission } from "../access/permissions";
+import { requireMember, requirePermission, unauthenticated } from "../access/permissions";
 import { checkFlag, flagOf, type FlagResult, flagSummary, notifyChallenge, pointsOf, removeFlagRows, setFlag, solveOf, solvesOf } from "./challenge";
 import { enrolledRoles, mentoredRoles, mentors } from "./cohorts";
 
@@ -375,8 +376,181 @@ export const get = query({
   },
 });
 
+async function acceptsFrom(ctx: MutationCtx, assignment: typeof assignments.$inferSelect, ownerId: string) {
+  if (assignment.status === "published") return true;
+  if (assignment.status !== "closed") return false;
+  const mine = await submissionOf(ctx, assignment.id, ownerId);
+  return Boolean(mine?.revisionRequestedAt);
+}
+
+async function openAssignment(ctx: MutationCtx, id: string, access: Awaited<ReturnType<typeof requireMember>>) {
+  const [assignment] = await ctx.db.select().from(assignments).where(eq(assignments.id, id));
+  if (!assignment || assignment.status === "draft" || !reaches(assignment, await reachOf(ctx, access))) notFound();
+  if (assignment.kind === "flag") flagOnly();
+  if (!(await acceptsFrom(ctx, assignment, access.user.id))) closed();
+  return assignment;
+}
+
+function flagOnly(): never { throw new ApiError("FLAG", "Tugas ini dijawab dengan flag, bukan kiriman."); }
+
+const uploadsOff = () => new ApiError("UPLOADS_OFF", "Penyimpanan berkas belum siap.", 503);
+const missingFile = () => new ApiError("NOT_FOUND", "File tidak ditemukan. Unggah ulang file tersebut.", 404);
+const folder = (ownerId: string) => `submissions/${ownerId}/`;
+
+/** One signed PUT, scoped to the member, declared type and exact size. */
+export const generateUploadUrl = mutation({
+  args: t.Object({ assignmentId: t.String(), size: t.Integer(), contentType: t.String() }),
+  handler: async (ctx, { assignmentId, size, contentType }) => {
+    const access = await requireMember(ctx);
+    await openAssignment(ctx, assignmentId, access);
+    const bucket = ctx.config.assignmentBucket;
+    if (!bucket) throw uploadsOff();
+    if (size <= 0 || size > maxFileBytes) throw new ApiError("VALIDATION", "Ukuran file maksimal 10 MB dan tidak boleh kosong.");
+    if (!contentType.trim() || contentType.length > 255 || /[\r\n]/.test(contentType)) throw new ApiError("VALIDATION", "Jenis file tidak valid.");
+    const now = Date.now(), key = `${folder(access.user.id)}${now}-${crypto.randomUUID()}`;
+    const headers = { "content-type": contentType, "content-length": String(size), "if-none-match": "*" };
+    const url = await presign(bucket, { method: "PUT", key, now, expiresIn: 300, headers });
+    await ctx.scheduler.runAfter(pendingFileLifetime, "assignments.cleanupUploads", { key });
+    return { url, storageId: key };
+  },
+});
+
+const attachArgs = { assignmentId: t.String(), storageId: t.String(), name: t.String() };
+const attach = mutation({
+  internal: true,
+  args: t.Object({ ...attachArgs, size: t.Number(), contentType: t.String() }),
+  handler: async (ctx, args): Promise<{ fileId: string } | { error: string }> => {
+    const access = await reachOf(ctx, await requireMember(ctx));
+    const { user } = access;
+    const { storageId, assignmentId, size, contentType } = args;
+    const claimed = unique(await ctx.db.select().from(submissionFiles).where(eq(submissionFiles.storageId, storageId)).limit(2), "submission file");
+    if (claimed) {
+      if (claimed.ownerId === user.id && claimed.assignmentId === assignmentId) return { fileId: claimed.id };
+      throw missingFile();
+    }
+    const issuedAt = Number(storageId.slice(folder(user.id).length).split("-")[0]);
+    if (Date.now() >= issuedAt + pendingFileLifetime) throw missingFile();
+    const reject = async (error: string) => {
+      await ctx.scheduler.runAfter(0, "assignments.purgeFiles", { keys: [storageId] });
+      return { error };
+    };
+    const [assignment] = await ctx.db.select().from(assignments).where(eq(assignments.id, assignmentId));
+    if (!assignment || assignment.status === "draft" || !reaches(assignment, access)) return reject("Tugas tidak ditemukan.");
+    if (assignment.kind === "flag") return reject("Tugas ini dijawab dengan flag, bukan kiriman.");
+    if (!(await acceptsFrom(ctx, assignment, user.id))) return reject("Pengumpulan tugas ini sudah ditutup.");
+    const name = cleanFileName(args.name);
+    const problem = fileProblem(name, contentType, size);
+    if (problem) return reject(problem);
+    const existing = await ctx.db.select({ id: submissionFiles.id }).from(submissionFiles)
+      .where(and(eq(submissionFiles.ownerId, user.id), eq(submissionFiles.assignmentId, assignmentId))).limit(maxSubmissionFiles * 2);
+    if (existing.length >= maxSubmissionFiles * 2) return reject("Terlalu banyak file tersimpan untuk tugas ini. Hapus file yang tidak dipakai terlebih dahulu.");
+    const [file] = await ctx.db.insert(submissionFiles).values({
+      assignmentId, ownerId: user.id, storageId, name, contentType, size, createdAt: Date.now(),
+    }).returning({ fileId: submissionFiles.id });
+    return file;
+  },
+});
+
+/** Only this account's keys reach R2. Read the object's own metadata before the write transaction. */
+export const attachFile = action({
+  args: t.Object(attachArgs),
+  handler: async (ctx, args) => {
+    if (!ctx.identity) throw unauthenticated();
+    const bucket = ctx.config.assignmentBucket;
+    if (!bucket) throw uploadsOff();
+    const prefix = folder(ctx.identity.subject);
+    if (!args.storageId.startsWith(prefix) || !/^\d{13}-[a-f0-9-]{36}$/.test(args.storageId.slice(prefix.length))) throw missingFile();
+    const url = await presign(bucket, { method: "HEAD", key: args.storageId, now: Date.now(), expiresIn: 60 });
+    const response = await fetch(url, { method: "HEAD" });
+    if (response.status === 404) throw missingFile();
+    if (!response.ok) throw new Error(`R2 answered ${response.status} reading submission metadata`);
+    const size = Number(response.headers.get("content-length"));
+    const contentType = response.headers.get("content-type") ?? "application/octet-stream";
+    return ctx.runMutation(attach, { ...args, size, contentType });
+  },
+});
+
+async function removeFiles(ctx: MutationCtx, files: (typeof submissionFiles.$inferSelect)[]) {
+  if (!files.length) return;
+  await ctx.db.delete(submissionFiles).where(inArray(submissionFiles.id, files.map((file) => file.id)));
+  await ctx.scheduler.runAfter(0, "assignments.purgeFiles", { keys: files.map((file) => file.storageId) });
+}
+
+function attachedFiles({ db }: QueryCtx, id: string) {
+  return db.select().from(submissionFiles).where(eq(submissionFiles.submissionId, id)).orderBy(submissionFiles.createdAt, submissionFiles.id);
+}
+
+export const removeFile = mutation({
+  args: t.Object({ fileId: t.String() }),
+  handler: async (ctx, { fileId }) => {
+    const { user } = await requireMember(ctx);
+    const [file] = await ctx.db.select().from(submissionFiles).where(eq(submissionFiles.id, fileId));
+    if (!file || file.ownerId !== user.id) return null;
+    if (file.submissionId) throw new ApiError("VALIDATION", "File ini bagian dari kiriman. Hapus dari daftar, lalu kirim ulang tugasmu.");
+    await removeFiles(ctx, [file]);
+    return null;
+  },
+});
+
+export const submit = mutation({
+  // `answerDoc` is the rich-text JSON; older clients send only the plain `answer`.
+  args: t.Object({ assignmentId: t.String(), revision: t.Number(), answer: t.String(), answerDoc: t.Optional(t.String()), fileIds: t.Array(t.String()) }),
+  handler: async (ctx, args) => {
+    const access = await requireMember(ctx);
+    const { user } = access;
+    const assignment = await openAssignment(ctx, args.assignmentId, access);
+    let answer = args.answer.trim();
+    let answerDoc: string | undefined;
+    if (args.answerDoc !== undefined) {
+      const doc = parseRichDoc(args.answerDoc);
+      if (!doc) throw new ApiError("VALIDATION", "Format jawaban tidak dikenali. Muat ulang halaman, lalu coba lagi.");
+      if (richLength(doc) > assignmentLimits.answer) throw new ApiError("VALIDATION", `Jawaban maksimal ${assignmentLimits.answer} karakter.`);
+      answer = richText(doc);
+      answerDoc = answer ? JSON.stringify(doc) : undefined;
+    }
+    const fileIds = [...new Set(args.fileIds)];
+    if (answerDoc === undefined && answer.length > assignmentLimits.answer) throw new ApiError("VALIDATION", `Jawaban maksimal ${assignmentLimits.answer} karakter.`);
+    if (fileIds.length > maxSubmissionFiles) throw new ApiError("VALIDATION", `Lampirkan maksimal ${maxSubmissionFiles} file.`);
+    if (!answer && !fileIds.length) throw new ApiError("VALIDATION", "Tulis jawaban atau lampirkan setidaknya satu file.");
+    const existing = await submissionOf(ctx, assignment.id, user.id);
+    const previous = existing ? await attachedFiles(ctx, existing.id) : [];
+    if ((existing?.revision ?? 0) !== args.revision) {
+      const same = existing?.answer === answer && existing.answerDoc === (answerDoc ?? null) && previous.length === fileIds.length && previous.every((file) => fileIds.includes(file.id));
+      if (existing && same) return existing.id;
+      conflict();
+    }
+    const files = await ctx.db.select().from(submissionFiles).where(inArray(submissionFiles.id, fileIds));
+    if (files.length !== fileIds.length) throw new ApiError("VALIDATION", "Salah satu file tidak ditemukan. Unggah ulang file tersebut.");
+    for (const file of files) {
+      if (!file || file.ownerId !== user.id || file.assignmentId !== assignment.id || (file.submissionId && file.submissionId !== existing?.id)) {
+        throw new ApiError("VALIDATION", "Salah satu file tidak ditemukan. Unggah ulang file tersebut.");
+      }
+    }
+    const submittedAt = Date.now();
+    const fields = { answer, answerDoc: answerDoc ?? null, submittedAt };
+    let submissionId: string;
+    if (existing) {
+      submissionId = existing.id;
+      await ctx.db.update(assignmentSubmissions).set({ ...fields, revision: existing.revision + 1, revisionRequestedAt: null })
+        .where(eq(assignmentSubmissions.id, submissionId));
+    } else {
+      const [created] = await ctx.db.insert(assignmentSubmissions).values({
+        ...fields, assignmentId: assignment.id, ownerId: user.id, revision: 1,
+      }).returning({ id: assignmentSubmissions.id });
+      submissionId = created.id;
+    }
+    if (files.length) await ctx.db.update(submissionFiles).set({ submissionId }).where(inArray(submissionFiles.id, fileIds));
+    await removeFiles(ctx, previous.filter((file) => !fileIds.includes(file.id)));
+    return submissionId;
+  },
+});
+
 const detail = { tags: ["Assignments"] };
 export const assignmentsRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/assignments" })
+  .post("/generateUploadUrl", serve(deps, generateUploadUrl), { body: generateUploadUrl.args, detail })
+  .post("/attachFile", serve(deps, attachFile), { body: attachFile.args, detail })
+  .post("/removeFile", serve(deps, removeFile), { body: removeFile.args, detail })
+  .post("/submit", serve(deps, submit), { body: submit.args, detail })
   .post("/list", serve(deps, list), { body: list.args, detail })
   .post("/mine", serve(deps, mine), { body: mine.args, detail })
   .post("/get", serve(deps, get), { body: get.args, detail })
