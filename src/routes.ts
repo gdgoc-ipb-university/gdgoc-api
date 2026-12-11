@@ -8,6 +8,13 @@ import { ApiError, ArgumentError, type FunctionDeps, type Identity, type Mutatio
 /** What serving functions needs: running them, and who the request comes from. */
 export type RouteDeps = FunctionDeps & { identityOf(request: Request): Promise<Identity | null> };
 
+// Only serve can register a handler. The route-coverage test inspects the assembled app without calling any handlers.
+const servedHandlers = new WeakSet<object>();
+
+export function isServedHandler(handler: unknown): boolean {
+  return typeof handler === "function" && servedHandlers.has(handler);
+}
+
 /**
  * The handler for one function. The caller's identity comes from the Better Auth session cookie. A mutation also needs
  * the request to come from the site or the league: Convex sent a token in a header, which a page elsewhere can't make
@@ -18,13 +25,15 @@ export type RouteDeps = FunctionDeps & { identityOf(request: Request): Promise<I
 export function serve<Args extends Query["args"], Result>(deps: RouteDeps, fn: Query<Args, Result> | Mutation<Args, Result>) {
   if (fn.visibility === "internal") throw new Error("Internal functions have no route.");
   const trusted = [new URL(deps.config.siteUrl).origin, ...(deps.config.leagueUrl ? [new URL(deps.config.leagueUrl).origin] : [])];
-  return async ({ body, request }: { body: unknown; request: Request }): Promise<Result> => {
+  const handler = async ({ body, request }: { body: unknown; request: Request }): Promise<Result> => {
     if (fn.kind === "mutation" && !trusted.includes(request.headers.get("origin") ?? "")) {
       throw new ApiError("ORIGIN_REFUSED", "Permintaan ini harus datang dari situs GDGoC IPB.", 403);
     }
     const identity = await deps.identityOf(request);
     return fn.kind === "query" ? runQuery(deps, identity, fn, body) : runMutation(deps, identity, fn, body);
   };
+  servedHandlers.add(handler);
+  return handler;
 }
 
 /** One shape for every error a route answers: `{ code, message }`, with the message in Indonesian when a member reads it. */
