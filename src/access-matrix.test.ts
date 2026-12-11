@@ -17,6 +17,7 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["start", "targets", "target", "roles"].map((name) => [`viewAs.${name}`, ["impersonate.view"]])),
   "memberOprec.panel": ["members.oprec"],
   "memberOprec.set": ["members.oprec"],
+  "photos.removeFor": ["members.manage"],
 };
 
 /** Other keys that open the same route, left out of the role holding "every other key". None of the served routes has one yet. */
@@ -37,6 +38,9 @@ const OPEN: Record<string, string> = {
   "members.registerAsMember": "gives the caller's own completed profile the Member tag (members.test.ts)",
   "members.updateProfile": "the caller's own completed profile (members.test.ts)",
   "memberOprec.status": "public: whether the member oprec is open, and its message (oprec.test.ts)",
+  "photos.uploadUrl": "an upload address for the caller's own photo (photos.test.ts)",
+  "photos.set": "makes the caller's own upload their photo (photos.test.ts)",
+  "photos.remove": "removes the caller's own photo (photos.test.ts)",
 };
 
 const config = testConfig();
@@ -73,6 +77,7 @@ const ARGS: Record<string, () => Promise<object>> = {
   "viewAs.start": async () => ({ target: { kind: "user", ownerId: "rania" }, reason: "Tiket uji: halaman lambat" }),
   "memberOprec.panel": async () => ({}),
   "memberOprec.set": async () => ({ open: true, message: "" }),
+  "photos.removeFor": async () => ({ ownerId: "rania" }),
 };
 
 async function account(id: string, name: string) {
