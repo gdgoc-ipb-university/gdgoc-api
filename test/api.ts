@@ -2,7 +2,7 @@ import type { Static, TSchema } from "@sinclair/typebox";
 import type { PgBoss } from "pg-boss";
 import type { Tx } from "../src/db/client";
 import { write } from "../src/db/write";
-import { type Identity, type Mutation, type Query, runMutation, runQuery } from "../src/functions";
+import { type Action, type Identity, type Mutation, type Query, runAction, runMutation, runQuery } from "../src/functions";
 import { createBoss, createQueues } from "../src/jobs/worker";
 import { testConfig } from "./config";
 import { type TestDatabase, testDatabase } from "./db";
@@ -13,6 +13,7 @@ import { type TestDatabase, testDatabase } from "./db";
 type Caller = {
   query<Args extends TSchema, Result>(fn: Query<Args, Result>, args: Static<Args>): Promise<Result>;
   mutation<Args extends TSchema, Result>(fn: Mutation<Args, Result>, args: Static<Args>): Promise<Result>;
+  action<Args extends TSchema, Result>(fn: Action<Args, Result>, args: Static<Args>): Promise<Result>;
 };
 
 export type ApiTest = Caller & {
@@ -43,6 +44,7 @@ export async function apiTest(env: Record<string, string> = {}, { queue = false 
   const as = (identity: Identity | null): Caller => ({
     query: (fn, args) => runQuery(deps, identity, fn, args),
     mutation: (fn, args) => runMutation(deps, identity, fn, args),
+    action: (fn, args) => runAction(deps, identity, fn, args),
   });
   return {
     ...as(null),

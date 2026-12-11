@@ -1,4 +1,6 @@
-import { ApiError, ArgumentError, type FunctionDeps, type Identity, type Mutation, type Query, runMutation, runQuery } from "./functions";
+import {
+  type Action, ApiError, ArgumentError, type FunctionDeps, type Identity, type Mutation, type Query, runAction, runMutation, runQuery,
+} from "./functions";
 
 // How a module serves its functions (docs/PORTING.md): each public one is `POST /<module>/<name>` with its arguments as
 // the JSON body, declared one by one so Eden Treaty in gdgoc-web keeps their exact types:
@@ -9,35 +11,36 @@ import { ApiError, ArgumentError, type FunctionDeps, type Identity, type Mutatio
 export type RouteDeps = FunctionDeps & { identityOf(request: Request): Promise<Identity | null> };
 
 // Only serve can register a handler. The route-coverage test inspects the assembled app without calling any handlers.
-const servedHandlers = new WeakMap<object, Query | Mutation>();
+const servedHandlers = new WeakMap<object, Query | Mutation | Action>();
 
 export function isServedHandler(handler: unknown): boolean {
   return servedFunction(handler) !== undefined;
 }
 
 /** The function a served route runs, so tests can tell its kind and arguments; undefined for any other handler. */
-export function servedFunction(handler: unknown): Query | Mutation | undefined {
+export function servedFunction(handler: unknown): Query | Mutation | Action | undefined {
   return typeof handler === "function" ? servedHandlers.get(handler) : undefined;
 }
 
 /**
- * The handler for one function. The caller's identity comes from the Better Auth session cookie. A mutation also needs
- * the request to come from the site or the league: Convex sent a token in a header, which a page elsewhere can't make
- * the browser send, while a cookie is sent by itself. Better Auth's cookies are SameSite=Lax, which stops cross-site
- * posts; the origin check also stops another subdomain of gdgocipb.com. gdgoc-web's server, calling for a member, sends
- * the site's origin.
+ * The handler for one function. The caller's identity comes from the Better Auth session cookie. A mutation or an action
+ * also needs the request to come from the site or the league: Convex sent a token in a header, which a page elsewhere
+ * can't make the browser send, while a cookie is sent by itself. Better Auth's cookies are SameSite=Lax, which stops
+ * cross-site posts; the origin check also stops another subdomain of gdgocipb.com. gdgoc-web's server, calling for a
+ * member, sends the site's origin.
  */
-export function serve<Args extends Query["args"], Result>(deps: RouteDeps, fn: Query<Args, Result> | Mutation<Args, Result>) {
+export function serve<Args extends Query["args"], Result>(deps: RouteDeps, fn: Query<Args, Result> | Mutation<Args, Result> | Action<Args, Result>) {
   if (fn.visibility === "internal") throw new Error("Internal functions have no route.");
   const trusted = [new URL(deps.config.siteUrl).origin, ...(deps.config.leagueUrl ? [new URL(deps.config.leagueUrl).origin] : [])];
   const handler = async ({ body, request }: { body: unknown; request: Request }): Promise<Result> => {
-    if (fn.kind === "mutation" && !trusted.includes(request.headers.get("origin") ?? "")) {
+    if (fn.kind !== "query" && !trusted.includes(request.headers.get("origin") ?? "")) {
       throw new ApiError("ORIGIN_REFUSED", "Permintaan ini harus datang dari situs GDGoC IPB.", 403);
     }
     const identity = await deps.identityOf(request);
-    return fn.kind === "query" ? runQuery(deps, identity, fn, body) : runMutation(deps, identity, fn, body);
+    if (fn.kind === "query") return runQuery(deps, identity, fn, body);
+    return fn.kind === "mutation" ? runMutation(deps, identity, fn, body) : runAction(deps, identity, fn, body);
   };
-  servedHandlers.set(handler, fn as Query | Mutation);
+  servedHandlers.set(handler, fn as Query | Mutation | Action);
   return handler;
 }
 
