@@ -105,7 +105,8 @@ it("runs a cron by hand from the CLI while paused, and the CLI's pause is the wo
   await database.db.insert(viewAs).values({ sessionId: "s", actorId: "staff", mode: "role", detail: "role:", reason: "Tiket pendaftaran", startedAt: 1, expiresAt: 2 });
   expect(await cli("run", "viewAs.expireDue")).toEqual({ out: "viewAs.expireDue done: 1\n", code: 0 });
   expect(await database.db.select({ to: accessLog.to }).from(accessLog)).toEqual([{ to: "expired" }]);
-  expect((await cli("run", "gogo.purge")).code).toBe(1); // no handler in the real registry yet
+  expect((await cli("run", "gogo.purge")).code).toBe(0);
+  expect((await cli("run", "not-a-cron")).code).toBe(1);
   expect((await cli("resume")).code).toBe(0);
   expect((await cli("status")).out).toContain("Crons are running.");
 });
