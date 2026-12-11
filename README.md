@@ -96,6 +96,7 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `LEAGUE_SUBMISSIONS_BUCKET` | API | Private league files: sign five-minute download URLs. Use the deployment’s own bucket and credentials. Without a complete configuration downloads are off. |
 | `R2_ENDPOINT` | API | Optional S3-compatible endpoint in place of the R2 account endpoint |
 | `APPRECIATION_ADMIN_EMAILS` | API | Owners' emails, comma-separated; a verified one holds every permission |
+| `LEAGUE_TEAMS_OPEN` | API | `true` opens Tech League's team registration and the member oprec's league path early. Staging only; production never sets it |
 | `API_URL` | API | Its public origin, as incident alerts name it (`https://api.gdgocipb.com`) |
 | `INCIDENT_WEBHOOK_URL` | API | Discord webhook of the incident channel; unset turns alerts off. A secret |
 | `PORT` | API | Port on 127.0.0.1, default 3340 |
