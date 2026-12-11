@@ -87,6 +87,10 @@ attempt invalidates `challenge:<assignmentId>`; the worker publishes `board:chal
 Assignment editors need `assignments.manage`. The editor retains prior slugs, validates cohort roles
 and rich instructions, and protects tasks with submissions or solves from deletion or a return to draft.
 
+Members read their own assignment status under `/assignments`. Detail opens by current slug,
+previous slug or ID. Only editors get a flag's answer. Download URLs for the caller's own files
+expire after 15 minutes and use `ASSIGNMENT_SUBMISSIONS_BUCKET`.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.
