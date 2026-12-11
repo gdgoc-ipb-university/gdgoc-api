@@ -1,5 +1,6 @@
 import { type FunctionDeps, runMutation } from "../functions";
 import { expireAllDueViews } from "../modules/access/view-end";
+import { pruneAllRuns } from "../modules/bogor-run/prune";
 import { rebuild as rebuildMemberCounts } from "../modules/members/counts";
 import { purgePhotos } from "../modules/members/photos";
 import type { JobName } from "./queues";
@@ -14,6 +15,7 @@ export type JobHandler = (ctx: JobCtx, data: Record<string, unknown>) => Promise
 /** Each module registers its crons' and jobs' handlers here when it ports them; schedule.ts names each cron's owner. */
 export const jobHandlers: Partial<Record<JobName, JobHandler>> = {
   "viewAs.expireDue": expireAllDueViews,
+  "bogorRun.pruneRuns": pruneAllRuns,
   "memberCounts.rebuild": (ctx) => runMutation(ctx, null, rebuildMemberCounts, {}),
   "photos.purge": purgePhotos,
 };
