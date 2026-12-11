@@ -59,6 +59,8 @@ The same sync key and size limit apply to `POST /bot/v1/gogo/channels` (public c
 
 With `BOT_READ_KEY`, the bot can GET `programs`, `events`, `tasks`, `cohorts`, `member-oprec`, `league`, `league/categories/<slug>` and `changes?since=<epoch-ms>` under `/bot/v1/`. List views cache privately for 60 seconds, league guides for five minutes. Changes use the returned `next` cursor.
 
+`GET /bot/v1/discord/<id>/status` and `/member` use the read key with no caching. Only the linked member may receive task progress in a DM. The API omits scores, answers and feedback.
+
 Routes for the frontend are grouped by module under the names of today's Convex functions (`GET /league/mine` for `league.mine`) and called through Eden Treaty with the `App` type.
 
 ## Live updates

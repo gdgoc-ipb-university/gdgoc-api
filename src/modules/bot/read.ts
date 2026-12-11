@@ -9,6 +9,7 @@ import { cohorts as cohortRows } from "../../db/schema/programs";
 import { type FunctionDeps, query, type QueryCtx, runQuery } from "../../functions";
 import { readOprec } from "../members/oprec";
 import { reply, serveRead } from "./access";
+import { discordStatus, discordMember } from "./discord";
 import { type Cohort, links, openTasks, type TaskView } from "./tasks";
 
 type EventView = ReturnType<typeof eventView>;
@@ -80,10 +81,20 @@ const memberOprec = query({
 // Public lists cache briefly. Changes and errors are never cached.
 const listCache = "private, max-age=60";
 
+const discordIdPattern = /^\d{17,20}$/;
+
 async function read(deps: FunctionDeps, request: Request) {
   const url = new URL(request.url), serverTime = Date.now();
   const path = url.pathname.slice("/bot/v1/".length);
   const site = links(deps);
+  // Look-ups by Discord ID: /discord/<id>/status (#630) and /discord/<id>/member (#450).
+  const lookUp = /^discord\/([^/]+)\/(status|member)$/.exec(path);
+  if (lookUp) {
+    const [, discordId, kind] = lookUp;
+    if (!discordIdPattern.test(discordId)) return reply(400, { error: "bad_request", message: "discordId must be a Discord user ID" });
+    if (kind === "member") return reply(200, { member: await runQuery(deps, null, discordMember, { discordId }), serverTime });
+    return reply(200, { status: await runQuery(deps, null, discordStatus, { discordId }), serverTime });
+  }
   // Tech League's guidebooks, fees and FAQ (#674), from the site's own files: no database.
   const category = /^league\/categories\/([^/]+)$/.exec(path);
   if (category) {
