@@ -12,7 +12,7 @@ for (const [name, table] of Object.entries(schema)) {
 for (const [model, table] of Object.entries(schema.authSchema)) tables.set(component + model, table);
 
 const unusedUserFields = new Set(["twoFactorEnabled", "isAnonymous", "username", "displayUsername", "phoneNumber", "phoneNumberVerified", "userId"]);
-export type FileRef = { key: string; id: string; bucket: "MEMBER_PHOTOS_BUCKET" | "ASSIGNMENT_SUBMISSIONS_BUCKET" };
+export type FileRef = { key: string; id: string; contentType?: unknown; bucket: "MEMBER_PHOTOS_BUCKET" | "ASSIGNMENT_SUBMISSIONS_BUCKET" };
 
 export function fileRef(name: string, row: Document): FileRef | null {
   const photo = name === "memberProfiles";
@@ -22,7 +22,7 @@ export function fileRef(name: string, row: Document): FileRef | null {
   for (const part of [row.ownerId, id]) {
     if (typeof part !== "string" || !/^[a-zA-Z0-9_-]+$/.test(part)) throw new Error(`Invalid file reference in ${name}`);
   }
-  return { key: `${photo ? "photos" : "submissions"}/${row.ownerId}/${id}`, id: String(id),
+  return { key: `${photo ? "photos" : "submissions"}/${row.ownerId}/${id}`, id: String(id), contentType: row.contentType,
     bucket: photo ? "MEMBER_PHOTOS_BUCKET" : "ASSIGNMENT_SUBMISSIONS_BUCKET" };
 }
 
