@@ -1,5 +1,10 @@
 import { type DiscordSettings, discordSettings } from "../packages/shared/src/lib/discord";
 import { type DiscordRoleMap, discordRoleMap } from "../packages/shared/src/lib/discord-roles";
+import { documentsClosesAt } from "../packages/shared/src/lib/league-document";
+import { type LeagueMaintenance, maintenanceFrom } from "../packages/shared/src/lib/league-maintenance";
+import { submissionClosesAt } from "../packages/shared/src/lib/league-submission";
+import { closeOverride } from "../packages/shared/src/lib/league-time";
+import { ngonleninConfig } from "../packages/shared/src/lib/ngonlenin";
 import { bucketConfig, type BucketConfig } from "../packages/shared/src/lib/s3-sign";
 
 // Every environment variable the API reads, checked once at startup. A missing or malformed one stops the process with
@@ -40,6 +45,12 @@ export type Config = {
    * development deployment behind staging only; production never sets it.
    */
   leagueTeamsOpen: boolean;
+  leagueMaintenance: LeagueMaintenance | null;
+  leaguePaymentConfigured: boolean;
+  leaguePaymentTest: boolean;
+  leagueSubmissionsOpen: boolean;
+  leagueSubmissionsClosesAt: number;
+  leagueDocumentsClosesAt: number;
 };
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -81,6 +92,12 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     leagueBucket: bucketConfig(env),
     photoBucket: bucketConfig({ ...env, LEAGUE_SUBMISSIONS_BUCKET: env.MEMBER_PHOTOS_BUCKET }),
     ownerEmails: (env.APPRECIATION_ADMIN_EMAILS ?? "").split(",").map((email) => email.trim().toLowerCase()).filter(Boolean),
+    leagueMaintenance: maintenanceFrom(env),
+    leaguePaymentConfigured: ngonleninConfig({ NGONLENIN_API_KEY: env.NGONLENIN_API_KEY }) !== null,
+    leaguePaymentTest: env.LEAGUE_PAYMENT_TEST === "true",
+    leagueSubmissionsOpen: env.LEAGUE_SUBMISSIONS_OPEN === "true",
+    leagueSubmissionsClosesAt: closeOverride(env.LEAGUE_SUBMISSIONS_CLOSES_AT) ?? submissionClosesAt,
+    leagueDocumentsClosesAt: closeOverride(env.LEAGUE_DOCUMENTS_CLOSES_AT) ?? documentsClosesAt,
     leagueTeamsOpen: env.LEAGUE_TEAMS_OPEN === "true",
   };
 }

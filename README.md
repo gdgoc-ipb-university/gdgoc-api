@@ -98,6 +98,10 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `MEMBER_PHOTOS_BUCKET` | API, worker | Members' profile photos, with the same R2 credentials: presigned uploads, one-hour photo URLs, deletes by the worker. Without it, photo uploads are off and the Google photo shows |
 | `R2_ENDPOINT` | API | Optional S3-compatible endpoint in place of the R2 account endpoint |
 | `APPRECIATION_ADMIN_EMAILS` | API | Owners' emails, comma-separated; a verified one holds every permission |
+| `LEAGUE_MAINTENANCE`, `LEAGUE_MAINTENANCE_FROM`, `LEAGUE_MAINTENANCE_UNTIL`, `LEAGUE_MAINTENANCE_KIND` | API | Pause `registration`, `payment` or `all`. Optional ISO times with offset and wording `jeda` or `pemeliharaan` |
+| `NGONLENIN_API_KEY` | API | Secret. Its presence tells the participant dashboard that payment is configured |
+| `LEAGUE_PAYMENT_TEST`, `LEAGUE_SUBMISSIONS_OPEN` | API | Staging only. Set to `true` to show test payment or early submissions |
+| `LEAGUE_DOCUMENTS_CLOSES_AT`, `LEAGUE_SUBMISSIONS_CLOSES_AT` | API | Staging only. Override document or work deadlines with ISO times including the offset |
 | `LEAGUE_TEAMS_OPEN` | API | `true` opens Tech League's team registration and the member oprec's league path early. Staging only; production never sets it |
 | `API_URL` | API | Its public origin, as incident alerts name it (`https://api.gdgocipb.com`) |
 | `INCIDENT_WEBHOOK_URL` | API | Discord webhook of the incident channel; unset turns alerts off. A secret |

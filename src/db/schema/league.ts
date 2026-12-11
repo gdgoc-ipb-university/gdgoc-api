@@ -1,4 +1,4 @@
-import { boolean, doublePrecision, jsonb, pgTable, text } from "drizzle-orm/pg-core";
+import { boolean, customType, doublePrecision, jsonb, pgTable, text } from "drizzle-orm/pg-core";
 import { convexIndex, oneOf, searchIndex, system } from "./convex";
 import { institutionKinds } from "./members";
 
@@ -30,6 +30,14 @@ export type LeagueRegistrationLock = {
 export type LeagueWorkLinks = { field: string; url: string }[];
 export type LeagueWorkFiles = { field: string; uploadId: string }[];
 
+// Bun serializes a JSONB parameter itself. Drizzle's jsonb() also stringifies it, which would store a JSON
+// string instead of an object and make SQL field reads miss imported registrations. Read either representation.
+const teamObject = customType<{ data: object; driverData: object | string }>({
+  dataType: () => "jsonb",
+  toDriver: (value) => value,
+  fromDriver: (value) => typeof value === "string" ? JSON.parse(value) : value,
+});
+
 export const leagueTeams = pgTable("league_teams", {
   ...system,
   season: text().notNull(),
@@ -43,8 +51,8 @@ export const leagueTeams = pgTable("league_teams", {
   createdAt: doublePrecision().notNull(),
   updatedAt: doublePrecision().notNull(),
   withdrawnAt: doublePrecision(),
-  registration: jsonb().$type<{ paid: boolean; importedAt: number; importedBy: string }>(),
-  registrationLock: jsonb().$type<LeagueRegistrationLock>(),
+  registration: teamObject().$type<{ paid: boolean; importedAt: number; importedBy: string }>(),
+  registrationLock: teamObject().$type<LeagueRegistrationLock>(),
 }, (t) => [
   convexIndex("league_teams", "by_code", t, t.code),
   convexIndex("league_teams", "by_invite", t, t.inviteToken),
@@ -74,7 +82,7 @@ export const leagueParticipants = pgTable("league_participants", {
   studyProgram: text().notNull(),
   completedAt: doublePrecision().notNull(),
   updatedAt: doublePrecision().notNull(),
-  removal: jsonb().$type<{ teamName: string; captainName: string; at: number }>(),
+  removal: teamObject().$type<{ teamName: string; captainName: string; at: number }>(),
 }, (t) => [
   convexIndex("league_participants", "by_owner", t, t.ownerId, t.season),
   // Convex filtered this search by season; the season is a plain condition beside the text match.
