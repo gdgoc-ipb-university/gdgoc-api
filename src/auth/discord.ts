@@ -1,3 +1,4 @@
+import type { BetterAuthOptions } from "better-auth/minimal";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { type DiscordSettings, discordScopes, linkBusyMessage } from "../../packages/shared/src/lib/discord";
 
@@ -46,5 +47,55 @@ export function discordAuthOptions(settings: Pick<DiscordSettings, "clientId" | 
         throw new APIError("TOO_MANY_REQUESTS", { code: "DISCORD_LINK_BUSY", message: linkBusyMessage(seconds), retryAfter: seconds }, { "Retry-After": String(seconds) });
       }
     }),
+  };
+}
+
+type DiscordAccount = { userId: string; accountId: string };
+
+/** What the Discord module (#13) does when Better Auth links or removes a Discord account. */
+export type DiscordAccountHandlers = {
+  /**
+   * Before the account is linked: why not (another member holds it, or this member holds another), or null. Only a race
+   * gets here: `/link-social` asks the same first and shows its own message.
+   */
+  refusal(account: DiscordAccount): Promise<string | null>;
+  /** Once the link has committed: record it and start the server join. */
+  linked(account: DiscordAccount): Promise<void>;
+  /** Once a Discord account's removal has committed: remove the record and take the managed roles off. */
+  unlinked(account: DiscordAccount): Promise<void>;
+};
+
+/**
+ * Convex's account triggers, as Better Auth 1.6's database hooks allow them. A refusal before the insert stops the
+ * link, as a throwing trigger did; the member returns to the page with `unable_to_link_account`, which it explains as
+ * "Discord belum bisa dihubungkan" (a thrown error would leave them on a bare 403). Better Auth runs `after` hooks once
+ * its write has committed, so recording the link
+ * can't undo it: two members racing for one Discord account are settled by auth_account's unique index instead, and a
+ * failed record is logged for the Discord module's daily reconcile to repair.
+ */
+export function discordAccountHooks(handlers: DiscordAccountHandlers): NonNullable<BetterAuthOptions["databaseHooks"]> {
+  const afterCommit = (what: string, run: () => Promise<void>) => run().catch((error: unknown) => {
+    console.error(`Discord ${what} after Better Auth's write failed; the daily reconcile repairs it:`, error);
+  });
+  return {
+    account: {
+      create: {
+        before: async (account) => {
+          if (account.providerId !== "discord") return;
+          const refusal = await handlers.refusal({ userId: account.userId, accountId: account.accountId });
+          if (!refusal) return;
+          console.warn(`Discord link refused for ${account.userId}: ${refusal}`);
+          return false;
+        },
+        after: async (account) => {
+          if (account.providerId === "discord") await afterCommit("link", () => handlers.linked(account));
+        },
+      },
+      delete: {
+        after: async (account) => {
+          if (account.providerId === "discord") await afterCommit("unlink", () => handlers.unlinked(account));
+        },
+      },
+    },
   };
 }
