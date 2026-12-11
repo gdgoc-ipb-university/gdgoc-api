@@ -15,7 +15,7 @@ import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema
 import { emptyAppreciation } from "../packages/shared/src/lib/appreciation";
 import { toJakartaInput } from "../packages/shared/src/lib/assignment";
 import { catalystCohort } from "../packages/shared/src/lib/cohort";
-import { appreciations, assignments, checkIns, cohorts, enrolments, gatherings, teams, techSupportRequests } from "./db/schema/programs";
+import { appreciations, assignments, assignmentSubmissions, checkIns, cohorts, enrolments, gatherings, teams, techSupportRequests } from "./db/schema/programs";
 import { isServedHandler } from "./routes";
 
 /** The key each staff route checks (#699), then any other key the narrowest working call needs. */
@@ -45,6 +45,7 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "flags.solves": ["assignments.review"],
   ...Object.fromEntries(["slugPreview", "create", "update", "setStatus", "remove"].map((name) => [`assignments.${name}`, ["assignments.manage"]])),
   ...Object.fromEntries(["staffList", "adminList", "setReviewer", "reviewerOptions"].map((name) => [`assignments.${name}`, ["assignments.manage"]])),
+  ...Object.fromEntries(["submissions", "exportPage", "review", "requestRevision", "cancelRevision"].map((name) => [`assignments.${name}`, ["assignments.review"]])),
   "dashboard.members": ["members.view"],
   "dashboard.stats": ["members.view"],
   "dashboard.exportMembers": ["members.export"],
@@ -107,6 +108,7 @@ const OPEN: Record<string, string> = {
   "assignments.submitFlag": "active members in the assignment audience, excluding staff who can read answers",
   "flags.board": "the Challenge board for active members",
   "assignments.reviewing": "assignments where the caller is a reviewer or cohort mentor",
+
   "dashboard.viewer": "the signed-in account itself, or null (dashboard members.test.ts)",
 };
 
@@ -161,6 +163,13 @@ const taskValues = { title: "Bangun landing page", description: "Kerjakan.", due
 async function matrixTask() {
   const [row] = await database.db.insert(assignments).values({
     ...taskValues, dueAt: Date.now() + 48 * 3600000, status: "draft", revision: 0, createdBy: "test", createdAt: 1, updatedAt: 1,
+  }).returning();
+  return row.id;
+}
+
+async function matrixSubmission() {
+  const [row] = await database.db.insert(assignmentSubmissions).values({
+    assignmentId: await matrixTask(), ownerId: "rania", revision: 1, answer: "Tugas", submittedAt: 1,
   }).returning();
   return row.id;
 }
@@ -262,6 +271,11 @@ const ARGS: Record<string, () => Promise<object>> = {
   "assignments.adminList": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
   "assignments.setReviewer": async () => ({ id: await matrixTask(), ownerId: "rania", reviewer: true }),
   "assignments.reviewerOptions": async () => ({ id: await matrixTask(), search: "Rania" }),
+  "assignments.submissions": async () => ({ id: await matrixTask(), search: "", review: "all", page: 1, pageSize: 25 }),
+  "assignments.exportPage": async () => ({ id: await matrixTask(), paginationOpts: { numItems: 10, cursor: null } }),
+  "assignments.review": async () => ({ submissionId: await matrixSubmission(), submissionRevision: 1, score: 75, feedback: "" }),
+  "assignments.requestRevision": async () => ({ submissionId: await matrixSubmission(), submissionRevision: 1, note: "Tolong revisi." }),
+  "assignments.cancelRevision": async () => ({ submissionId: await matrixSubmission() }),
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),

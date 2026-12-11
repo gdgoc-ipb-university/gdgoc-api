@@ -102,6 +102,11 @@ Staff with either assignment management or global review access can list all tas
 managers grant reviewers. The personal review queue includes cohort mentors and individual
 reviewers and leaves out automatically scored tasks.
 
+A global assignment reviewer, an assigned reviewer or a mentor of the target role can grade a
+submission. The latest review and history are written together. Requests for revision reopen a
+closed task for the named submitter only. Submission rows expose email to global reviewers,
+and CSV pages require the separate `members.export` key to include addresses.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.
