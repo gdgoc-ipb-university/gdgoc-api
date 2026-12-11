@@ -104,4 +104,103 @@ describe("league registration, Daftar (#459)", () => {
       expect((await teamOf(member)).lock).toEqual(first);
     }
   });
+
+  it("keeps 12 December for a team that registered before payment opened, which has no deadline stored", async () => {
+    const { t, captain, member, teamId } = await team("2026-12-07T14:30:00+07:00");
+    const first = await captain.mutation(register, { accepted: true });
+    // A lock made before payment opened on 7 December stored no deadline.
+    await t.run(async (ctx) => {
+      const older = { ...((await ctx.select().from(leagueTeams).where(eq(leagueTeams.id, teamId)))[0])!.registrationLock! };
+      delete older.payBy;
+      await ctx.update(leagueTeams).set({ registrationLock: older }).where(eq(leagueTeams.id, teamId));
+    });
+    if (!first) throw new Error("Missing first registration lock");
+    const kept = { ...first, payBy: payByOn("2026-12-12") };
+    expect((await teamOf(member)).lock).toEqual(kept);
+    expect({ lock: staffLockOf(await readTeam(t, teamId)) }).toMatchObject({ lock: kept });
+    // On 11 December the team still waits for payment instead of lapsing, so Daftar changes nothing.
+    at("2026-12-11T08:00:00+07:00");
+    expect(await captain.mutation(register, { accepted: true })).toEqual(kept);
+  });
+
+  it("keeps the deadline of a team that registered once payment was open", async () => {
+    const { t, captain, member, teamId } = await team("2026-12-11T10:00:00+07:00");
+    const lock = await captain.mutation(register, { accepted: true });
+    expect(lock).toMatchObject({ wave: "regular", payBy: payByOn("2026-12-13") });
+    expect(await readTeam(t, teamId)).toMatchObject({ registrationLock: { payBy: payByOn("2026-12-13") } });
+    payment({ opensAt: "2026-12-15", windowDays: 5 });
+    expect((await teamOf(member)).lock).toEqual(lock);
+  });
+
+  it("refuses once registration closes at the end of 4 January, WIB, though works are due on 6 January", async () => {
+    const { captain } = await team("2027-01-04T20:00:00+07:00");
+    for (const iso of ["2027-01-05T00:00:00+07:00", "2027-01-06T12:00:00+07:00"]) {
+      at(iso);
+      await expect(captain.mutation(register, { accepted: true })).rejects.toMatchObject({ code: "CLOSED" });
+    }
+  });
+
+  it("changes nothing when pressed again while the lock holds, and locks the day's wave once it lapsed unpaid", async () => {
+    const { captain, member } = await team("2026-12-08T10:00:00+07:00");
+    const first = await captain.mutation(register, { accepted: true });
+    at("2026-12-10T23:00:00+07:00");
+    expect(await captain.mutation(register, { accepted: true })).toEqual(first);
+    expect((await teamOf(member)).lock).toEqual(first);
+    at("2026-12-11T08:00:00+07:00");
+    expect(await captain.mutation(register, { accepted: true })).toEqual({ wave: "regular", price: 79000, payBy: payByOn("2026-12-13"), lockedAt: Date.now() });
+  });
+
+  it("is the captain's, with the terms accepted, and needs every teammate's profile and the minimum size", async () => {
+    const { t, captain, member, teamId } = await team("2026-12-07T15:00:00+07:00");
+    await expect(member.mutation(register, { accepted: true })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(captain.mutation(register, { accepted: false })).rejects.toMatchObject({ code: "VALIDATION" });
+    // A member already in a team who has not confirmed their participant profile holds the team back.
+    const earlier = await account(t, "lama@example.com", { participant: false });
+    await t.run((ctx) => ctx.insert(leagueTeamMembers).values({ teamId, season: leagueSeason, ownerId: earlier.id, joinedAt: Date.now() + 1 }));
+    expect((await teamOf(captain)).members.map((row) => row.profile)).toEqual([true, true, false]);
+    await expect(captain.mutation(register, { accepted: true })).rejects.toMatchObject({ code: "INCOMPLETE", message: expect.stringContaining("Nama lama") });
+    await member.mutation(leave, {});
+    await earlier.mutation(saveProfile, profileValues);
+    await earlier.mutation(leave, {});
+    await expect(captain.mutation(register, { accepted: true })).rejects.toMatchObject({ code: "INCOMPLETE" });
+    expect(await readTeam(t, teamId)).toMatchObject({ registrationLock: null });
+  });
+
+  it("locks the first wave before 7 December only where the deployment opens teams early, and keeps a locked team that empties", async () => {
+    const { t, captain, member, teamId } = await team("2026-12-02T10:00:00+07:00", { LEAGUE_TEAMS_OPEN: "true" });
+    expect(await captain.mutation(register, { accepted: true })).toMatchObject({ wave: "early", payBy: payByOn("2026-12-12") });
+    const kept0 = (await readTeam(t, teamId))!;
+    // A locked team's members leave only by a confirmed withdrawal (#589): neither leaving nor the captain's removal works.
+    const rows = await rowsOf(t, teamId);
+    const refused = (promise: Promise<unknown>) => promise.then(() => "OK", (error) => error.code as string);
+    expect(await refused(member.mutation(leave, {}))).toBe("LOCKED");
+    expect(await refused(captain.mutation(removeMember, { memberId: rows.find((row) => row.ownerId !== kept0.captainId)!.id }))).toBe("LOCKED");
+    // Once the deadline to pay passes unpaid the lock has lapsed, and leaving works again; the emptied team is kept for staff.
+    await t.run((ctx) => ctx.update(leagueTeams).set({ registrationLock: { ...kept0.registrationLock!, payBy: Date.now() - 1 } }).where(eq(leagueTeams.id, teamId)));
+    await member.mutation(leave, {});
+    await captain.mutation(leave, {});
+    const kept = await readTeam(t, teamId);
+    expect(kept).toMatchObject({ registrationLock: { wave: "early" } });
+    expect(kept!.captainId).toBeNull();
+  });
+
+  it("logs one lock and one summary for concurrent registration and checks maintenance at write time", async () => {
+    const { captain, t, teamId } = await team("2026-12-07T14:00:00+07:00");
+    const [a, b] = await Promise.all([captain.mutation(register, { accepted: true }), captain.mutation(register, { accepted: true })]);
+    expect(a).toEqual(b);
+    expect(await t.run((db) => db.select().from(leaguePaymentLogTeams))).toMatchObject([{ teamId, events: 1, kinds: { locked: 1 } }]);
+    const other = await team("2026-12-07T15:00:00+07:00", { LEAGUE_MAINTENANCE: "registration", LEAGUE_MAINTENANCE_FROM: "2026-12-07T16:00:00+07:00" });
+    at("2026-12-07T16:00:00+07:00");
+    await expect(other.captain.mutation(register, { accepted: true })).rejects.toMatchObject({ code: "MAINTENANCE" });
+    expect(await other.t.run((db) => db.select().from(leaguePaymentLog))).toEqual([]);
+  });
+});
+
+it("lets teams form during a payment-only pause", async () => {
+  const t = await setup({ LEAGUE_MAINTENANCE: "payment" });
+  const captain = await account(t, "kapten@example.com");
+  await captain.mutation(create, { name: "Tim Jeda", track: "business" });
+  const member = await account(t, "test@example.com");
+  await member.mutation(join, { code: (await teamOf(captain)).inviteCode! });
+  expect(await captain.mutation(register, { accepted: true })).toMatchObject({ wave: "regular" });
 });
