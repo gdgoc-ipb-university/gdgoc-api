@@ -98,6 +98,10 @@ outside the write transaction. Pending files expire after 24 hours. The worker p
 superseded and abandoned uploads. Production needs PUT, HEAD, GET and DELETE access to
 `ASSIGNMENT_SUBMISSIONS_BUCKET`; the browser's PUT must be allowed by bucket CORS.
 
+Staff with either assignment management or global review access can list all tasks. Only
+managers grant reviewers. The personal review queue includes cohort mentors and individual
+reviewers and leaves out automatically scored tasks.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.

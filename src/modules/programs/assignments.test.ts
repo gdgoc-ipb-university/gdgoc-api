@@ -1,7 +1,12 @@
 // From convex/assignments.test.ts and convex/flags.test.ts.
-import { afterEach, describe, expect, it } from "bun:test";
+import { authSession } from "../../db/schema/auth";
+import { afterEach, setSystemTime, describe, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
-import { toJakartaInput } from "../../../packages/shared/src/lib/assignment";
+import { fromJakartaInput, toJakartaInput } from "../../../packages/shared/src/lib/assignment";
+import { assignmentSubmissions } from "../../db/schema/programs";
+import { setActive } from "../dashboard/manage";
+import type { Permission } from "../../../packages/shared/src/lib/permissions";
+import { roles, roleAssignments } from "../../db/schema/members";
 import { account } from "../../../test/accounts";
 import { type ApiTest, apiTest } from "../../../test/api";
 import { assignmentFlags, assignmentSlugs, assignments, flagAttempts, flagSolves } from "../../db/schema/programs";
@@ -9,7 +14,7 @@ import * as tasks from "./assignments";
 import { seedCatalyst } from "./cohorts";
 
 let current: ApiTest;
-afterEach(async () => { await current?.database.drop(); });
+afterEach(async () => { setSystemTime(); await current?.database.drop(); });
 
 async function world() {
   const t = current = await apiTest({ APPRECIATION_ADMIN_EMAILS: "owner@example.com" }, { queue: true });
@@ -214,4 +219,161 @@ it("locks a solver's points, down to the floor, even after editing the task", as
   expect(results.map((result) => result.ok && [result.place, result.points])).toEqual([[1, 100], [2, 70], [3, 40], [4, 20]]);
   await owner.mutation(tasks.update, { id, revision: 0, values: task({ flag: { ...points, flag: FLAG, maxPoints: "500" } }) });
   expect((await t.run((tx) => tx.select().from(flagSolves).orderBy(flagSolves.place))).map((row) => row.points)).toEqual([100, 70, 40, 20]);
+});
+
+async function holder(t: ApiTest, email: string, name: string, permissions: Permission[]) {
+  const user = await account(t, email, { name });
+  const id = crypto.randomUUID();
+  await t.run(async (tx) => {
+    await tx.insert(roles).values({ id, name, description: "", permissions, updatedAt: 1, updatedBy: "test" });
+    await tx.insert(roleAssignments).values({ ownerId: user.id, roleId: id, assignedBy: "test", assignedAt: 1 });
+  });
+  return user;
+}
+describe("assignment reviewers", () => {
+  it("offers a task's reviewers from active members who cannot review it yet, with the campus for those who see it", async () => {
+    const { t, owner } = await world();
+    const admin = await holder(t, "admin@example.com", "Admin", ["assignments.manage", "members.view"]);
+    const manager = await holder(t, "manager@example.com", "Manager", ["assignments.manage"]);
+    const free = await account(t, "putri@example.com", { name: "Rania Putri" });
+    const reviewer = await account(t, "penilai@example.com", { name: "Rania Penilai" });
+    await holder(t, "grader@example.com", "Rania Grader", ["assignments.review"]);
+    const id = await owner.mutation(tasks.create, { values: { title: "Tugas", description: "Kerjakan.", dueAt: values().dueAt }, publish: true });
+    await owner.mutation(tasks.setReviewer, { id, ownerId: reviewer.id, reviewer: true });
+
+    expect((await free.query(tasks.get, { id }))?.assignment.reviewers).toBeNull();
+    expect((await owner.query(tasks.get, { id }))?.assignment.reviewers).toEqual([reviewer.id]);
+    expect(await admin.query(tasks.reviewerOptions, { id, search: "Rania" })).toEqual([{ ownerId: free.id, name: "Rania Putri", campus: "IPB University" }]);
+    expect(await manager.query(tasks.reviewerOptions, { id, search: " rania " })).toEqual([{ ownerId: free.id, name: "Rania Putri", campus: null }]);
+    expect(await admin.query(tasks.reviewerOptions, { id, search: "R" })).toEqual([]);
+    // Each one offered is accepted.
+    await manager.mutation(tasks.setReviewer, { id, ownerId: free.id, reviewer: true });
+    expect(await admin.query(tasks.reviewerOptions, { id, search: "Rania" })).toEqual([]);
+
+    const flag = await owner.mutation(tasks.create, { values: { title: "Flag", description: "Cari.", dueAt: values().dueAt, audience: ["member"], flag: { flag: "GDGOC{flag}", maxPoints: "100", minPoints: "20", decrement: "10" } }, publish: true });
+    expect(await admin.query(tasks.reviewerOptions, { id: flag, search: "Rania" })).toEqual([]);
+  });
+
+});
+
+describe("Kelola tugas a page at a time (#685)", () => {
+  it("counts each status after the search, matches the title or slug, and pages", async () => {
+    const { owner, member } = await world();
+    const landing = await owner.mutation(tasks.create, { values: values(), publish: true });
+    const poster = await owner.mutation(tasks.create, { values: { ...values(), title: "Desain poster acara" }, publish: true });
+    await owner.mutation(tasks.setStatus, { id: poster, revision: 0, status: "closed" });
+    const draft = await owner.mutation(tasks.create, { values: { ...values(), title: "Wawancara pengguna", slug: "riset-ux" }, publish: false });
+    const list = (args: { search?: string; status?: "all" | "draft" | "published" | "closed"; page?: number; pageSize?: number }) =>
+      owner.query(tasks.staffList, { search: "", status: "all", page: 1, pageSize: 25, ...args });
+
+    const recent = (cursor: string | null) => owner.query(tasks.adminList, { paginationOpts: { numItems: 2, cursor } });
+    const first = await recent(null);
+    const second = await recent(first.continueCursor);
+    expect(first.isDone).toBe(false);
+    expect(second.isDone).toBe(true);
+    expect(new Set([...first.page, ...second.page].map((row) => row.id))).toEqual(new Set([landing, poster, draft]));
+    await expect(recent("invalid")).rejects.toThrow("Halaman");
+    const all = await list({});
+    expect(all).toMatchObject({ total: 3, counts: { all: 3, draft: 1, published: 1, closed: 1 } });
+    expect(new Set(all.rows.map((row) => row.id))).toEqual(new Set([landing, poster, draft]));
+    // Rows carry the start of the instructions, not the whole task.
+    expect(all.rows[0]).toMatchObject({ summary: "Buat landing page responsif untuk komunitas.", submissionCount: 0 });
+    expect(all.rows[0]).not.toHaveProperty("description");
+    expect(all.rows[0]).not.toHaveProperty("descriptionDoc");
+
+    expect((await list({ status: "closed" })).rows.map((row) => row.id)).toEqual([poster]);
+    expect(await list({ search: "POSTER" })).toMatchObject({ rows: [{ id: poster }], counts: { all: 1, draft: 0, published: 0, closed: 1 } });
+    expect((await list({ search: "riset" })).rows.map((row) => row.id)).toEqual([draft]);
+    expect(await list({ search: "poster", status: "draft" })).toMatchObject({ rows: [], total: 0, counts: { all: 1, closed: 1 } });
+    expect(await list({ pageSize: 1, page: 2 })).toMatchObject({ total: 3, page: 2, pageCount: 3, rows: [expect.anything()] });
+    expect(await list({ pageSize: 1, page: 9 })).toMatchObject({ page: 3 });
+    await expect(member.query(tasks.staffList, { search: "", status: "all", page: 1, pageSize: 25 })).rejects.toThrow("hanya untuk pemegang izin");
+  });
+});
+
+describe("a member's Tugas a page at a time (#787)", () => {
+  it("pages the open tasks soonest first and the closed ones latest first, with the member's own submissions and solves", async () => {
+    const { t, owner, member } = await world();
+    const now = Date.now();
+    const task = (title: string, status: "draft" | "published" | "closed", dueAt: number | undefined, extra: { audience?: ("member" | "core")[]; kind?: "flag" } = {}) =>
+      t.run(async (tx) => (await tx.insert(assignments).values({ title, description: `Instruksi ${title}`, dueAt, status, revision: 0, createdBy: owner.id, createdAt: now, updatedAt: now, audience: ["member"], ...extra }).returning())[0].id);
+    const open: string[] = [];
+    for (let index = 1; index <= 12; index++) open.push(await task(`Buka ${index}`, "published", now + index * hour));
+    await task("Kapan saja", "published", undefined);
+    const flag = await task("Cari flag", "published", now + 100 * hour, { kind: "flag" });
+    const closed: string[] = [];
+    for (let index = 1; index <= 7; index++) closed.push(await task(`Tutup ${index}`, "closed", now - index * hour));
+    await task("Masih draft", "draft", now + hour);
+    await task("Khusus Core Team", "published", now + hour, { audience: ["core"] });
+    await t.run(async (tx) => {
+      await tx.insert(assignmentSubmissions).values({ assignmentId: open[1], ownerId: member.id, answer: "Selesai", revision: 1, submittedAt: now, score: 80, reviewedAt: now + 1 });
+      await tx.insert(assignmentSubmissions).values({ assignmentId: closed[6], ownerId: member.id, answer: "Telat", revision: 1, submittedAt: now - 6 * hour });
+      await tx.insert(flagSolves).values({ assignmentId: flag, ownerId: member.id, points: 300, place: 1, solvedAt: now - 5 });
+    });
+    const read = (args: { status: "published" | "closed"; page?: number; pageSize?: number }) => member.query(tasks.mine, { page: 1, pageSize: 5, ...args });
+
+    const first = await read({ status: "published" });
+    expect(first).toMatchObject({ counts: { published: 14, closed: 7 }, total: 14, page: 1, pageSize: 5, pageCount: 3 });
+    expect(first.rows.map((row) => row.title)).toEqual(["Buka 1", "Buka 2", "Buka 3", "Buka 4", "Buka 5"]);
+    expect(first.rows[1]).toMatchObject({ submittedAt: now, score: 80, reviewedAt: now + 1, stale: false, summary: "Instruksi Buka 2" });
+    expect(first.rows[0]).toMatchObject({ submittedAt: null, score: null });
+    // Past the end comes back to the last page; tasks without a deadline come last.
+    const last = await read({ status: "published", page: 9 });
+    expect(last).toMatchObject({ page: 3, pageCount: 3 });
+    expect(last.rows.map((row) => [row.title, row.points, row.submittedAt])).toEqual([["Buka 11", null, null], ["Buka 12", null, null], ["Cari flag", 300, now - 5], ["Kapan saja", null, null]]);
+    expect((await read({ status: "published", pageSize: 500 })).pageSize).toBe(100);
+
+    const ended = await read({ status: "closed", page: 2 });
+    expect(ended).toMatchObject({ total: 7, page: 2, pageCount: 2 });
+    expect(ended.rows.map((row) => [row.title, row.status, row.submittedAt])).toEqual([["Tutup 6", "closed", null], ["Tutup 7", "closed", now - 6 * hour]]);
+
+    // Only members who finished onboarding and are active.
+    await expect(t.query(tasks.mine, { status: "published", page: 1, pageSize: 5 })).rejects.toThrow();
+    await owner.mutation(setActive, { ownerId: member.id, active: false });
+    await expect(read({ status: "published" })).rejects.toThrow("dinonaktifkan");
+  });
+});
+
+describe("assignment counts and deadlines", () => {
+  it("saves either kind without one, and an edit turns it off and back on", async () => {
+    const { t, owner } = await world();
+    const row = (id: string) => stored(t, id);
+    const graded = await owner.mutation(tasks.create, { values: { ...values(), dueAt: "", noDue: true }, publish: true });
+    expect(await row(graded)).toMatchObject({ dueAt: null });
+    const flag = { flag: "GDGOC{kapan-saja}", maxPoints: "100", minPoints: "20", decrement: "10" };
+    const flagTask = await owner.mutation(tasks.create, { values: { ...values(), noDue: true, flag }, publish: true });
+    expect(await row(flagTask)).toMatchObject({ kind: "flag" });
+    expect(await row(flagTask)).toMatchObject({ dueAt: null });
+
+    const id = await owner.mutation(tasks.create, { values: values(), publish: true });
+    const off = { ...values(), noDue: true };
+    await owner.mutation(tasks.update, { id, revision: 0, values: off });
+    expect(await row(id)).toMatchObject({ dueAt: null });
+    // A retry of that save is not a conflict.
+    await owner.mutation(tasks.update, { id, revision: 0, values: off });
+    const due = toJakartaInput(Date.now() + 72 * hour);
+    await owner.mutation(tasks.update, { id, revision: 1, values: { ...values(), dueAt: due } });
+    expect((await row(id))?.dueAt).toBe(fromJakartaInput(due));
+    // A tab from before the option sends no `noDue`, so it still needs a date.
+    await expect(owner.mutation(tasks.update, { id, revision: 2, values: { ...values(), dueAt: "" } })).rejects.toThrow("Lengkapi");
+  });
+
+  it("keeps undated work on time and accepts flags until explicit close", async () => {
+    const { t, owner, member, other } = await world();
+    const input = { ...values(), noDue: true };
+    const id = await owner.mutation(tasks.create, { values: input, publish: true });
+    const flag = { flag: "GDGOC{kapan-saja}", maxPoints: "100", minPoints: "20", decrement: "10" };
+    const puzzle = await owner.mutation(tasks.create, { values: { ...input, flag }, publish: true });
+    await t.run((tx) => tx.update(authSession).set({ expiresAt: new Date(Date.now() + 7 * 24 * hour) }));
+    setSystemTime(Date.now() + 5 * 24 * hour);
+    await member.mutation(tasks.submit, { assignmentId: id, revision: 0, answer: "Lima hari kemudian.", fileIds: [] });
+    expect((await member.query(tasks.get, { id }))?.submission).toMatchObject({ late: false });
+    expect((await member.query(tasks.list, {})).find((item) => item.id === id)).toMatchObject({ late: false, submittedAt: expect.any(Number) });
+    const recent = await owner.query(tasks.adminList, { paginationOpts: { cursor: null, numItems: 5 } });
+    expect(recent.page.find((item) => item.id === id)).toMatchObject({ submissionCount: 1, lateCount: 0 });
+    const answer = { assignmentId: puzzle, flag: flag.flag };
+    expect(await member.mutation(tasks.submitFlag, answer)).toMatchObject({ ok: true, points: 100, place: 1 });
+    await owner.mutation(tasks.setStatus, { id: puzzle, revision: 0, status: "closed" });
+    await expect(other.mutation(tasks.submitFlag, answer)).rejects.toThrow("sudah ditutup");
+  });
 });
