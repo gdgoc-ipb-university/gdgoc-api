@@ -1,20 +1,23 @@
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 import { isDeepStrictEqual } from "node:util";
-import { assignmentLimits, cleanFileName, fileProblem, maxFileBytes, maxSubmissionFiles, pendingFileLifetime, assignmentAudience, assignmentMaxScore, fromJakartaInput, inAudience, isLate, isStaleReview, maxSlugLength, normalizeAssignment, parseRubric, reservedSlugs, slugify, validateAssignment } from "../../../packages/shared/src/lib/assignment";
+import { assignmentListFilters, type AssignmentListFilter, matchesAssignment, submissionState, assignmentLimits, cleanFileName, fileProblem, maxFileBytes, maxSubmissionFiles, pendingFileLifetime, assignmentAudience, assignmentMaxScore, fromJakartaInput, inAudience, isLate, isStaleReview, maxSlugLength, normalizeAssignment, parseRubric, reservedSlugs, slugify, validateAssignment } from "../../../packages/shared/src/lib/assignment";
 import { parseRichDoc, richLength, richText } from "../../../packages/shared/src/lib/rich-text";
 import { pageSlice } from "../../../packages/shared/src/lib/member-table";
 import { attachment, presign } from "../../../packages/shared/src/lib/s3-sign";
 import { authUser } from "../../db/schema/auth";
 import { inCohortRoles } from "../../../packages/shared/src/lib/cohort";
-import type { Permission } from "../../../packages/shared/src/lib/permissions";
+import { permissionCatalog, type Permission } from "../../../packages/shared/src/lib/permissions";
 import { memberProfiles } from "../../db/schema/members";
 import { normalizeFlag, parseFlagPoints, validateFlag, type FlagInput } from "../../../packages/shared/src/lib/flag-task";
+import { after, cursorKey, pageLimit, paginationOpts, toPage } from "../../db/paginate";
+import { logAccess } from "../access/access-log";
+import { memberOptions } from "../members/options";
 import { unique } from "../../db/unique";
 import { assignments, assignmentSlugs, assignmentSubmissions, cohorts, flagSolves, submissionFiles } from "../../db/schema/programs";
 import { action, ApiError, mutation, query, type MutationCtx, type QueryCtx } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
-import { requireMember, requirePermission, unauthenticated } from "../access/permissions";
+import { accountAccess, requireMember, requirePermission, unauthenticated } from "../access/permissions";
 import { checkFlag, flagOf, type FlagResult, flagSummary, notifyChallenge, pointsOf, removeFlagRows, setFlag, solveOf, solvesOf } from "./challenge";
 import { enrolledRoles, mentoredRoles, mentors } from "./cohorts";
 
@@ -364,7 +367,7 @@ export const get = query({
       .where(and(eq(submissionFiles.ownerId, user.id), eq(submissionFiles.assignmentId, assignment.id)))
       .orderBy(submissionFiles.createdAt, submissionFiles.id);
     return {
-      assignment, canManage, canReview: reviews, cohort: reviews ? await cohortOf(ctx, assignment) : null,
+      assignment: canManage ? assignment : { ...assignment, reviewers: null }, canManage, canReview: reviews, cohort: reviews ? await cohortOf(ctx, assignment) : null,
       // Staff see who reviews this assignment; reviewers do not need the list.
       reviewers: canManage ? await Promise.all((assignment.reviewers ?? []).map(async (ownerId) => ({ ownerId, name: (await nameOf(ctx, ownerId)).name }))) : [],
       // A flag task's flag, for staff only (#240); members never get it from any query. Everyone gets its points and solves.
@@ -545,8 +548,143 @@ export const submit = mutation({
   },
 });
 
+// Cursor pages use the same keyset as Apresiasi, including the stable row-id tie breaker.
+function pageKey(cursor: string | null) {
+  const key = cursorKey(cursor);
+  if (key && (key.length !== 3 || !Number.isFinite(key[0]) || !Number.isFinite(key[1]) || typeof key[2] !== "string")) {
+    throw new ApiError("INVALID_ARGUMENT", "Halaman ini tidak dikenali. Muat ulang halaman.");
+  }
+  return key;
+}
+const newest = [desc(assignments.updatedAt), desc(assignments.creationTime), desc(assignments.id)];
+
+async function requireStaff(ctx: QueryCtx) {
+  const access = await requireMember(ctx);
+  if (!seesEveryTask(access)) throw new ApiError("FORBIDDEN", `Akses ini hanya untuk pemegang izin “${permissionCatalog["assignments.manage"].label}”.`, 403);
+}
+
+async function withCounts(ctx: QueryCtx, assignment: typeof assignments.$inferSelect) {
+  const submissions = await submissionsOf(ctx, assignment.id);
+  return {
+    ...assignment, cohort: await cohortOf(ctx, assignment), submissionCount: submissions.length,
+    solveCount: assignment.kind === "flag" ? (await solvesOf(ctx, assignment.id)).length : 0, lateCount: submissions.filter((item) => isLate(item.submittedAt, assignment.dueAt)).length,
+    reviewedCount: submissions.filter((item) => submissionState(item) === "reviewed").length,
+  };
+}
+
+/** The most recently changed tasks, a cursor page at a time, for the overview's recent tasks. */
+export const adminList = query({
+  args: t.Object({ paginationOpts }),
+  handler: async (ctx, { paginationOpts }) => {
+    // A role that only reviews lists every task too, to open the ones to review (#700); changing them needs assignments.manage.
+    await requireStaff(ctx);
+    const { cursor, numItems } = paginationOpts;
+    const key = pageKey(cursor);
+    const start = key ? after([assignments.updatedAt, assignments.creationTime, assignments.id], key, "desc") : undefined;
+    const rows = await ctx.db.select().from(assignments).where(start).orderBy(...newest).limit(pageLimit(numItems));
+    const result = toPage(rows, numItems, (row) => [row.updatedAt, row.creationTime, row.id]);
+    return { ...result, page: await Promise.all(result.page.map((assignment) => withCounts(ctx, assignment))) };
+  },
+});
+
+/**
+ * Kelola tugas (#685): one page of every task, most recently changed first, by status with each tab's count after the
+ * search, which matches the title or slug. Tasks number in the hundreds at most, so they are read in one range and
+ * filtered here; counts are read for the page's tasks only, and each row carries the start of its instructions, not
+ * the whole document. The same keys as `adminList`.
+ */
+export const staffList = query({
+  args: t.Object({ search: t.String(), status: t.Union(assignmentListFilters.map((value) => t.Literal(value))), page: t.Number(), pageSize: t.Number() }),
+  handler: async (ctx, { search, status, page, pageSize }) => {
+    await requireStaff(ctx);
+    const all = await ctx.db.select().from(assignments).orderBy(...newest);
+    const found = all.filter((assignment) => matchesAssignment({ title: assignment.title, slug: assignment.slug ?? undefined }, search.slice(0, 80)));
+    const counts = Object.fromEntries(assignmentListFilters.map((value) => [value, found.filter((assignment) => value === "all" || assignment.status === value).length])) as Record<AssignmentListFilter, number>;
+    const matching = found.filter((assignment) => status === "all" || assignment.status === status);
+    const slice = pageSlice(matching.length, page, pageSize);
+    const rows = await Promise.all(matching.slice(slice.start, slice.end).map(async (assignment) => {
+      const row = await withCounts(ctx, assignment);
+      return {
+        id: row.id, slug: row.slug, title: row.title, summary: row.description.slice(0, 220), status: row.status, kind: row.kind, audience: row.audience,
+        cohort: row.cohort, cohortRoles: row.cohortRoles, dueAt: row.dueAt, submissionCount: row.submissionCount, solveCount: row.solveCount,
+        lateCount: row.lateCount, reviewedCount: row.reviewedCount,
+      };
+    }));
+    return { rows, total: matching.length, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount, counts };
+  },
+});
+
+export const maxReviewers = 10;
+
+export const setReviewer = mutation({
+  args: t.Object({ id: t.String(), ownerId: t.String(), reviewer: t.Boolean() }),
+  handler: async (ctx, args) => {
+    const actor = await requirePermission(ctx, "assignments.manage");
+    const [assignment] = await ctx.db.select().from(assignments).where(eq(assignments.id, args.id));
+    if (!assignment) notFound();
+    const current = assignment.reviewers ?? [];
+    const log = (from: string, to: string) => logAccess(ctx, { actorId: actor.user.id, targetId: args.ownerId, change: "assignmentReviewer", from, to, assignmentId: assignment.id });
+    if (!args.reviewer) {
+      if (!current.includes(args.ownerId)) return null;
+      await ctx.db.update(assignments).set({ reviewers: current.filter((id) => id !== args.ownerId), updatedAt: Date.now() }).where(eq(assignments.id, assignment.id));
+      await log("on", "off");
+      return null;
+    }
+    if (current.includes(args.ownerId)) return null;
+    if (assignment.kind === "flag") throw new ApiError("VALIDATION", "Tugas flag dinilai otomatis, jadi tidak memakai penilai.");
+    const account = await accountAccess(ctx, args.ownerId);
+    if (!account?.profile?.completedAt) throw new ApiError("NOT_FOUND", "Member tidak ditemukan.", 404);
+    if (account.profile.deactivatedAt) throw new ApiError("VALIDATION", "Aktifkan kembali akun ini sebelum menjadikannya penilai.");
+    if (account.permissions.has("assignments.review")) throw new ApiError("VALIDATION", "Anggota ini sudah bisa menilai semua tugas lewat perannya.");
+    if (current.length >= maxReviewers) throw new ApiError("VALIDATION", `Maksimal ${maxReviewers} penilai per tugas.`);
+    await ctx.db.update(assignments).set({ reviewers: [...current, args.ownerId], updatedAt: Date.now() }).where(eq(assignments.id, assignment.id));
+    await log("off", "on");
+    return null;
+  },
+});
+
+/**
+ * The members whose name matches `search` that `setReviewer` would add to this task (#683): active, not an owner, not
+ * holding `assignments.review` by a role, and not a reviewer of it already. None for a flag task.
+ */
+export const reviewerOptions = query({
+  args: t.Object({ id: t.String(), search: t.String() }),
+  handler: async (ctx, { id, search }) => {
+    const viewer = await requirePermission(ctx, "assignments.manage");
+    const [assignment] = await ctx.db.select().from(assignments).where(eq(assignments.id, id));
+    if (!assignment) notFound();
+    if (assignment.kind === "flag") return [];
+    const picked = new Set(assignment.reviewers ?? []);
+    return memberOptions(ctx, viewer, search, { holds: "assignments.review", skip: (profile) => picked.has(profile.ownerId) });
+  },
+});
+
+/** Assignments the signed-in member reviews, newest first, with how many submissions wait for a review. */
+export const reviewing = query({
+  args: t.Object({}),
+  handler: async (ctx) => {
+    const access = await requireMember(ctx);
+    const { user } = access;
+    // Those who review every assignment have the full list instead.
+    if (access.permissions.has("assignments.review")) return [];
+    const recent = await ctx.db.select().from(assignments).orderBy(...newest).limit(200);
+    const mentored = await mentoredRoles(ctx, user.id);
+    const mine = recent.filter((assignment) => assignment.kind !== "flag" && (assignment.reviewers?.includes(user.id) || mentors(assignment, mentored)));
+    return Promise.all(mine.map(async (assignment) => {
+      const submissions = await submissionsOf(ctx, assignment.id);
+      const waiting = submissions.filter((item) => item.reviewedAt === null || isStaleReview(item)).length;
+      return { id: assignment.id, slug: assignment.slug, title: assignment.title, status: assignment.status, dueAt: assignment.dueAt ?? null, cohort: await cohortOf(ctx, assignment), cohortRoles: assignment.cohortRoles, submissionCount: submissions.length, waiting };
+    }));
+  },
+});
+
 const detail = { tags: ["Assignments"] };
 export const assignmentsRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/assignments" })
+  .post("/staffList", serve(deps, staffList), { body: staffList.args, detail })
+  .post("/adminList", serve(deps, adminList), { body: adminList.args, detail })
+  .post("/setReviewer", serve(deps, setReviewer), { body: setReviewer.args, detail })
+  .post("/reviewerOptions", serve(deps, reviewerOptions), { body: reviewerOptions.args, detail })
+  .post("/reviewing", serve(deps, reviewing), { body: reviewing.args, detail })
   .post("/generateUploadUrl", serve(deps, generateUploadUrl), { body: generateUploadUrl.args, detail })
   .post("/attachFile", serve(deps, attachFile), { body: attachFile.args, detail })
   .post("/removeFile", serve(deps, removeFile), { body: removeFile.args, detail })
