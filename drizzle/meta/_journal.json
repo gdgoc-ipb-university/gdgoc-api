@@ -50,6 +50,13 @@
       "when": 1796966727842,
       "tag": "0006_view_expiry",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797018706502,
+      "tag": "0007_worker_switches",
+      "breakpoints": true
     }
   ]
 }
