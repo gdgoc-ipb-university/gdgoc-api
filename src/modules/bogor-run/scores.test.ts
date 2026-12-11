@@ -182,3 +182,79 @@ describe("Bogor Run score submission", () => {
     expect(await t.run((db) => db.select().from(gameBests))).toContainEqual(expect.objectContaining({ name: "Pengunjung S." }));
   });
 });
+
+describe("Bogor Run finish line", () => {
+  it("saves a run that reaches the hour as finished, after the full hour has passed", async () => {
+    const rania = await account(t, "rania@example.com", { name: "Rania Putri" }), bima = await account(t, "bima@example.com", { name: "Bima Sakti" });
+    const issued = await issue(t), hour = play(issued.seed, 3700);
+    expect(hour.endTick).toBe(LIMITS.maxTicks);
+    const ms = simMs(hour);
+    expect(await submit(rania, issued, hour, { lag: -0.03 * ms - 1001 })).toMatchObject({ ok: false, code: "TOO_EARLY" });
+    expect(await submit(rania, issued, hour, { score: hour.score + 1 })).toMatchObject({ ok: false, code: "INVALID" });
+    expect(await submit(rania, issued, hour, { inputs: hour.inputs.slice(0, -40) })).toMatchObject({ ok: false, code: "INVALID" }); // Crashes before the line.
+    expect(await submit(rania, issued, hour, { inputs: packInputs(hour.inputs) })).toEqual({
+      ok: true, score: hour.score, week: { key: "2026-09-28", best: hour.score, rank: 1, improved: true }, all: { best: hour.score, rank: 1, improved: true },
+    });
+    // Every finished run scores the same, so the one who finished first stays on top.
+    const second = await issue(t, T0 + 60_000), again = play(second.seed, 3700);
+    expect(again.score).toBe(hour.score);
+    expect(await submit(bima, second, again)).toMatchObject({ ok: true, all: { rank: 1 } });
+  }, 60_000);
+});
+
+describe("Bogor Run retention", () => {
+  it("deletes per-run records after 30 days without reopening their tokens or touching the counters", async () => {
+    const rania = await account(t, "rania@example.com");
+    const old = await issue(t), oldRun = play(old.seed);
+    await submit(rania, old, oldRun);
+    setSystemTime(T0 + RUN_RETENTION - HOUR);
+    const recent = await issue(t), recentRun = play(recent.seed);
+    await submit(rania, recent, recentRun);
+    const counts = async () => ({
+      runs: (await runs()).length, stats: await t.run((db) => db.select().from(gameStats).orderBy(gameStats.period)),
+      bests: await t.run((db) => db.select().from(gameBests).orderBy(gameBests.id)),
+    });
+    const before = await counts();
+    setSystemTime(T0 + RUN_RETENTION + 2 * HOUR);
+    await t.mutation(pruneRuns, {});
+    const after = await counts();
+    expect(after).toEqual({ ...before, runs: 1 });
+    expect(await runs()).toMatchObject([{ seed: recent.seed }]);
+    // The pruned run's token is long expired, so it cannot be saved twice.
+    setSystemTime(T0 + RUN_RETENTION + 3 * HOUR);
+    expect(await rania.mutation(submitRun, { token: old.token, inputs: oldRun.inputs, endTick: oldRun.endTick, score: oldRun.score })).toMatchObject({ ok: false, code: "EXPIRED" });
+  });
+
+  it("prunes a large backlog in batches", async () => {
+    await t.run((db) => db.insert(gameRuns).values(Array.from({ length: 1205 }, (_, i) => ({
+      ownerId: "lama", nonce: `n${i}`, seed: i, issuedAt: T0, endTick: 400, score: 50, week: "2026-09-28", submittedAt: T0,
+    }))));
+    setSystemTime(T0 + RUN_RETENTION);
+    expect(await t.mutation(pruneRuns, {})).toBe(0);
+    setSystemTime(T0 + RUN_RETENTION + 1);
+    expect(await t.mutation(pruneRuns, {})).toBe(1000);
+    const ctx = { db: t.database.db, config: testConfig(), signal: new AbortController().signal };
+    expect(await jobHandlers["bogorRun.pruneRuns"]!(ctx, {})).toBe(205);
+    expect(await runs()).toHaveLength(0);
+  });
+});
+
+it("counts concurrent retries once and publishes only committed changes", async () => {
+  const player = await account(t, "player@example.com");
+  const ticket = await tokenFor(11), played = play(11);
+  const notices: string[] = [];
+  const listener = await t.database.db.$client.listen("live", (payload) => { notices.push(payload); });
+  try {
+    await expect(t.run(async (db) => { await notifyBoard(db); throw new Error("rollback"); })).rejects.toThrow("rollback");
+    const saves = await Promise.all([submit(player, ticket, played), submit(player, ticket, played)]);
+    expect(saves[0]).toMatchObject({ ok: true });
+    expect(saves[1]).toEqual(saves[0]);
+    expect(await runs()).toHaveLength(1);
+    const stats = await t.run((db) => db.select().from(gameStats));
+    expect(stats).toMatchObject([{ players: 1, runs: 1 }, { players: 1, runs: 1 }]);
+    for (let i = 0; !notices.length && i < 100; i++) await Bun.sleep(10);
+    expect(notices.map((body) => JSON.parse(body))).toEqual([{ topic: "board:run", queries: ["bogorRun.leaderboard", "bogorRun.board"] }]);
+  } finally {
+    await listener.unlisten();
+  }
+});
