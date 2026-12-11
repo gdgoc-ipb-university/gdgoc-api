@@ -81,7 +81,7 @@ export const reviewTeams = query({
       rows: sorted.slice(slice.start, slice.end).map(({ fact, waitingSince }) => {
         const { team } = fact, { needed, accepted, waiting, again, missing, lastUploadAt } = fact.documents[filters.kind], every = fact.documents.all;
         return {
-          _id: team.id, name: team.name, code: team.code, trackName: trackName(team.track), members: fact.rows.length,
+          id: team.id, name: team.name, code: team.code, trackName: trackName(team.track), members: fact.rows.length,
           documents: { needed, accepted, waiting, again, missing }, waitingSince, lastUploadAt, paid: fact.registration === "paid", registration: fact.registration, requests: fact.requests,
           state: reviewStateIn(fact, filters.kind), accepted: !fact.withdrawn && fact.registration === "paid" && every.needed > 0 && every.accepted === every.needed,
         };
@@ -117,7 +117,7 @@ export const reviewTeam = query({
     const names = new Map<string, string>();
     const nameOf = async (ownerId: string) => names.get(ownerId) ?? names.set(ownerId, await profileName(ctx, ownerId)).get(ownerId)!;
     const members = await Promise.all(rows.map(async (row) => ({
-      _id: row.id, ownerId: row.ownerId, name: await nameOf(row.ownerId), captain: row.ownerId === team.captainId, you: row.ownerId === user.id,
+      id: row.id, ownerId: row.ownerId, name: await nameOf(row.ownerId), captain: row.ownerId === team.captainId, you: row.ownerId === user.id,
       // Staff open a member's page; a reviewer who is not staff cannot.
       memberPage: access.permissions.has("members.view") && Boolean((await ctx.db.select({ completedAt: memberProfiles.completedAt })
         .from(memberProfiles).where(eq(memberProfiles.ownerId, row.ownerId)).limit(1))[0]?.completedAt),
@@ -126,7 +126,7 @@ export const reviewTeam = query({
         return {
           kind: kind.key, label: kind.label,
           file: document ? {
-            _id: document.id, name: document.name, size: document.size, format: document.format, review: document.review ?? "waiting", reason: document.reason ?? null,
+            id: document.id, name: document.name, size: document.size, format: document.format, review: document.review ?? "waiting", reason: document.reason ?? null,
             uploadedAt: document.checkedAt ?? document.createdAt, reviewedAt: document.reviewedAt ?? null, reviewedBy: document.reviewedBy ? await nameOf(document.reviewedBy) : null,
           } : null,
         };
@@ -135,11 +135,11 @@ export const reviewTeam = query({
     const progress = documentProgress(members.map((member) => member.documents.map((item) => item.file?.review ?? null)));
     const next = waiting.find((row) => row.status === "stored" && row.teamId !== team.id);
     return {
-      _id: team.id, name: team.name, code: team.code, trackName: trackName(team.track), captainless: !team.captainId,
+      id: team.id, name: team.name, code: team.code, trackName: trackName(team.track), captainless: !team.captainId,
       withdrawnAt: team.withdrawnAt ?? null, paid, accepted: !team.withdrawnAt && paid && progress.complete, progress,
       state: reviewStateOf(progress, Boolean(team.withdrawnAt)), own: rows.some((row) => row.ownerId === user.id), members,
       papers: await Promise.all(withdrawals.filter((row) => row.state === "waiting" || row.state === "confirmed" || row.state === "refused").map(async (row) => ({
-        _id: row.id, kind: row.kind, state: row.state, member: await nameOf(row.ownerId), target: row.targetId ? await nameOf(row.targetId) : null,
+        id: row.id, kind: row.kind, state: row.state, member: await nameOf(row.ownerId), target: row.targetId ? await nameOf(row.targetId) : null,
         askedAt: row.checkedAt ?? row.createdAt, decidedAt: row.decidedAt ?? null, reason: row.reason ?? null,
       }))),
       next: next ? (await ctx.db.select({ code: leagueTeams.code }).from(leagueTeams).where(eq(leagueTeams.id, next.teamId)))[0]?.code ?? null : null,

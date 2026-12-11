@@ -181,7 +181,7 @@ export const staffSubmissions = query({
     const byTeam = Map.groupBy(await views(ctx, versions), (row) => row.teamId);
     const rows = batch.map((team) => {
       const [final, ...history] = (byTeam.get(team.id) ?? []).map((row) => row.view);
-      return final ? { _id: team.id, name: team.name, code: team.code, track: team.track, trackName: trackName(team.track), final, history } : null;
+      return final ? { id: team.id, name: team.name, code: team.code, track: team.track, trackName: trackName(team.track), final, history } : null;
     });
     return { rows: rows.filter((row) => row !== null), all: teams.length, total: found.length, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount };
   },

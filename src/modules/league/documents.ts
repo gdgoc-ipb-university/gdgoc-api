@@ -79,7 +79,7 @@ export const current = query({
       early: ctx.config.leagueTeamsOpen, closesAt: ctx.config.leagueDocumentsClosesAt, uploadsReady: ctx.config.leagueBucket !== null, captain, progress, registered,
       accepted: progress.complete && registered,
       members: await Promise.all(rows.map(async (item) => ({
-        _id: item.id, name: await profileName(ctx, item.ownerId), you: item.id === row.id, captain: item.ownerId === team.captainId,
+        id: item.id, name: await profileName(ctx, item.ownerId), you: item.id === row.id, captain: item.ownerId === team.captainId,
         documents: leagueDocuments.kinds.map((kind) => {
           const document = stored.find((entry) => entry.ownerId === item.ownerId && entry.kind === kind.key);
           return {
