@@ -28,6 +28,8 @@ const ALSO: Record<string, Permission[]> = {};
 /** Served routes outside the matrix: open to anyone, or acting only on the caller's own data (covered in their own tests). */
 const OPEN: Record<string, string> = {
   "auth.configuration": "public: whether Google sign-in is configured",
+  "bogorRun.issueRun": "public: a fresh signed seed for one run",
+  "bogorRun.submitRun": "saves a verified replay for the signed-in account (scores.test.ts)",
   "auth.viewer": "the signed-in account itself, or null",
   "viewAs.current": "the caller's own session's view, or null (view-lifecycle.test.ts)",
   "viewAs.stop": "ends the caller's own session's view (view-lifecycle.test.ts)",
