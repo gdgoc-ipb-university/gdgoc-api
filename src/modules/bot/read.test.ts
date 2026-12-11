@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
 import { slugify } from "../../../packages/shared/src/lib/assignment";
+import { programEvents } from "../../../packages/shared/src/lib/bot-api";
 import { testConfig } from "../../../test/config";
 import { testDatabase } from "../../../test/db";
 import { createApp } from "../../app";
@@ -228,3 +229,117 @@ describe("open tasks", () => {
   });
 });
 
+describe("changes since a time", () => {
+  it("need since as epoch milliseconds", async () => {
+    const t = setup();
+    for (const query of ["", "?since=", "?since=abc", "?since=-1", "?since=1.5", "?since=1e12", "?since=99999999999999999"]) {
+      const response = await get(t, `/bot/v1/changes${query}`);
+      expect(response.status).toBe(400);
+      expect(JSON.parse(await response.text())).toEqual({ error: "bad_request", message: "since must be epoch milliseconds" });
+    }
+  });
+
+  it("send the open tasks updated after since, and where to start next time", async () => {
+    const t = setup();
+    const { ids } = await seed(t);
+    const before = Date.now();
+    const response = await get(t, "/bot/v1/changes?since=3000");
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    const body = JSON.parse(await response.text());
+    expect(keys(body)).toEqual(["events", "next", "serverTime", "since", "tasks"]);
+    expect(body.since).toBe(3_000);
+    expect(body.tasks.map((task: { id: string }) => task.id)).toEqual([ids.everyone]);
+    expect(keys(body.tasks[0])).toEqual(["cohort", "dueAt", "dueAtIso", "id", "kind", "publishedAt", "title", "updatedAt", "url"]);
+    expect(body.events).toEqual([]);
+    expect(body.next).toBeGreaterThanOrEqual(before - 10_000);
+    expect(body.next).toBe(body.serverTime - 10_000);
+
+    const all = JSON.parse(await (await get(t, "/bot/v1/changes?since=0")).text());
+    expect(all.tasks.map((task: { id: string }) => task.id)).toEqual([ids.member, ids.everyone, ids.hacker, ids.cohort, ids.flag]);
+    const future = JSON.parse(await (await get(t, `/bot/v1/changes?since=${before + 3_600_000}`)).text());
+    expect(future).toMatchObject({ tasks: [], events: [], next: before + 3_600_000 });
+  });
+
+  it("send a program event once a release adds or moves it", async () => {
+    const t = setup();
+    await get(t, "/bot/v1/programs"); // The first request records the events in place as old.
+    expect(await t.db.select().from(botEventVersions)).toHaveLength(programEvents().length);
+    // A release that moved one event and added another.
+    await t.db.update(botEventVersions).set({ content: "previous content" }).where(eq(botEventVersions.eventId, "tech-league/final-daring"));
+    await t.db.delete(botEventVersions).where(eq(botEventVersions.eventId, "tech-league/awarding-luring"));
+    const since = Date.now() - 1;
+    const body = JSON.parse(await (await get(t, `/bot/v1/changes?since=${since}`)).text());
+    expect(body.events.map((event: { id: string }) => event.id)).toEqual(["tech-league/final-daring", "tech-league/awarding-luring"]);
+    for (const event of body.events) {
+      expect(keys(event)).toEqual(["end", "endsAt", "id", "kind", "note", "phase", "program", "start", "startsAt", "title", "updatedAt", "url"]);
+      expect(event.updatedAt).toBeGreaterThan(since);
+    }
+    const { events } = JSON.parse(await (await get(t, "/bot/v1/events")).text());
+    expect(events.filter((event: { updatedAt: number | null }) => event.updatedAt !== null)).toHaveLength(2);
+    // Served once as it is now, an event is not new again.
+    const later = JSON.parse(await (await get(t, `/bot/v1/changes?since=${body.events[0].updatedAt}`)).text());
+    expect(later.events).toEqual([]);
+  });
+});
+
+describe("the member oprec", () => {
+  it("is closed with no message before an owner first sets it, cached for a minute", async () => {
+    const response = await get(setup(), "/bot/v1/member-oprec");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, max-age=60");
+    const body = JSON.parse(await response.text());
+    expect(keys(body)).toEqual(["memberOprec", "serverTime"]);
+    expect(body.memberOprec).toEqual({ open: false, message: "", updatedAt: null, url: `${site}/bergabung` });
+  });
+
+  it("sends the state, the message and when it changed, never who changed it", async () => {
+    const t = setup();
+    await t.db.insert(memberOprec).values( { open: true, message: "Batch 2 dibuka sampai 28 Februari", updatedBy: "owner-account-id", updatedAt: 1234 });
+    const response = await get(t, "/bot/v1/member-oprec");
+    const text = await response.clone().text();
+    const body = JSON.parse(await response.text());
+    expect(keys(body.memberOprec)).toEqual(["message", "open", "updatedAt", "url"]);
+    expect(body.memberOprec).toEqual({ open: true, message: "Batch 2 dibuka sampai 28 Februari", updatedAt: 1234, url: `${site}/bergabung` });
+    expect(text).not.toContain("owner-account-id");
+  });
+});
+
+describe("Tech League's guide (#674)", () => {
+  it("is cached for five minutes, with its links on the league host", async () => {
+    const response = await get(setup("https://league.staging.example"), "/bot/v1/league");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, max-age=300");
+    const body = JSON.parse(await response.text());
+    expect(keys(body)).toEqual(["league", "serverTime"]);
+    expect(body.league).toMatchObject({ url: "https://league.staging.example/", links: { schedule: "https://league.staging.example/jadwal" } });
+  });
+
+  it("sends a category's guidebook by its slug, and 404 for any other", async () => {
+    const t = setup();
+    const response = await get(t, "/bot/v1/league/categories/business-plan");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, max-age=300");
+    const body = JSON.parse(await response.text());
+    expect(keys(body)).toEqual(["category", "serverTime"]);
+    expect(body.category).toMatchObject({ slug: "business-plan", name: "Business Plan", url: `${site}/league/kategori/business-plan` });
+    for (const path of ["/bot/v1/league/categories/nope", "/bot/v1/league/categories", "/bot/v1/league/categories/business-plan/x", "/bot/v1/league/x"]) {
+      const missing = await get(t, path);
+      expect(missing.status).toBe(404);
+      expect(JSON.parse(await missing.text())).toEqual({ error: "not_found" });
+    }
+  });
+});
+
+describe("what is never sent", () => {
+  it("leaves out flag values, submissions, people and task text on every endpoint", async () => {
+    const t = setup();
+    await seed(t);
+    for (const path of paths) {
+      const response = await get(t, path);
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      for (const secret of secrets) expect(text).not.toContain(secret);
+      for (const field of ["flag", "score", "points", "answer", "email", "ownerId", "createdBy", "reviewers", "audience"]) expect(text).not.toContain(`"${field}":`);
+    }
+  });
+});
