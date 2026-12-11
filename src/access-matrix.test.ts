@@ -9,6 +9,7 @@ import { testConfig } from "../test/config";
 import { type TestDatabase, testDatabase } from "../test/db";
 import { type App, createApp } from "./app";
 import { authSession, authUser } from "./db/schema/auth";
+import { gameBests } from "./db/schema/bogor-run";
 import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema/members";
 import { isServedHandler } from "./routes";
 
@@ -16,6 +17,7 @@ import { isServedHandler } from "./routes";
 const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["list", "get", "candidates", "memberRoles", "create", "update", "remove", "assign", "unassign"].map((name) => [`roles.${name}`, ["roles.manage"]])),
   ...Object.fromEntries(["start", "targets", "target", "roles"].map((name) => [`viewAs.${name}`, ["impersonate.view"]])),
+  "bogorRun.setHidden": ["games.moderate"],
   "memberOprec.panel": ["members.oprec"],
   "memberOprec.set": ["members.oprec"],
   "photos.removeFor": ["members.manage"],
@@ -31,6 +33,8 @@ const ALSO: Record<string, Permission[]> = {};
 /** Served routes outside the matrix: open to anyone, or acting only on the caller's own data (covered in their own tests). */
 const OPEN: Record<string, string> = {
   "auth.configuration": "public: whether Google sign-in is configured",
+  "bogorRun.leaderboard": "public: top scores with abbreviated names",
+  "bogorRun.board": "members, with separate hidden scores only for moderators (board.test.ts)",
   "bogorRun.issueRun": "public: a fresh signed seed for one run",
   "bogorRun.submitRun": "saves a verified replay for the signed-in account (scores.test.ts)",
   "auth.viewer": "the signed-in account itself, or null",
@@ -69,6 +73,10 @@ async function throwaway(id: string) {
 
 /** Arguments the narrowest allowed call succeeds with; a mutation's fixture is seeded once per row. */
 const ARGS: Record<string, () => Promise<object>> = {
+  "bogorRun.setHidden": async () => {
+    const [entry] = await database.db.insert(gameBests).values({ ownerId: "rania", period: "all", name: "Rania P.", score: 10, achievedAt: 1, hidden: false }).returning();
+    return { entryId: entry.id, hidden: true };
+  },
   "roles.list": async () => ({}),
   "roles.get": async () => ({ id: "humas" }),
   "roles.candidates": async () => ({ roleId: "humas", search: "Rania" }),
