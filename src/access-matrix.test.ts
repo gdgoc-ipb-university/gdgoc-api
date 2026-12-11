@@ -6,6 +6,7 @@ import { serializeSignedCookie } from "better-call";
 import type { PgBoss } from "pg-boss";
 import { leagueSeason } from "../packages/shared/src/lib/league-team";
 import { leagueWithdrawals, leagueDocuments, leagueTeams, leagueTeamMembers } from "./db/schema/league";
+import { noLogFilters } from "../packages/shared/src/lib/league-payment-log";
 import { chapterPeriod } from "../packages/shared/src/lib/chapter";
 import { normalizePermissions, permissions, type Permission } from "../packages/shared/src/lib/permissions";
 import { testConfig } from "../test/config";
@@ -28,6 +29,9 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "leagueDocuments.acceptMember": ["league.documents.review"],
   "leagueWithdrawals.staffList": ["league.withdrawals.review"],
   "leagueWithdrawals.decide": ["league.withdrawals.review"],
+  "leaguePaymentLog.teams": ["league.view"],
+  "leaguePaymentLog.events": ["league.view"],
+  "leaguePaymentLog.timeline": ["league.view"],
   "leagueStaff.teams": ["league.view"],
   "leagueStaff.summary": ["league.view"],
   "leagueStaff.exportTeams": ["league.view"],
@@ -171,6 +175,9 @@ const ARGS: Record<string, () => Promise<object>> = {
   "leagueDocuments.acceptMember": async () => (await documentMember()),
   "leagueWithdrawals.staffList": async () => ({ search: "", state: "all", page: 1, pageSize: 25 }),
   "leagueWithdrawals.decide": async () => (await withdrawalDecision()),
+  "leaguePaymentLog.teams": async () => ({ ...noLogFilters, page: 1, pageSize: 25 }),
+  "leaguePaymentLog.events": async () => ({ ...noLogFilters, page: 1, pageSize: 25 }),
+  "leaguePaymentLog.timeline": async () => ({ teamId: "missing", page: 1, pageSize: 25 }),
   "leagueStaff.teams": async () => ({ search: "", track: "all", standing: "all", registration: "all", page: 1, pageSize: 20 }),
   "leagueStaff.summary": async () => ({}),
   "leagueStaff.exportTeams": async () => ({}),
