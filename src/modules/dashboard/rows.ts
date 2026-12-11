@@ -1,4 +1,4 @@
-import { inArray } from "drizzle-orm";
+import { inArray, or } from "drizzle-orm";
 import { isPermission, type Permission, permissions as everyPermission, protectedPermissions } from "../../../packages/shared/src/lib/permissions";
 import { isOwner } from "../../auth/accounts";
 import { authUser } from "../../db/schema/auth";
@@ -8,9 +8,7 @@ import type { QueryCtx } from "../../functions";
 import { confirmedDivision } from "../access/permissions";
 import { photoUrl } from "../members/photos";
 
-// One member as the staff lists show them, from convex/dashboard.ts's `memberRow`, built for a whole page at once: one
-// read each of the accounts, cards, Discord links and role assignments, and the roles table (at most 50 rows), where
-// Convex read them per row.
+// Build the current page in batches, including only roles assigned to its holders or attached to their confirmed divisions.
 
 type Profile = typeof memberProfiles.$inferSelect;
 const byName = (a: string, b: string) => a.localeCompare(b, "id");
@@ -19,13 +17,17 @@ export async function memberRows(ctx: QueryCtx, profiles: Profile[]) {
   if (!profiles.length) return [];
   const { db, config } = ctx;
   const ids = profiles.map(({ ownerId }) => ownerId);
-  const [users, cards, links, assignments, roleRows] = await Promise.all([
+  const [users, cards, links, assignments] = await Promise.all([
     db.select({ id: authUser.id, email: authUser.email, emailVerified: authUser.emailVerified, image: authUser.image }).from(authUser).where(inArray(authUser.id, ids)),
     db.select({ ownerId: memberCards.ownerId, number: memberCards.number, revokedAt: memberCards.revokedAt }).from(memberCards).where(inArray(memberCards.ownerId, ids)),
     db.select().from(discordLinks).where(inArray(discordLinks.ownerId, ids)),
     db.select({ ownerId: roleAssignments.ownerId, roleId: roleAssignments.roleId }).from(roleAssignments).where(inArray(roleAssignments.ownerId, ids)),
-    db.select().from(roles),
   ]);
+  const roleIds = [...new Set(assignments.map(({ roleId }) => roleId))];
+  const divisions = [...new Set(profiles.map(confirmedDivision).filter((division): division is string => Boolean(division)))];
+  const roleRows = roleIds.length || divisions.length ? await db.select().from(roles).where(or(
+    inArray(roles.id, roleIds), inArray(roles.tagDivision, divisions),
+  )) : [];
   const userOf = new Map(users.map((user) => [user.id, user]));
   const cardOf = new Map(cards.map((card) => [card.ownerId, card]));
   const linkOf = new Map(links.map((link) => [link.ownerId, link]));
