@@ -1,7 +1,6 @@
 import { afterEach } from "bun:test";
 import { signWebhook } from "../../../packages/shared/src/lib/ngonlenin";
 import { chargeFor } from "../../../packages/shared/src/lib/league-payment";
-import { testConfig } from "../../../test/config";
 import { createApp } from "../../app";
 import { leaguePaymentEvents } from "../../db/schema";
 import { leagueTests } from "./teams.testing";
@@ -87,7 +86,7 @@ export function gateways() {
     const env = { NGONLENIN_WEBHOOK_SECRET: secret, NGONLENIN_API_KEY: "ngk_test", LEAGUE_URL: "https://league.example.com",
       NGONLENIN_API_URL: ngonlenin.origin + (merchant ? "" : "/api/v1"), APPRECIATION_ADMIN_EMAILS: "owner@example.com", ...extra };
     const t = await init(env);
-    const config = testConfig(env);
+    const config = t.config;
     const app = createApp({ db: t.database.db, config });
     await app.modules;
     return Object.assign(t, { config, ngonlenin,
