@@ -2,9 +2,10 @@ import { eq, inArray, or } from "drizzle-orm";
 import { isPermission, permissionCatalog, permissions as catalog, type Permission } from "../../../packages/shared/src/lib/permissions";
 import { isOwner } from "../../auth/accounts";
 import { authUser } from "../../db/schema/auth";
-import { memberProfiles, roleAssignments, roles, viewAs } from "../../db/schema/members";
+import { memberProfiles, roleAssignments, roles } from "../../db/schema/members";
 import { unique } from "../../db/unique";
 import { ApiError, type QueryCtx } from "../../functions";
+import { activeSessionView } from "./session-view";
 
 type Profile = typeof memberProfiles.$inferSelect;
 export type AccountAccess = {
@@ -45,8 +46,8 @@ export async function shownAccess(ctx: QueryCtx): Promise<AccountAccess | null> 
   const real = await accountAccess(ctx, ctx.identity.subject);
   const session = ctx.identity.sessionId;
   if (!session || !real?.permissions.has("impersonate.view")) return real;
-  const view = unique(await ctx.db.select().from(viewAs).where(eq(viewAs.sessionId, session)).limit(2), "view for session");
-  if (!view || view.actorId !== real.user.id || view.expiresAt <= Date.now()) return real;
+  const view = await activeSessionView(ctx.db, session);
+  if (!view || view.actorId !== real.user.id) return real;
   if (view.mode === "user") {
     if (!view.targetId || view.targetId === real.user.id) return real;
     const target = await accountAccess(ctx, view.targetId);
