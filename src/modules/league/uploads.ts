@@ -128,4 +128,3 @@ export const settle = mutation({
     return { file: storedFile({ ...upload, status: "stored", size, sha256, checkedAt: now }) };
   },
 });
-
