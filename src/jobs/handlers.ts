@@ -1,6 +1,8 @@
 import { type FunctionDeps, runMutation } from "../functions";
 import { expireAllDueViews } from "../modules/access/view-end";
 import { rebuild as rebuildMemberCounts } from "../modules/members/counts";
+import { reconcile } from "../modules/discord/reconcile";
+import { removeRoles } from "../modules/discord/removal";
 import { sync, syncOwner } from "../modules/discord/sync";
 import { join } from "../modules/discord/join";
 import { purgePhotos } from "../modules/members/photos";
@@ -20,6 +22,8 @@ export const jobHandlers: Partial<Record<JobName, JobHandler>> = {
   "discord.join": join,
   "discordRoles.syncOwner": syncOwner,
   "discordRoles.sync": sync,
+  "discordRoles.reconcile": reconcile,
+  "discordRoles.removeRoles": removeRoles,
   "photos.purge": purgePhotos,
 };
 
