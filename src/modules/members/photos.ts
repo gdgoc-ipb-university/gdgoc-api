@@ -45,6 +45,9 @@ export async function photoUrl(config: Config, profile: Pick<Profile, "photoStor
   return image ?? null;
 }
 
+/** The path-style signer drops empty segments, and URLs normalize dot segments. Never delete a different object. */
+export const exactStorageKey = (key: string) => !/(?:^|\/)\.{0,2}(?:\/|$)/.test(key);
+
 /** Whether a stored file already belongs to a profile or an assignment submission, so it is never claimed twice. */
 export async function storedFileInUse(db: Tx, key: string) {
   const [photo] = await db.select({ id: memberProfiles.id }).from(memberProfiles).where(eq(memberProfiles.photoStorageId, key)).limit(1);
@@ -168,16 +171,17 @@ export const removeFor = mutation({
 /**
  * The `photos.purge` job: deletes photos a newer upload replaced, refused uploads and removed photos from the bucket.
  * R2 answers a delete of a key already gone with 204, so a retry is harmless; any other failure throws and pg-boss
- * tries again, then alerts. With no bucket set there is nothing to delete, as in Convex.
+ * tries again, then alerts. A missing worker bucket is a failure too: the API already promised to delete the photo.
  */
-export async function purgePhotos({ db, config }: JobCtx, data: Record<string, unknown>) {
+export async function purgePhotos({ db, config, signal }: JobCtx, data: Record<string, unknown>) {
   const bucket = config.photoBucket;
-  if (!bucket) return;
-  const keys = Array.isArray(data.keys) ? data.keys.filter((key): key is string => typeof key === "string") : [];
-  for (const key of keys) {
-    // A delayed sweep may have been queued just before the member finished attaching their photo.
+  for (const key of Array.isArray(data.keys) ? data.keys : []) {
+    if (typeof key !== "string" || !key.startsWith("photos/") || !exactStorageKey(key)) continue;
+    if (!bucket) throw new Error("MEMBER_PHOTOS_BUCKET is not configured for the photo purge");
+    const url = await presign(bucket, { method: "DELETE", key, expiresIn: 60, now: Date.now() });
+    // Catch a claim made since listing. The database check and R2 delete are not a single atomic operation.
     if (await db.transaction((tx) => storedFileInUse(tx, key))) continue;
-    const response = await fetch(await presign(bucket, { method: "DELETE", key, expiresIn: 60, now: Date.now() }), { method: "DELETE" });
+    const response = await fetch(url, { method: "DELETE", signal });
     if (!response.ok && response.status !== 404) throw new Error(`R2 answered ${response.status} deleting a photo`);
   }
 }
