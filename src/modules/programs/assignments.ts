@@ -1,8 +1,8 @@
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 import { isDeepStrictEqual } from "node:util";
-import { assignmentListFilters, type AssignmentListFilter, matchesAssignment, submissionState, assignmentLimits, cleanFileName, fileProblem, maxFileBytes, maxSubmissionFiles, pendingFileLifetime, assignmentAudience, assignmentMaxScore, fromJakartaInput, inAudience, isLate, isStaleReview, maxSlugLength, normalizeAssignment, parseRubric, reservedSlugs, slugify, validateAssignment } from "../../../packages/shared/src/lib/assignment";
-import { parseRichDoc, richLength, richText } from "../../../packages/shared/src/lib/rich-text";
+import { submissionFilters, type SubmissionFilter, type RubricScore, assignmentListFilters, type AssignmentListFilter, matchesAssignment, submissionState, assignmentLimits, cleanFileName, fileProblem, maxFileBytes, maxSubmissionFiles, pendingFileLifetime, assignmentAudience, assignmentMaxScore, fromJakartaInput, inAudience, isLate, isStaleReview, maxSlugLength, normalizeAssignment, parseRubric, reservedSlugs, slugify, validateAssignment } from "../../../packages/shared/src/lib/assignment";
+import { parseRichDoc, richField, richLength, richText } from "../../../packages/shared/src/lib/rich-text";
 import { pageSlice } from "../../../packages/shared/src/lib/member-table";
 import { attachment, presign } from "../../../packages/shared/src/lib/s3-sign";
 import { authUser } from "../../db/schema/auth";
@@ -13,8 +13,9 @@ import { normalizeFlag, parseFlagPoints, validateFlag, type FlagInput } from "..
 import { after, cursorKey, pageLimit, paginationOpts, toPage } from "../../db/paginate";
 import { logAccess } from "../access/access-log";
 import { memberOptions } from "../members/options";
+import { nameSearch } from "../../db/search";
 import { unique } from "../../db/unique";
-import { assignments, assignmentSlugs, assignmentSubmissions, cohorts, flagSolves, submissionFiles } from "../../db/schema/programs";
+import { assignments, assignmentSlugs, assignmentSubmissions, cohorts, flagSolves, submissionFiles, submissionReviews } from "../../db/schema/programs";
 import { action, ApiError, mutation, query, type MutationCtx, type QueryCtx } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
 import { accountAccess, requireMember, requirePermission, unauthenticated } from "../access/permissions";
@@ -678,8 +679,160 @@ export const reviewing = query({
   },
 });
 
+async function requireReviewer(ctx: QueryCtx, id: string) {
+  const access = await requireMember(ctx);
+  const [assignment] = await ctx.db.select().from(assignments).where(eq(assignments.id, id));
+  if (!assignment) notFound();
+  const staff = access.permissions.has("assignments.review");
+  if (!(await canReview(ctx, assignment, access))) {
+    throw new ApiError("FORBIDDEN", "Akses ini hanya untuk pemegang izin “Nilai semua tugas” dan penilai tugas ini.", 403);
+  }
+  return { ...access, assignment, staff };
+}
+
+async function submissionFor(ctx: QueryCtx, id: string) {
+  const [submission] = await ctx.db.select().from(assignmentSubmissions).where(eq(assignmentSubmissions.id, id));
+  if (!submission) throw new ApiError("NOT_FOUND", "Kiriman tidak ditemukan.", 404);
+  return submission;
+}
+
+export const submissions = query({
+  args: t.Object({ id: t.String(), search: t.String(), review: t.Union(submissionFilters.map((value) => t.Literal(value))), page: t.Number(), pageSize: t.Number() }),
+  handler: async (ctx, { id, search, review, page, pageSize }) => {
+    const { assignment, staff } = await requireReviewer(ctx, id);
+    const all = (await submissionsOf(ctx, id)).reverse();
+    const term = search.trim().slice(0, 80);
+    const lookup = nameSearch(term)?.(memberProfiles.fullName);
+    const profiles = lookup ? await ctx.db.select({ ownerId: memberProfiles.ownerId }).from(memberProfiles)
+      .where(lookup.match).orderBy(desc(lookup.rank), desc(memberProfiles.creationTime), desc(memberProfiles.id)).limit(256) : [];
+    const named = term ? new Set(profiles.map((row) => row.ownerId)) : null;
+    const found = named ? all.filter((submission) => named.has(submission.ownerId)) : all;
+    const counts: Record<SubmissionFilter, number> = { all: found.length, waiting: 0, reviewed: 0, revision: 0 };
+    for (const submission of found) counts[submissionState(submission)]++;
+    const matching = review === "all" ? found : found.filter((submission) => submissionState(submission) === review);
+    const slice = pageSlice(matching.length, page, pageSize);
+    return {
+      rows: await Promise.all(matching.slice(slice.start, slice.end).map(async (submission) => {
+        const [who, files, reviewed] = await Promise.all([nameOf(ctx, submission.ownerId), attachedFiles(ctx, submission.id), reviewView(ctx, submission)]);
+        return {
+          id: submission.id, revision: submission.revision, answer: submission.answer, answerDoc: submission.answerDoc ?? null, submittedAt: submission.submittedAt, late: isLate(submission.submittedAt, assignment.dueAt),
+          ...who, email: staff ? who.email : "", ...reviewed,
+          files: await Promise.all(files.map((file) => fileView(ctx, file))),
+        };
+      })),
+      total: matching.length, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount, counts,
+      submitted: all.length, late: all.filter((submission) => isLate(submission.submittedAt, assignment.dueAt)).length,
+    };
+  },
+});
+
+/** One page of the CSV export: what the staff list shows, without answers or file URLs. Emails are included for `members.export` only, since the file leaves the dashboard. */
+export const exportPage = query({
+  args: t.Object({ id: t.String(), paginationOpts }),
+  handler: async (ctx, { id, paginationOpts }) => {
+    const { assignment, ...access } = await requireReviewer(ctx, id);
+    const includesEmail = access.permissions.has("members.export");
+    const { cursor, numItems } = paginationOpts;
+    const key = pageKey(cursor);
+    const start = key ? after([assignmentSubmissions.submittedAt, assignmentSubmissions.creationTime, assignmentSubmissions.id], key, "asc") : undefined;
+    const rows = await ctx.db.select().from(assignmentSubmissions).where(and(eq(assignmentSubmissions.assignmentId, id), start))
+      .orderBy(assignmentSubmissions.submittedAt, assignmentSubmissions.creationTime, assignmentSubmissions.id).limit(pageLimit(numItems));
+    const result = toPage(rows, numItems, (row) => [row.submittedAt, row.creationTime, row.id]);
+    return {
+      ...result, includesEmail,
+      page: await Promise.all(result.page.map(async (submission) => {
+        const [who, files, review] = await Promise.all([nameOf(ctx, submission.ownerId), attachedFiles(ctx, submission.id), reviewView(ctx, submission)]);
+        return {
+          name: who.name, email: includesEmail ? who.email : "", campus: who.campus,
+          submittedAt: submission.submittedAt, late: isLate(submission.submittedAt, assignment.dueAt), ...review, fileNames: files.map((file) => file.name),
+        };
+      })),
+    };
+  },
+});
+function feedbackOf(text: string, json: string | undefined) {
+  const rich = json === undefined ? undefined : richField(json);
+  if (rich === null) throw new ApiError("VALIDATION", "Format umpan balik tidak dikenali. Muat ulang halaman, lalu coba lagi.");
+  const feedback = rich ? rich.text : text.trim();
+  if ((rich?.length ?? feedback.length) > assignmentLimits.feedback) throw new ApiError("VALIDATION", `Umpan balik maksimal ${assignmentLimits.feedback} karakter.`);
+  return { feedback, feedbackDoc: rich?.json };
+}
+
+/** Score and/or feedback for one submission. The latest review is kept on the submission; every review is kept in submissionReviews. */
+export const review = mutation({
+  // With a rubric, `points` (one per criterion, in order) is the way to score: they are stored with their criteria as `breakdown` and `score` becomes their sum. Without one, `score` is given directly.
+  args: t.Object({ submissionId: t.String(), submissionRevision: t.Number(), score: t.Optional(t.Number()), points: t.Optional(t.Array(t.Number())), feedback: t.String(), feedbackDoc: t.Optional(t.String()) }),
+  handler: async (ctx, args) => {
+    const submission = await submissionFor(ctx, args.submissionId);
+    const { user, assignment } = await requireReviewer(ctx, submission.assignmentId);
+    // The reviewer graded what they saw; a resubmission since then needs a fresh look, not a silent overwrite.
+    if (submission.revision !== args.submissionRevision) throw new ApiError("CONFLICT", "Member memperbarui kirimannya setelah halaman ini dimuat. Muat ulang untuk menilai versi terbaru.", 409);
+    const { feedback, feedbackDoc } = feedbackOf(args.feedback, args.feedbackDoc);
+    const maxScore = assignmentMaxScore({ maxScore: assignment.maxScore ?? undefined });
+    let score = args.score;
+    let breakdown: RubricScore[] | undefined;
+    const rubric = assignment.rubric ?? [];
+    if (rubric.length) {
+      if (args.points !== undefined) {
+        if (args.points.length !== rubric.length) throw new ApiError("CONFLICT", `Rubrik tugas ini punya ${rubric.length} kriteria. Muat ulang halaman untuk memakai rubrik terbaru.`, 409);
+        breakdown = args.points.map((points, index) => {
+          const criterion = rubric[index];
+          if (!Number.isInteger(points) || points < 0 || points > criterion.max) throw new ApiError("VALIDATION", `Poin "${criterion.name}" harus bilangan bulat 0 sampai ${criterion.max}.`);
+          return { ...criterion, points };
+        });
+        score = breakdown.reduce((sum, entry) => sum + entry.points, 0);
+      } else if (args.score !== undefined) {
+        throw new ApiError("VALIDATION", "Tugas ini memakai rubrik. Isi poin tiap kriteria, bukan satu nilai total.");
+      }
+    } else if (args.points !== undefined) {
+      // The rubric was removed after the reviewer loaded the page.
+      throw new ApiError("CONFLICT", "Tugas ini tidak lagi memakai rubrik. Muat ulang halaman untuk memakai versi terbaru.", 409);
+    }
+    if (score !== undefined && (!Number.isInteger(score) || score < 0 || score > maxScore)) throw new ApiError("VALIDATION", `Nilai harus bilangan bulat 0 sampai ${maxScore}.`);
+    if (score === undefined && !feedback) throw new ApiError("VALIDATION", "Isi nilai, umpan balik, atau keduanya.");
+    const now = Date.now();
+    await ctx.db.update(assignmentSubmissions).set({ score: score ?? null, breakdown: breakdown ?? null, feedback: feedback || null, feedbackDoc: feedbackDoc ?? null, reviewedAt: now, reviewedBy: user.id }).where(eq(assignmentSubmissions.id, submission.id));
+    await ctx.db.insert(submissionReviews).values({ submissionId: submission.id, assignmentId: assignment.id, reviewerId: user.id, score, breakdown, feedback, feedbackDoc, createdAt: now });
+    return null;
+  },
+});
+
+/** Asks one member to revise their submission, with a note. Their form reopens, even after the assignment is closed, until they resubmit. */
+export const requestRevision = mutation({
+  // `noteDoc` is the note's rich-text JSON (#288), as `feedbackDoc` on review.
+  args: t.Object({ submissionId: t.String(), submissionRevision: t.Number(), note: t.String(), noteDoc: t.Optional(t.String()) }),
+  handler: async (ctx, args) => {
+    const submission = await submissionFor(ctx, args.submissionId);
+    const { user } = await requireReviewer(ctx, submission.assignmentId);
+    if (submission.revision !== args.submissionRevision) throw new ApiError("CONFLICT", "Member memperbarui kirimannya setelah halaman ini dimuat. Muat ulang untuk melihat versi terbaru.", 409);
+    const { feedback: note, feedbackDoc } = feedbackOf(args.note, args.noteDoc);
+    if (!note) throw new ApiError("VALIDATION", "Tulis apa yang perlu direvisi di kolom umpan balik.");
+    const now = Date.now();
+    // The score, if any, stays until the revision is reviewed.
+    await ctx.db.update(assignmentSubmissions).set({ feedback: note, feedbackDoc: feedbackDoc ?? null, reviewedAt: now, reviewedBy: user.id, revisionRequestedAt: now }).where(eq(assignmentSubmissions.id, submission.id));
+    await ctx.db.insert(submissionReviews).values({ submissionId: submission.id, assignmentId: submission.assignmentId, reviewerId: user.id, score: submission.score, breakdown: submission.breakdown, feedback: note, feedbackDoc, revisionRequested: true, createdAt: now });
+    return null;
+  },
+});
+
+/** Withdraws a revision request that the member has not answered yet. */
+export const cancelRevision = mutation({
+  args: t.Object({ submissionId: t.String() }),
+  handler: async (ctx, { submissionId }) => {
+    const submission = await submissionFor(ctx, submissionId);
+    await requireReviewer(ctx, submission.assignmentId);
+    if (submission.revisionRequestedAt) await ctx.db.update(assignmentSubmissions).set({ revisionRequestedAt: null }).where(eq(assignmentSubmissions.id, submission.id));
+    return null;
+  },
+});
+
 const detail = { tags: ["Assignments"] };
 export const assignmentsRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/assignments" })
+  .post("/submissions", serve(deps, submissions), { body: submissions.args, detail })
+  .post("/exportPage", serve(deps, exportPage), { body: exportPage.args, detail })
+  .post("/review", serve(deps, review), { body: review.args, detail })
+  .post("/requestRevision", serve(deps, requestRevision), { body: requestRevision.args, detail })
+  .post("/cancelRevision", serve(deps, cancelRevision), { body: cancelRevision.args, detail })
   .post("/staffList", serve(deps, staffList), { body: staffList.args, detail })
   .post("/adminList", serve(deps, adminList), { body: adminList.args, detail })
   .post("/setReviewer", serve(deps, setReviewer), { body: setReviewer.args, detail })
