@@ -91,6 +91,13 @@ Members read their own assignment status under `/assignments`. Detail opens by c
 previous slug or ID. Only editors get a flag's answer. Download URLs for the caller's own files
 expire after 15 minutes and use `ASSIGNMENT_SUBMISSIONS_BUCKET`.
 
+`/assignments/generateUploadUrl` takes `assignmentId`, `size` and `contentType` and returns
+`{ url, storageId }`. PUT the file within five minutes using the declared type, exact size and
+`If-None-Match: *`. Then call `attachFile` with that key, task and name. The API reads R2 metadata
+outside the write transaction. Pending files expire after 24 hours. The worker purges rejected,
+superseded and abandoned uploads. Production needs PUT, HEAD, GET and DELETE access to
+`ASSIGNMENT_SUBMISSIONS_BUCKET`; the browser's PUT must be allowed by bucket CORS.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.
