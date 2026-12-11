@@ -14,7 +14,7 @@ import { authSession, authUser } from "./db/schema/auth";
 import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema/members";
 import { emptyAppreciation } from "../packages/shared/src/lib/appreciation";
 import { toJakartaInput } from "../packages/shared/src/lib/assignment";
-import { appreciations, gatherings, techSupportRequests } from "./db/schema/programs";
+import { appreciations, checkIns, gatherings, techSupportRequests } from "./db/schema/programs";
 import { isServedHandler } from "./routes";
 
 /** The key each staff route checks (#699), then any other key the narrowest working call needs. */
@@ -29,6 +29,7 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "techSupport.handle": ["techSupport.handle"],
   ...Object.fromEntries(["queue", "search", "history", "review"].map((name) => [`appreciations.${name}`, ["appreciations.review"]])),
   ...Object.fromEntries(["list", "create", "update", "setStatus", "remove", "setHelper", "helperOptions"].map((name) => [`gatherings.${name}`, ["gatherings.manage"]])),
+  ...Object.fromEntries(["get", "absent", "exportCheckIns", "checkIn", "removeCheckIn"].map((name) => [`gatherings.${name}`, ["gatherings.manage"]])),
   "dashboard.members": ["members.view"],
   "dashboard.stats": ["members.view"],
   "dashboard.exportMembers": ["members.export"],
@@ -73,7 +74,7 @@ const OPEN: Record<string, string> = {
   "appreciations.save": "the caller's own editable draft",
   "appreciations.submit": "the caller sends their draft for review",
   "appreciations.removeDraft": "the caller discards their unsent draft",
-  // The gatherings tests also cover helpers with per-gathering access to the list.
+  "gatherings.mine": "the member's own check-ins",
   "dashboard.viewer": "the signed-in account itself, or null (dashboard members.test.ts)",
 };
 
@@ -95,9 +96,9 @@ async function throwaway(id: string) {
 const gatheringValues = { title: "Kumpul member", venue: "Javano Coffee", audience: ["member" as const],
   startsAt: toJakartaInput(Date.now() - 3600000), endsAt: toJakartaInput(Date.now() + 3 * 3600000) };
 
-async function gathering() {
+async function gathering(status: "draft" | "open" = "draft") {
   const [row] = await database.db.insert(gatherings).values({
-    ...gatheringValues, startsAt: 1, endsAt: 2, status: "draft", helpers: [], createdBy: "test", createdAt: 1, updatedAt: 1,
+    ...gatheringValues, startsAt: 1, endsAt: 2, status, helpers: [], createdBy: "test", createdAt: 1, updatedAt: 1,
   }).returning();
   return row.id;
 }
@@ -157,6 +158,16 @@ const ARGS: Record<string, () => Promise<object>> = {
   "gatherings.remove": async () => ({ id: await gathering() }),
   "gatherings.setHelper": async () => ({ id: await gathering(), ownerId: "rania", helper: true }),
   "gatherings.helperOptions": async () => ({ id: await gathering(), search: "Rania" }),
+  "gatherings.get": async () => ({ id: await gathering(), search: "", page: 1, pageSize: 25 }),
+  "gatherings.absent": async () => ({ id: await gathering(), search: "Rania" }),
+  "gatherings.exportCheckIns": async () => ({ id: await gathering() }),
+  "gatherings.checkIn": async () => ({ id: await gathering("open"), ownerId: "rania" }),
+  "gatherings.removeCheckIn": async () => {
+    const [row] = await database.db.insert(checkIns).values({
+      gatheringId: await gathering("open"), ownerId: "rania", checkedInAt: 1, checkedInBy: "test", method: "manual", outsideAudience: false,
+    }).returning();
+    return { id: row.id };
+  },
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
