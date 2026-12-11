@@ -26,6 +26,8 @@ export type Config = {
   authForwardKey?: string;
   /** Discord linking and the server join: all four DISCORD_ variables, or null and Discord stays off, as in Convex. */
   discord: DiscordSettings | null;
+  /** Owners' verified emails, lower case (APPRECIATION_ADMIN_EMAILS); they hold every permission. */
+  ownerEmails: string[];
 };
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -64,5 +66,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     authCookieDomain: value("AUTH_COOKIE_DOMAIN"), betterAuthSecret: betterAuthSecret!,
     google: googleId && googleSecret ? { clientId: googleId, clientSecret: googleSecret } : undefined,
     authForwardKey: value("AUTH_FORWARD_KEY"), discord: discordSettings(env),
+    ownerEmails: (env.APPRECIATION_ADMIN_EMAILS ?? "").split(",").map((email) => email.trim().toLowerCase()).filter(Boolean),
   };
 }
