@@ -1,4 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { eq } from "drizzle-orm";
+import { slugify } from "../../../packages/shared/src/lib/assignment";
 import { testConfig } from "../../../test/config";
 import { testDatabase } from "../../../test/db";
 import { createApp } from "../../app";
@@ -130,6 +132,99 @@ describe("the allowlist", () => {
     expect(body.cohorts[0]).toMatchObject({ slug: "catalyst-2026", name: "GDGoC Catalyst 2026/27", status: "active", discordChannelId: null });
     expect(body.cohorts[0].roles).toEqual([{ key: "hacker", name: "Hacker" }, { key: "hipster", name: "Hipster" }]);
     for (const secret of ["staff-account-id", "peserta@example.com", "Peserta Uji", "0.7"]) expect(text).not.toContain(secret);
+  });
+});
+
+const due = Date.parse("2026-12-01T23:59:00+07:00");
+const secrets = ["GDG{rahasia-flag}", "Jawaban rahasia", "Isi tugas", "member-account-id", "staff-account-id", "reviewer-account-id", "peserta@example.com"];
+
+/** A cohort and one task of each kind of audience and status, with a flag, a submission and a reviewer that must never show. */
+function seed(t: T) {
+  return t.db.transaction(async (db) => {
+    const cohortId = await db.insert(cohorts).values({
+      slug: "catalyst-2026", name: "GDGoC Catalyst 2026/27", status: "active", roles: [{ key: "hacker", name: "Hacker" }, { key: "hustler", name: "Hustler" }],
+      createdBy: "staff-account-id", createdAt: 1, updatedAt: 1,
+    }).returning().then(([row]) => row.id);
+    const goneCohort = await db.insert(cohorts).values({ slug: "lama", name: "Lama", status: "ended", roles: [], createdBy: "staff-account-id", createdAt: 1, updatedAt: 1 }).returning().then(([row]) => row.id);
+    const base = { description: "Isi tugas", revision: 1, createdBy: "staff-account-id", createdAt: 1_000, updatedAt: 1_000 };
+    let n = 0;
+    const task = (title: string, fields: Partial<typeof assignments.$inferInsert> & Pick<typeof assignments.$inferInsert, "status">) =>
+      db.insert(assignments).values({ ...base, title, slug: slugify(title), dueAt: due + n++ * 60_000, ...(fields.status === "draft" ? {} : { publishedAt: 1_000 }), ...fields }).returning().then(([row]) => row.id);
+    const ids = {
+      member: await task("Untuk member", { status: "published", audience: ["member"], reviewers: ["reviewer-account-id"] }),
+      everyone: await task("Untuk semua", { status: "published", audience: ["member", "core", "bod"], updatedAt: 5_000, publishedAt: 4_000 }),
+      core: await task("Untuk core", { status: "published", audience: ["core"] }),
+      bod: await task("Untuk BoD", { status: "published", audience: ["bod"] }),
+      legacy: await task("Tugas lama", { status: "published" }),
+      draft: await task("Masih draft", { status: "draft", audience: ["member"] }),
+      closed: await task("Sudah ditutup", { status: "closed", audience: ["member"] }),
+      hacker: await task("Untuk hacker", { status: "published", cohortId, cohortRoles: ["hacker"] }),
+      cohort: await task("Untuk peserta", { status: "published", cohortId }),
+      gone: await task("Cohort terhapus", { status: "published", cohortId: goneCohort }),
+      flag: await task("Cari flag", { status: "published", audience: ["member"], kind: "flag", maxPoints: 100, minPoints: 20, decrement: 10 }),
+    };
+    await db.delete(cohorts).where(eq(cohorts.id, goneCohort));
+    await db.insert(assignmentFlags).values({ assignmentId: ids.flag, flag: "GDG{rahasia-flag}", updatedAt: 1, updatedBy: "staff-account-id" });
+    await db.insert(assignmentSubmissions).values({ assignmentId: ids.member, ownerId: "member-account-id", answer: "Jawaban rahasia", revision: 1, submittedAt: 2, score: 87 });
+    await db.insert(flagSolves).values({ assignmentId: ids.flag, ownerId: "member-account-id", points: 100, place: 1, solvedAt: 3 });
+    await db.insert(enrolments).values({ cohortId, email: "peserta@example.com", name: "Peserta", role: "hacker", status: "active", importedAt: 1, importedBy: "staff-account-id" });
+    return { cohortId, ids };
+  });
+}
+
+describe("open tasks", () => {
+  it("are the published tasks members can see: for Member, or for a cohort that still exists", async () => {
+    const t = setup();
+    const { ids } = await seed(t);
+    const response = await get(t, "/bot/v1/tasks");
+    expect(response.headers.get("Cache-Control")).toBe("private, max-age=60");
+    const body = JSON.parse(await response.text());
+    expect(keys(body)).toEqual(["serverTime", "tasks"]);
+    expect(body.tasks.map((task: { id: string }) => task.id)).toEqual([ids.member, ids.everyone, ids.hacker, ids.cohort, ids.flag]);
+  });
+
+  it("send only these fields, with the cohort and roles a task is for", async () => {
+    const t = setup();
+    const { cohortId, ids } = await seed(t);
+    const { tasks } = JSON.parse(await (await get(t, "/bot/v1/tasks")).text());
+    for (const task of tasks) {
+      expect(keys(task)).toEqual(["cohort", "dueAt", "dueAtIso", "id", "kind", "publishedAt", "title", "updatedAt", "url"]);
+      if (task.cohort) expect(keys(task.cohort)).toEqual(["id", "name", "roles"]);
+    }
+    expect(tasks[0]).toEqual({
+      id: ids.member, title: "Untuk member", kind: "regular", cohort: null, dueAt: due, dueAtIso: "2026-12-01T16:59:00.000Z",
+      url: `${site}/dashboard/tugas/untuk-member`, publishedAt: 1_000, updatedAt: 1_000,
+    });
+    expect(tasks[2].cohort).toEqual({ id: cohortId, name: "GDGoC Catalyst 2026/27", roles: ["hacker"] });
+    expect(tasks[3].cohort).toEqual({ id: cohortId, name: "GDGoC Catalyst 2026/27", roles: [] });
+    expect(tasks[4]).toMatchObject({ id: ids.flag, kind: "flag" });
+  });
+
+  it("send null for a task without a deadline, after the dated ones (#276)", async () => {
+    const t = setup();
+    const { ids } = await seed(t);
+    const undated = await t.db.transaction(async (db) => {
+      const id = await db.insert(assignments).values({
+        title: "Kapan saja", slug: "kapan-saja", description: "", status: "published", audience: ["member"], revision: 1, createdBy: "staff-account-id", createdAt: 1, updatedAt: 6_000, publishedAt: 6_000,
+      }).returning().then(([row]) => row.id);
+      await db.update(assignments).set({ dueAt: null, updatedAt: 7_000 }).where(eq(assignments.id, ids.member));
+      return id;
+    });
+    const { tasks } = JSON.parse(await (await get(t, "/bot/v1/tasks")).text());
+    expect(tasks.map((task: { id: string }) => task.id)).toEqual([ids.everyone, ids.hacker, ids.cohort, ids.flag, ids.member, undated]);
+    expect(tasks[5]).toMatchObject({ id: undated, dueAt: null, dueAtIso: null });
+    // A deadline removed is a change, as any edit is.
+    const changes = JSON.parse(await (await get(t, "/bot/v1/changes?since=6500")).text());
+    expect(changes.tasks).toEqual([expect.objectContaining({ id: ids.member, dueAt: null, dueAtIso: null, updatedAt: 7_000 })]);
+  });
+
+  it("link a task without a slug by its id", async () => {
+    const t = setup();
+    const id = await t.db.insert(assignments).values({
+      title: "Tanpa slug", description: "", dueAt: due, status: "published", audience: ["member"], revision: 1, createdBy: "staff-account-id", createdAt: 1, updatedAt: 1,
+    }).returning().then(([row]) => row.id);
+    const { tasks } = JSON.parse(await (await get(t, "/bot/v1/tasks")).text());
+    expect(tasks[0]).toMatchObject({ id, url: `${site}/dashboard/tugas/${id}`, publishedAt: null });
   });
 });
 
