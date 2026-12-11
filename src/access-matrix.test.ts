@@ -19,7 +19,7 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "memberOprec.panel": ["members.oprec"],
   "memberOprec.set": ["members.oprec"],
   "photos.removeFor": ["members.manage"],
-  "cards.setRevoked": ["cards.manage"],
+  ...Object.fromEntries(["setRevoked", "printSelection", "printCards", "issueFor"].map((name) => [`cards.${name}`, ["cards.manage"]])),
 };
 
 /** Other keys that open the same route, left out of the role holding "every other key". None of the served routes has one yet. */
@@ -89,6 +89,9 @@ const ARGS: Record<string, () => Promise<object>> = {
     await database.db.insert(memberCards).values({ ownerId: "rania", period: chapterPeriod.year, number: "2627-0099", token: "matrix-card-token-00000", issuedAt: 1 });
     return { ownerId: "rania", revoked: true };
   },
+  "cards.printSelection": async () => ({ selection: { kind: "picked", ownerIds: ["rania"] }, paginationOpts: { numItems: 10, cursor: null } }),
+  "cards.printCards": async () => ({ ownerIds: ["rania"] }),
+  "cards.issueFor": async () => ({ ownerIds: ["rania"] }),
 };
 
 async function account(id: string, name: string) {
