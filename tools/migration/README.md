@@ -34,3 +34,22 @@ For each table the planner keeps three sets of rows in memory, keyed by ID. It p
 The terminal receives counts by table. The new owner-only JSONL file lists IDs, operations and changed field names. Use a new path for each run. Only plans ending in a complete record are valid. Exit 0 means no conflicts, exit 2 means a complete plan needs manual conflict review, and exit 1 means planning failed. No data is applied.
 
 Run `bun test tools/delta.test.ts` for synthetic forward and reverse snapshots, conflicts and invalid inputs.
+
+# Convert a snapshot
+
+Use a fresh database with the API migrations applied, before starting the API, seeding roles or resuming workers. Set `MIGRATION_DATABASE_URL` to that empty database. The tool does not use the server's default database URL. Keep the ZIP outside the checkout and include file storage and the Better Auth component.
+
+1. Run `bun tools/convert.ts EXPORT.zip`. This checks referenced files, inserts the rows in one transaction, rebuilds member counts and rolls the transaction back. No uploads occur.
+2. Review the table counts. Configure the R2 credentials and the two buckets as needed, using the same settings as the candidate API. Use isolated rehearsal buckets for fixtures.
+3. Run `bun tools/convert.ts EXPORT.zip --apply` to copy the files and commit. Run the read comparison on the resulting snapshot before planning the final delta.
+
+The import uses app table names from the Drizzle schema and the five Better Auth models under `_components/betterAuth/`. App IDs and fractional creation times survive. Better Auth retains its original IDs and converts millisecond timestamps to database dates. Its Convex JWT signing keys are skipped. Unmapped populated tables and fields stop conversion. Worker state stays local. The import refuses a nonempty destination, even on a second run.
+
+| Source reference | Bucket | Key |
+| --- | --- | --- |
+| Member profile photo | `MEMBER_PHOTOS_BUCKET` | `photos/<ownerId>/<storageId>` |
+| Assignment submission file | `ASSIGNMENT_SUBMISSIONS_BUCKET` | `submissions/<ownerId>/<storageId>` |
+
+The uploader uses `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_ACCOUNT_ID` or `R2_ENDPOINT`. It preserves the content type and uses create-only PUT. If an object already exists, a retry checks the content and type. File copies happen before the database transaction. A failed import may leave copied objects. Leave them in place for a retry with the same snapshot. Unreferenced blobs stay in the original ZIP.
+
+`bun test tools/convert.test.ts` uses disposable Postgres databases and a local storage stub.
