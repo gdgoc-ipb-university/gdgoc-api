@@ -84,6 +84,9 @@ of solves requests one refresh after ten seconds. `/flags/solves` is for assignm
 locked points in the same serializable write. Staff with the answer cannot compete. A committed
 attempt invalidates `challenge:<assignmentId>`; the worker publishes `board:challenge` after rebuilding.
 
+Assignment editors need `assignments.manage`. The editor retains prior slugs, validates cohort roles
+and rich instructions, and protects tasks with submissions or solves from deletion or a return to draft.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.

@@ -1,12 +1,14 @@
 import { and, count, eq, sql } from "drizzle-orm";
 import { flagMatches, flagPointsFor, flagPointsOf, nextTryAt, triesAvailable } from "../../../packages/shared/src/lib/flag-task";
-import { assignmentFlags, type assignments, flagAttempts, flagSolves } from "../../db/schema/programs";
+import { shortName } from "../../../packages/shared/src/lib/bogor-run/leaderboard";
+import { memberProfiles } from "../../db/schema/members";
+import { assignmentFlags, type assignments, flagAttempts, flagSolves, flagTaskStats } from "../../db/schema/programs";
 import { unique } from "../../db/unique";
 import { type MutationCtx, type QueryCtx } from "../../functions";
 import { requestBoardRebuild } from "../flags/board";
 
 type Assignment = typeof assignments.$inferSelect;
-const pointsOf = ({ maxPoints, minPoints, decrement }: Assignment) =>
+export const pointsOf = ({ maxPoints, minPoints, decrement }: Assignment) =>
   flagPointsOf({ maxPoints: maxPoints ?? undefined, minPoints: minPoints ?? undefined, decrement: decrement ?? undefined });
 
 /** What a member's flag got: a solve with its locked points, or a refusal that still had to be written (#240). */
@@ -30,6 +32,53 @@ export async function solveOf({ db }: QueryCtx, id: string, ownerId: string) {
 
 async function attemptsOf({ db }: QueryCtx, id: string, ownerId: string) {
   return unique(await db.select().from(flagAttempts).where(and(eq(flagAttempts.assignmentId, id), eq(flagAttempts.ownerId, ownerId))).limit(2), "member attempts");
+}
+
+/** The same-time tie breaker is the place locked in the solve transaction. */
+async function orderOf({ db }: QueryCtx, own: typeof flagSolves.$inferSelect) {
+  const [{ position }] = await db.select({ position: count() }).from(flagSolves).where(and(
+    eq(flagSolves.assignmentId, own.assignmentId),
+    sql`(${flagSolves.solvedAt}, ${flagSolves.place}, ${flagSolves.id}) <= (${own.solvedAt}, ${own.place}, ${own.id})`,
+  ));
+  return position;
+}
+
+export async function flagSummary(ctx: QueryCtx, assignment: Assignment, ownerId: string) {
+  const { id } = assignment;
+  const stats = unique(await ctx.db.select().from(flagTaskStats).where(eq(flagTaskStats.assignmentId, id)).limit(2), "task stats");
+  const points = pointsOf(assignment);
+  const own = await solveOf(ctx, id, ownerId);
+  const mine = own ? { points: own.points, solvedAt: own.solvedAt, order: await orderOf(ctx, own) } : null;
+  let solves: number, firstBlood: { name: string; you: boolean } | null;
+  if (stats) {
+    // A member's own solve appears immediately, even if the board has not been rebuilt yet.
+    solves = Math.max(stats.solves, mine?.order ?? 0);
+    firstBlood = stats.firstBlood && { name: stats.firstBlood.name, you: stats.firstBlood.ownerId === ownerId };
+  } else {
+    const rows = await ctx.db.select({ id: flagSolves.ownerId, name: memberProfiles.fullName, disabled: memberProfiles.deactivatedAt })
+      .from(flagSolves).leftJoin(memberProfiles, eq(flagSolves.ownerId, memberProfiles.ownerId)).where(eq(flagSolves.assignmentId, id))
+      .orderBy(flagSolves.solvedAt, flagSolves.place, flagSolves.id);
+    const first = rows.find((row) => row.name && !row.disabled);
+    firstBlood = first?.name ? { name: shortName(first.name), you: first.id === ownerId } : null;
+    solves = rows.length;
+  }
+  const attempts = mine ? null : await attemptsOf(ctx, id, ownerId);
+  return {
+    ...points, pointsNow: flagPointsFor(points, solves + 1), solves, firstBlood, mine,
+    nextTryAt: attempts && attempts.tokens < 1 ? nextTryAt(attempts.tokens, attempts.tokensAt) : null,
+  };
+}
+
+export async function setFlag(ctx: MutationCtx, id: string, flag: string, by: string) {
+  const row = await flagOf(ctx, id);
+  const fields = { flag, updatedAt: Date.now(), updatedBy: by };
+  if (!row) await ctx.db.insert(assignmentFlags).values({ assignmentId: id, ...fields });
+  else if (row.flag !== flag) await ctx.db.update(assignmentFlags).set(fields).where(eq(assignmentFlags.id, row.id));
+}
+
+export async function removeFlagRows({ db }: MutationCtx, id: string) {
+  await db.delete(assignmentFlags).where(eq(assignmentFlags.assignmentId, id));
+  await db.delete(flagAttempts).where(eq(flagAttempts.assignmentId, id));
 }
 
 export async function notifyChallenge({ db }: MutationCtx, id: string) {
