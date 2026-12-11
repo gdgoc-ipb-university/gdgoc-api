@@ -30,6 +30,17 @@ export function roleMembership(db: Tx, ownerId: string, profile: Profile | null)
   return or(inArray(roles.id, assigned), division ? eq(roles.tagDivision, division) : undefined);
 }
 
+/**
+ * The owners' account IDs, from the allowlist (one or two addresses), so a check over many profiles reads no account
+ * per row. Better Auth stores emails lowercased, as the allowlist is.
+ */
+export async function ownerIds({ db, config }: QueryCtx) {
+  if (!config.ownerEmails.length) return new Set<string>();
+  const rows = await db.select({ id: authUser.id }).from(authUser)
+    .where(and(inArray(authUser.email, config.ownerEmails), eq(authUser.emailVerified, true)));
+  return new Set(rows.map(({ id }) => id));
+}
+
 /** Read the account, not its cached claims: verification, role edits and deactivation take effect on the next read. */
 export async function accountAccess({ db, config }: QueryCtx, id: string): Promise<AccountAccess | null> {
   const account = unique(await db.select({ user: authUser, profile: memberProfiles }).from(authUser)

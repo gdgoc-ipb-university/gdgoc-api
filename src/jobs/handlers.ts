@@ -1,5 +1,6 @@
-import type { FunctionDeps } from "../functions";
+import { type FunctionDeps, runMutation } from "../functions";
 import { expireAllDueViews } from "../modules/access/view-end";
+import { rebuild as rebuildMemberCounts } from "../modules/members/counts";
 import type { JobName } from "./queues";
 import type { CronName } from "./schedule";
 
@@ -13,6 +14,7 @@ export type JobHandler = (ctx: JobCtx, data: Record<string, unknown>) => Promise
 /** Each module registers its crons' and jobs' handlers here when it ports them; schedule.ts names each cron's owner. */
 export const jobHandlers: Partial<Record<JobName, JobHandler>> = {
   "viewAs.expireDue": expireAllDueViews,
+  "memberCounts.rebuild": (ctx) => runMutation(ctx, null, rebuildMemberCounts, {}),
 };
 
 /** The crons in `list` without a handler, which the gate (`bun tools/crons.ts check`) refuses. */
