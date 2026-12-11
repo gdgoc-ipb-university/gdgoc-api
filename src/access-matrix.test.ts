@@ -30,6 +30,7 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "dashboard.setActive": ["members.manage"],
   "dashboard.setMemberType": ["members.manage"],
   "dashboard.correctProfile": ["members.manage"],
+  "dashboard.deleteAccount": ["members.delete"],
 };
 
 /** Other keys that open the same route, left out of the role holding "every other key". None of the served routes has one yet. */
@@ -121,6 +122,10 @@ const ARGS: Record<string, () => Promise<object>> = {
   "dashboard.correctProfile": async () => {
     await account("matrix-profile", "Profil Uji");
     return { ownerId: "matrix-profile", revision: 1, values: { fullName: "Profil Benar", institutionKind: "campus", campus: "IPB University", studyProgram: "Ilmu Komputer", instagram: "profil.uji" } };
+  },
+  "dashboard.deleteAccount": async () => {
+    await account("matrix-delete", "Hapus Uji");
+    return { ownerId: "matrix-delete", confirmName: "Hapus Uji" };
   },
 };
 

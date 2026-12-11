@@ -1,6 +1,7 @@
 import { Elysia } from "elysia";
 import { type RouteDeps, serve } from "../../routes";
 import { accessLog } from "./access-log";
+import { deleteAccount } from "./delete-account";
 import { correctProfile, setActive, setMemberType } from "./manage";
 import { member } from "./member";
 import { exportMembers, members, stats, viewer } from "./members";
@@ -14,4 +15,5 @@ export const dashboardRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/dashb
   .post("/accessLog", serve(deps, accessLog), { body: accessLog.args, detail: { tags: ["Dashboard"] } })
   .post("/setActive", serve(deps, setActive), { body: setActive.args, detail: { tags: ["Dashboard"] } })
   .post("/setMemberType", serve(deps, setMemberType), { body: setMemberType.args, detail: { tags: ["Dashboard"] } })
-  .post("/correctProfile", serve(deps, correctProfile), { body: correctProfile.args, detail: { tags: ["Dashboard"] } });
+  .post("/correctProfile", serve(deps, correctProfile), { body: correctProfile.args, detail: { tags: ["Dashboard"] } })
+  .post("/deleteAccount", serve(deps, deleteAccount), { body: deleteAccount.args, detail: { tags: ["Dashboard"] } });
