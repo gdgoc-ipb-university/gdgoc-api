@@ -11,6 +11,7 @@ import { viewAsRoutes } from "./modules/access/view-routes";
 import { dashboardRoutes } from "./modules/dashboard/routes";
 import { downloadRoutes } from "./modules/league/download-routes";
 import { leagueRoutes, staffRoutes } from "./modules/league/routes";
+import { webhook, webhookPath } from "./modules/league/ngonlenin";
 import { logRoutes, paymentRoutes } from "./modules/league/payments";
 import { cardPrintRoutes } from "./modules/members/card-print";
 import { cardsRoutes } from "./modules/members/cards";
@@ -62,6 +63,8 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
     .use(downloadRoutes(deps))
     .use(leagueRoutes(deps))
     .use(staffRoutes(deps))
+    // Verify the exact bytes sent by the provider before any JSON parser runs.
+    .post(webhookPath, ({ request }) => webhook(deps, request), { parse: "none", detail: { tags: ["League"] } })
     .use(paymentRoutes(deps))
     .use(logRoutes(deps))
     .use(membersRoutes(deps))

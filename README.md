@@ -99,7 +99,9 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `R2_ENDPOINT` | API | Optional S3-compatible endpoint in place of the R2 account endpoint |
 | `APPRECIATION_ADMIN_EMAILS` | API | Owners' emails, comma-separated; a verified one holds every permission |
 | `LEAGUE_MAINTENANCE`, `LEAGUE_MAINTENANCE_FROM`, `LEAGUE_MAINTENANCE_UNTIL`, `LEAGUE_MAINTENANCE_KIND` | API | Pause `registration`, `payment` or `all`. Optional ISO times with offset and wording `jeda` or `pemeliharaan` |
-| `NGONLENIN_API_KEY` | API | Secret. Its presence tells the participant dashboard that payment is configured |
+| `NGONLENIN_API_KEY` | API, worker | Secret used for creating and reading payment attempts |
+| `NGONLENIN_API_URL`, `NGONLENIN_MERCHANT_ID` | API, worker | The default URL uses v1. For the merchant API set its base URL and the merchant UUID on both processes |
+| `NGONLENIN_WEBHOOK_SECRET` | API | Verifies the body of `POST /league/payments/ngonlenin`. Without it the endpoint returns 503 |
 | `LEAGUE_PAYMENT_TEST`, `LEAGUE_SUBMISSIONS_OPEN` | API | Staging only. Set to `true` to show test payment or early submissions |
 | `LEAGUE_DOCUMENTS_CLOSES_AT`, `LEAGUE_SUBMISSIONS_CLOSES_AT` | API | Staging only. Override document or work deadlines with ISO times including the offset |
 | `LEAGUE_TEAMS_OPEN` | API | `true` opens Tech League's team registration and the member oprec's league path early. Staging only; production never sets it |
