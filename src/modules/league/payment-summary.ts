@@ -1,13 +1,16 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { PaymentStatus } from "../../../packages/shared/src/lib/league-payment";
 import { leaguePaymentLog, leaguePaymentLogTeams } from "../../db/schema/league";
 import { unique } from "../../db/unique";
 import type { MutationCtx } from "../../functions";
 
-// Registration writes the team's first payment event. Reuse this summary for subsequent events in #11.
+// An imported attempt may have just one timestamp for several steps. A random id cannot order its states.
+export const stepOrder = sql`case ${leaguePaymentLog.kind}
+  when 'locked' then 0 when 'claimed' then 1 when 'created' then 2 else 3 end`;
+
 export async function summarizeTeam({ db }: MutationCtx, teamId: string) {
   const events = await db.select().from(leaguePaymentLog).where(eq(leaguePaymentLog.teamId, teamId))
-    .orderBy(leaguePaymentLog.at, leaguePaymentLog.creationTime, leaguePaymentLog.id);
+    .orderBy(leaguePaymentLog.at, leaguePaymentLog.creationTime, stepOrder, leaguePaymentLog.id);
   const row = unique(await db.select({ id: leaguePaymentLogTeams.id }).from(leaguePaymentLogTeams)
     .where(eq(leaguePaymentLogTeams.teamId, teamId)).limit(2), "payment summary per team");
   if (!events.length) {

@@ -1,4 +1,4 @@
-import { boolean, customType, doublePrecision, jsonb, pgTable, text } from "drizzle-orm/pg-core";
+import { boolean, customType, doublePrecision, pgTable, text } from "drizzle-orm/pg-core";
 import { convexIndex, oneOf, searchIndex, system } from "./convex";
 import { institutionKinds } from "./members";
 
@@ -200,7 +200,7 @@ export const leaguePaymentLogTeams = pgTable("league_payment_log_teams", {
   teamId: text().notNull(),
   season: text().notNull(),
   events: doublePrecision().notNull(),
-  kinds: jsonb().notNull().$type<Record<string, number>>(),
+  kinds: teamObject().notNull().$type<Record<string, number>>(),
   attempts: doublePrecision().notNull(),
   paid: doublePrecision().notNull(),
   paidAt: doublePrecision(),
