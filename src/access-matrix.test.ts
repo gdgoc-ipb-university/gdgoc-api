@@ -12,7 +12,8 @@ import { type App, createApp } from "./app";
 import { createBoss, createQueues } from "./jobs/worker";
 import { authSession, authUser } from "./db/schema/auth";
 import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema/members";
-import { techSupportRequests } from "./db/schema/programs";
+import { emptyAppreciation } from "../packages/shared/src/lib/appreciation";
+import { appreciations, techSupportRequests } from "./db/schema/programs";
 import { isServedHandler } from "./routes";
 
 /** The key each staff route checks (#699), then any other key the narrowest working call needs. */
@@ -25,6 +26,7 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["setRevoked", "printSelection", "printCards", "issueFor"].map((name) => [`cards.${name}`, ["cards.manage"]])),
   "techSupport.queue": ["techSupport.handle"],
   "techSupport.handle": ["techSupport.handle"],
+  ...Object.fromEntries(["queue", "search", "history", "review"].map((name) => [`appreciations.${name}`, ["appreciations.review"]])),
   "dashboard.members": ["members.view"],
   "dashboard.stats": ["members.view"],
   "dashboard.exportMembers": ["members.export"],
@@ -63,6 +65,12 @@ const OPEN: Record<string, string> = {
   "cards.verify": "public: what a scanned QR shows depends on who scans it (cards.test.ts)",
   "techSupport.mine": "the member's own requests and latest contact",
   "techSupport.submit": "a member asks for help",
+  "appreciations.mine": "the caller's drafts and submissions",
+  "appreciations.get": "a record belonging to the caller",
+  "appreciations.create": "a new draft for the caller",
+  "appreciations.save": "the caller's own editable draft",
+  "appreciations.submit": "the caller sends their draft for review",
+  "appreciations.removeDraft": "the caller discards their unsent draft",
   "dashboard.viewer": "the signed-in account itself, or null (dashboard members.test.ts)",
 };
 
@@ -118,6 +126,16 @@ const ARGS: Record<string, () => Promise<object>> = {
       participation: "solo", helpKinds: ["Ideasi"], progress: "Sudah siap.", status: "new", submittedAt: 1, updatedAt: 1,
     }).returning();
     return { id: row.id, status: "matched", mentorName: "Dika", note: "" };
+  },
+  "appreciations.queue": async () => ({ status: "submitted", paginationOpts: { numItems: 10, cursor: null } }),
+  "appreciations.search": async () => ({ status: "submitted", search: "", level: "", campus: "" }),
+  "appreciations.history": async () => ({ id: "example" }),
+  "appreciations.review": async () => {
+    const [post] = await database.db.insert(appreciations).values({
+      ownerId: "rania", ownerName: "Rania", ownerEmail: "rania@example.com", clientId: crypto.randomUUID(),
+      values: emptyAppreciation, status: "submitted", revision: 1, updatedAt: 1, submittedAt: 1,
+    }).returning();
+    return { id: post.id, revision: 1, status: "reviewing", note: "", postUrl: "" };
   },
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
