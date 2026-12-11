@@ -5,6 +5,7 @@ import { authFunctionRoutes } from "./auth/functions";
 import { authServer } from "./auth/server";
 import type { Config } from "./config";
 import type { Db } from "./db/client";
+import { rolesRoutes } from "./modules/access/roles";
 import { errorAnswer, type RouteDeps } from "./routes";
 
 /**
@@ -44,7 +45,8 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
       detail: { summary: "Whether the API process is up", tags: ["Health"] },
     })
     .use(auth.routes)
-    .use(authFunctionRoutes(deps));
+    .use(authFunctionRoutes(deps))
+    .use(rolesRoutes(deps));
 }
 
 /**
