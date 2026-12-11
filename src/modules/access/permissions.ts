@@ -5,7 +5,7 @@ import type { Tx } from "../../db/client";
 import { isOwner } from "../../auth/accounts";
 import { authUser } from "../../db/schema/auth";
 import { leagueParticipants } from "../../db/schema/league";
-import { memberProfiles, roleAssignments, roles } from "../../db/schema/members";
+import { memberProfiles, roleAssignments, roles, type viewAs } from "../../db/schema/members";
 import { unique } from "../../db/unique";
 import { ApiError, type QueryCtx } from "../../functions";
 import { activeSessionView } from "./session-view";
@@ -53,21 +53,26 @@ export async function shownAccess(ctx: QueryCtx): Promise<AccountAccess | null> 
   const session = ctx.identity.sessionId;
   if (!session || !real?.permissions.has("impersonate.view")) return real;
   const view = await activeSessionView(ctx.db, session);
-  if (!view || view.actorId !== real.user.id) return real;
+  return view ? (await viewedAccess(ctx, real, view)) ?? real : real;
+}
+
+/** Null means this view is no longer authorized. Reads may fall back to the actor; downloads must not. */
+export async function viewedAccess(ctx: QueryCtx, real: AccountAccess, view: typeof viewAs.$inferSelect): Promise<AccountAccess | null> {
+  if (view.actorId !== real.user.id || !real.permissions.has("impersonate.view")) return null;
   if (view.mode === "user") {
-    if (!view.targetId || view.targetId === real.user.id) return real;
+    if (!view.targetId || view.targetId === real.user.id) return null;
     const target = await accountAccess(ctx, view.targetId);
-    if (!target || target.role === "owner") return real;
-    for (const key of target.permissions) if (!real.permissions.has(key)) return real;
+    if (!target || target.role === "owner") return null;
+    for (const key of target.permissions) if (!real.permissions.has(key)) return null;
     return target;
   }
   const permissions = new Set<Permission>();
   if (view.roleId !== null) {
     const [role] = await ctx.db.select({ keys: roles.permissions }).from(roles).where(eq(roles.id, view.roleId));
-    if (!role) return real;
+    if (!role) return null;
     for (const key of role.keys) {
       if (!isPermission(key)) continue;
-      if (!real.permissions.has(key)) return real;
+      if (!real.permissions.has(key)) return null;
       if (real.profile?.completedAt && !real.profile.deactivatedAt) permissions.add(key);
     }
   }

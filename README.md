@@ -83,6 +83,8 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | API | Google sign-in, set together. The secret is a secret |
 | `AUTH_FORWARD_KEY` | API | Shared with gdgoc-web's `/api/auth` forward so the member's IP it sends is believed. A secret |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` | API, worker | Discord linking and the server join; all four or Discord stays off. The secret and token are secrets |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `LEAGUE_SUBMISSIONS_BUCKET` | API | Private league files: sign five-minute download URLs. Use the deployment’s own bucket and credentials. Without a complete configuration downloads are off. |
+| `R2_ENDPOINT` | API | Optional S3-compatible endpoint in place of the R2 account endpoint |
 | `APPRECIATION_ADMIN_EMAILS` | API | Owners' emails, comma-separated; a verified one holds every permission |
 | `API_URL` | API | Its public origin, as incident alerts name it (`https://api.gdgocipb.com`) |
 | `INCIDENT_WEBHOOK_URL` | API | Discord webhook of the incident channel; unset turns alerts off. A secret |
