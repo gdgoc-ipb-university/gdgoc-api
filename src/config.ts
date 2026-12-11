@@ -1,4 +1,5 @@
 import { type DiscordSettings, discordSettings } from "../packages/shared/src/lib/discord";
+import { bucketConfig, type BucketConfig } from "../packages/shared/src/lib/s3-sign";
 
 // Every environment variable the API reads, checked once at startup. A missing or malformed one stops the process with
 // its name, instead of failing on the first request that needs it. Secrets are named, never shown. README's table
@@ -26,6 +27,7 @@ export type Config = {
   authForwardKey?: string;
   /** Discord linking and the server join: all four DISCORD_ variables, or null and Discord stays off, as in Convex. */
   discord: DiscordSettings | null;
+  leagueBucket: BucketConfig | null;
   /** Owners' verified emails, lower case (APPRECIATION_ADMIN_EMAILS); they hold every permission. */
   ownerEmails: string[];
 };
@@ -66,6 +68,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     authCookieDomain: value("AUTH_COOKIE_DOMAIN"), betterAuthSecret: betterAuthSecret!,
     google: googleId && googleSecret ? { clientId: googleId, clientSecret: googleSecret } : undefined,
     authForwardKey: value("AUTH_FORWARD_KEY"), discord: discordSettings(env),
+    leagueBucket: bucketConfig(env),
     ownerEmails: (env.APPRECIATION_ADMIN_EMAILS ?? "").split(",").map((email) => email.trim().toLowerCase()).filter(Boolean),
   };
 }
