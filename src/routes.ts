@@ -9,10 +9,15 @@ import { ApiError, ArgumentError, type FunctionDeps, type Identity, type Mutatio
 export type RouteDeps = FunctionDeps & { identityOf(request: Request): Promise<Identity | null> };
 
 // Only serve can register a handler. The route-coverage test inspects the assembled app without calling any handlers.
-const servedHandlers = new WeakSet<object>();
+const servedHandlers = new WeakMap<object, Query | Mutation>();
 
 export function isServedHandler(handler: unknown): boolean {
-  return typeof handler === "function" && servedHandlers.has(handler);
+  return servedFunction(handler) !== undefined;
+}
+
+/** The function a served route runs, so tests can tell its kind and arguments; undefined for any other handler. */
+export function servedFunction(handler: unknown): Query | Mutation | undefined {
+  return typeof handler === "function" ? servedHandlers.get(handler) : undefined;
 }
 
 /**
@@ -32,7 +37,7 @@ export function serve<Args extends Query["args"], Result>(deps: RouteDeps, fn: Q
     const identity = await deps.identityOf(request);
     return fn.kind === "query" ? runQuery(deps, identity, fn, body) : runMutation(deps, identity, fn, body);
   };
-  servedHandlers.add(handler);
+  servedHandlers.set(handler, fn as Query | Mutation);
   return handler;
 }
 
