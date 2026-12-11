@@ -30,7 +30,10 @@ Each Convex `query`, `mutation`, `internalQuery` and `internalMutation` becomes 
   A caller whose session has a live view-as row gets `403 VIEW_AS_READ_ONLY` before any mutation handler runs, even
   if the target is gone or the caller lost permission to view it. Queries stay readable. Register module routes with
   `serve`; the route coverage test rejects raw handlers that bypass the function runner.
-- **Actions** become plain async functions that call outside services and run `write()` steps.
+- **Actions** become `action({ args, handler })`: no `db`, so a call to an outside service (R2, Discord) never holds a
+  transaction open; `ctx.runQuery` and `ctx.runMutation` run functions as the caller, each in its own transaction. A
+  served action needs the site's or the league's `Origin` like a mutation, and is refused before it starts during a
+  view. An `internalAction` that only a job runs becomes the job's handler (`src/jobs/handlers.ts`).
 - `ctx.scheduler` stays in mutations (`src/jobs/scheduler.ts`): `runAfter(delayMs, name, data)`, `runAt`, `state` and
   `cancel` run in the mutation's transaction, so a job exists only if the mutation commits. A job id is a pg-boss id;
   store its queue name with it. A one-off job gets a row in `src/jobs/queues.ts`, a cron keeps its row in
