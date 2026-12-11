@@ -4,6 +4,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { serializeSignedCookie } from "better-call";
 import type { PgBoss } from "pg-boss";
+import { leagueSeason } from "../packages/shared/src/lib/league-team";
+import { leagueDocuments, leagueTeams, leagueTeamMembers } from "./db/schema/league";
 import { chapterPeriod } from "../packages/shared/src/lib/chapter";
 import { normalizePermissions, permissions, type Permission } from "../packages/shared/src/lib/permissions";
 import { testConfig } from "../test/config";
@@ -20,6 +22,10 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["start", "targets", "target", "roles"].map((name) => [`viewAs.${name}`, ["impersonate.view"]])),
   "league.importRegistrations": ["league.manage"],
   "leagueSubmissions.staffSubmissions": ["league.view"],
+  "leagueDocuments.reviewTeams": ["league.documents.review"],
+  "leagueDocuments.reviewTeam": ["league.documents.review"],
+  "leagueDocuments.decide": ["league.documents.review"],
+  "leagueDocuments.acceptMember": ["league.documents.review"],
   "leagueStaff.teams": ["league.view"],
   "leagueStaff.summary": ["league.view"],
   "leagueStaff.exportTeams": ["league.view"],
@@ -94,6 +100,25 @@ let database: TestDatabase;
 let app: App;
 /** Send-only, so a mutation that schedules a job answers as it does in production; nothing works the jobs. */
 let boss: PgBoss;
+
+async function documentMember() {
+  const ownerId = crypto.randomUUID();
+  const [{ id: teamId }] = await database.db.insert(leagueTeams).values({
+    season: leagueSeason, name: "Matrix", track: "software", code: crypto.randomUUID(), inviteToken: crypto.randomUUID(),
+    captainId: ownerId, createdBy: ownerId, createdAt: 1, updatedAt: 1,
+  }).returning({ id: leagueTeams.id });
+  await database.db.insert(leagueTeamMembers).values({ teamId, season: leagueSeason, ownerId, joinedAt: 1 });
+  return { teamId, ownerId };
+}
+
+async function documentDecision() {
+  const { teamId, ownerId } = await documentMember();
+  const [{ id: documentId }] = await database.db.insert(leagueDocuments).values({
+    teamId, ownerId, season: leagueSeason, kind: "pelajar", format: "jpg", key: "test", name: "ktm.jpg",
+    type: "image/jpeg", size: 2048, status: "stored", review: "waiting", createdBy: ownerId, createdAt: 1,
+  }).returning({ id: leagueDocuments.id });
+  return { documentId, decision: "accepted" };
+}
 const at = new Date();
 const roleFields = { description: "", updatedAt: 1, updatedBy: "test" };
 
@@ -125,6 +150,10 @@ const ARGS: Record<string, () => Promise<object>> = {
   "viewAs.start": async () => ({ target: { kind: "user", ownerId: "rania" }, reason: "Tiket uji: halaman lambat" }),
   "league.importRegistrations": async () => ({ rows: [] }),
   "leagueSubmissions.staffSubmissions": async () => ({ search: "", track: "all", page: 1, pageSize: 25 }),
+  "leagueDocuments.reviewTeams": async () => ({ search: "", state: "all", track: "all", page: 1, pageSize: 25 }),
+  "leagueDocuments.reviewTeam": async () => ({ code: "NO-TEAM" }),
+  "leagueDocuments.decide": async () => (await documentDecision()),
+  "leagueDocuments.acceptMember": async () => (await documentMember()),
   "leagueStaff.teams": async () => ({ search: "", track: "all", standing: "all", registration: "all", page: 1, pageSize: 20 }),
   "leagueStaff.summary": async () => ({}),
   "leagueStaff.exportTeams": async () => ({}),
