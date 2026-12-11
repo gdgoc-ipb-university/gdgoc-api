@@ -35,6 +35,15 @@ it("keeps a viewing session read-only without locking the account's other sessio
     const blocked = await post("viewing", "/roles/create", role);
     expect(blocked.status).toBe(403);
     expect(await blocked.json()).toEqual(refusal);
+    const clock = await post("viewing", "/leaguePayments/clock", {});
+    expect(clock.status).toBe(403);
+    expect(await clock.json()).toEqual(refusal);
+    const before = Date.now();
+    const otherClock = await post("other", "/leaguePayments/clock", {});
+    const timestamp = await otherClock.json() as number;
+    expect(otherClock.status).toBe(200);
+    expect(timestamp).toBeGreaterThanOrEqual(before);
+    expect(timestamp).toBeLessThanOrEqual(Date.now());
 
     // Losing the target makes reads show the real owner again, but doesn't end the session's write lock.
     await db.update(viewAs).set({ roleId: "deleted" }).where(eq(viewAs.sessionId, "viewing"));

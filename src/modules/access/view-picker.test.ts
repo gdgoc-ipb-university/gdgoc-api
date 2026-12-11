@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, expect, it } from "bun:test";
+import { serializeSignedCookie } from "better-call";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import { permissions } from "../../../packages/shared/src/lib/permissions";
 import { apiTest, type ApiTest } from "../../../test/api";
-import { authUser } from "../../db/schema/auth";
+import { testConfig } from "../../../test/config";
+import { createApp } from "../../app";
+import { authSession, authUser } from "../../db/schema/auth";
 import { leagueParticipants } from "../../db/schema/league";
 import { memberProfiles, roleAssignments, roles as roleTable } from "../../db/schema/members";
 import { roles, target, targets } from "./view-picker";
@@ -51,12 +54,28 @@ beforeAll(async () => {
 });
 afterAll(async () => { await t?.database.drop(); });
 
-it("requires impersonate.view for every picker, even for a holder of all other permissions", async () => {
-  const almost = t.withIdentity({ subject: "almost" });
-  for (const [caller, message] of [[almost, "Lihat sebagai"], [t, "Masuk kembali"]] as const) {
-    await expect(caller.query(target, { ownerId: "missing" })).rejects.toThrow(message);
-    await expect(caller.query(targets, { search: "" })).rejects.toThrow(message);
-    await expect(caller.query(roles, {})).rejects.toThrow(message);
+it("checks the view permission on all four signed HTTP routes, including start", async () => {
+  const config = testConfig(), db = t.database.db;
+  const app = createApp({ db, config });
+  const now = new Date(), expiresAt = new Date(now.getTime() + 60_000);
+  await db.insert(authSession).values(["support", "almost"].map(id => ({
+    id, userId: id, token: id, createdAt: now, updatedAt: now, expiresAt,
+  })));
+  const cookie = async (id: string) => (await serializeSignedCookie("better-auth.session_token", id, config.betterAuthSecret)).split(";")[0]!;
+  const [only, allBut] = await Promise.all([cookie("support"), cookie("almost")]);
+  for (const [name, args] of [
+    ["target", { ownerId: "baru" }], ["targets", { search: "baru@example.com" }], ["roles", {}],
+    ["start", { target: { kind: "user", ownerId: "baru" }, reason: "Periksa akun pendaftaran" }],
+  ] as const) {
+    const post = (session: string) => app.handle(new Request(`${config.siteUrl}/viewAs/${name}`, {
+      method: "POST", headers: { "content-type": "application/json", origin: config.siteUrl, cookie: session }, body: JSON.stringify(args),
+    }));
+    for (const [session, status, code] of [["", 401, "UNAUTHENTICATED"], [allBut, 403, "FORBIDDEN"]] as const) {
+      const response = await post(session);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ code });
+    }
+    expect((await post(only)).status).toBe(200);
   }
 });
 
