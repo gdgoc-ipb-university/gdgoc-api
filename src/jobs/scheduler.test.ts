@@ -50,7 +50,7 @@ beforeAll(async () => {
   await startWorker(boss, {
     deps, alert: async () => {},
     crons: [{ ...crons.find((row) => row.name === "memberCounts.rebuild")!, retryLimit: 0 }],
-    jobs: [{ name: echo, owner: "#5", retryLimit: 0 }],
+    jobs: [{ name: echo, what: "echo its data", owner: "#5", retryLimit: 0 }],
     handlers: {
       [echo]: async (_ctx, data) => { received.push(data); },
       "memberCounts.rebuild": async () => { rebuilds += 1; },

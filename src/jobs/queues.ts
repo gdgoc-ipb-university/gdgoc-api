@@ -6,13 +6,19 @@ import type { CronName } from "./schedule";
 
 export type JobSpec = {
   name: string;
-  /** The issue that ports it. */
+  /** What it does, for the gate and `bun tools/crons.ts status`. */
+  what: string;
+  /** The issue that ports its handler. */
   owner: string;
-  /** Further tries after a failure, with backoff. Convex retried none: its handlers rescheduled themselves. */
+  /** Further tries after a failure, with backoff. */
   retryLimit: number;
 };
 
-export const jobs = [] as const satisfies readonly JobSpec[];
+export const jobs = [
+  // Sent when a change gives a member other Discord roles (finishing onboarding, #7), in place of Convex's
+  // `syncRolesOf`: the handler runs `requestRoleSync` for the member's link, if any. Waits in its queue until #13.
+  { name: "discordRoles.syncOwner", what: "request a Discord role sync for one member", owner: "#13", retryLimit: 3 },
+] as const satisfies readonly JobSpec[];
 
 /** Every queue a mutation may send to. */
 export type JobName = CronName | (typeof jobs)[number]["name"];
