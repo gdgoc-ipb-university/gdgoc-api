@@ -5,9 +5,10 @@ import { viewer } from "../../auth/functions";
 import { authUser } from "../../db/schema/auth";
 import { memberOprec, memberProfiles } from "../../db/schema/members";
 import { profile, registerAsMember, saveStep, updateProfile } from "./members";
+import * as posts from "../programs/appreciations";
 import { mine as supportRequests } from "../programs/tech-support";
 
-// convex/members.test.ts. Its draft-prefill case moves with appreciations (#9).
+// convex/members.test.ts.
 // The session lookup rejects expired sessions (#3). Profiles return null for absent fields.
 
 const values = { fullName: "Teman Pengujian", campus: "IPB University", studyProgram: "Ilmu Komputer", instagram: "teman.uji" };
@@ -85,6 +86,21 @@ describe("first-time member onboarding", () => {
     expect((await owner.mutation(saveStep, { step: 1, revision: 0, values })).id).toBe(saved.id);
     await expect(owner.mutation(saveStep, { step: 1, revision: 0, values: { ...values, fullName: "Versi lama" } })).rejects.toThrow("perangkat lain");
     expect(await t.run((tx) => tx.select().from(memberProfiles))).toHaveLength(1);
+  });
+
+  it("finishes without claiming external membership and prefills only new appreciation drafts", async () => {
+    const owner = await member();
+    const oldDraft = await owner.mutation(posts.create, { clientId: crypto.randomUUID() });
+    await onboard(owner);
+    const completed = await owner.query(profile, {});
+    expect(completed?.completedAt).toEqual(expect.any(Number));
+    expect(completed).not.toHaveProperty("whatsappJoined");
+    expect(completed).not.toHaveProperty("gdgJoined");
+    const retried = await owner.mutation(saveStep, { step: 6, revision: 5, values });
+    expect(retried.completedAt).toBe(completed!.completedAt);
+    const newDraft = await owner.mutation(posts.create, { clientId: crypto.randomUUID() });
+    expect((await owner.query(posts.get, { id: newDraft })).values).toMatchObject({ fullName: values.fullName, campus: values.campus, studyProgram: values.studyProgram, memberType: "Member" });
+    expect((await owner.query(posts.get, { id: oldDraft })).values).toMatchObject({ fullName: "Nama Google", campus: "", studyProgram: "" });
   });
 
   it("finishes once, and asks #13's job for the member's Discord roles only on that save", async () => {
