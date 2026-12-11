@@ -8,6 +8,8 @@ import type { Config } from "./config";
 import type { Db } from "./db/client";
 import { rolesRoutes } from "./modules/access/roles";
 import { viewAsRoutes } from "./modules/access/view-routes";
+import { discordLinking } from "./modules/discord/linking";
+import { discordRoutes } from "./modules/discord/routes";
 import { dashboardRoutes } from "./modules/dashboard/routes";
 import { downloadRoutes } from "./modules/league/download-routes";
 import { paymentRoutes } from "./modules/league/payments";
@@ -23,7 +25,7 @@ import { errorAnswer, type RouteDeps } from "./routes";
  * (the reader) and /openapi/json (the document), which is the API spec CONTRIBUTING.md points to.
  */
 export function createApp({ db, config, boss }: { db: Db; config: Config; boss?: PgBoss }) {
-  const auth = authServer(db, config);
+  const auth = authServer(db, config, discordLinking({ db, config, boss }));
   const deps: RouteDeps = { db, config, boss, identityOf: auth.identityOf };
   return new Elysia()
     // The site and the league call the API from the browser with the member's cookie (AUTH_COOKIE_DOMAIN).
@@ -65,6 +67,7 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
     .use(photosRoutes(deps))
     .use(cardsRoutes(deps))
     .use(cardPrintRoutes(deps))
+    .use(discordRoutes(deps))
     .use(dashboardRoutes(deps));
 }
 

@@ -51,6 +51,11 @@ The API keeps the paths production's consumers call today, so the switch moves t
 
 Routes for the frontend are grouped by module under the names of today's Convex functions (`GET /league/mine` for `league.mine`) and called through Eden Treaty with the `App` type.
 
+The browser links Discord through Better Auth. A per-account bucket guards `/api/auth/link-social`, and the
+Discord callback queues `discord.join` after the provider account commits. The worker reads a fresh token through
+Better Auth, verifies the Discord ID and joins the server. `POST /discord/mine` reads that status,
+`/discord/retryJoin` retries a failed join and `/discord/unlink` removes the association without leaving the server.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.

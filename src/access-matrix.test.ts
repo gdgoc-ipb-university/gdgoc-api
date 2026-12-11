@@ -38,6 +38,9 @@ const ALSO: Record<string, Permission[]> = {};
 
 /** Served routes outside the matrix: open to anyone, or acting only on the caller's own data (covered in their own tests). */
 const OPEN: Record<string, string> = {
+  "discord.mine": "the caller's Discord link status",
+  "discord.unlink": "removes only the caller's Discord link",
+  "discord.retryJoin": "retries the caller's failed server join",
   "auth.configuration": "public: whether Google sign-in is configured",
   "auth.viewer": "the signed-in account itself, or null",
   "viewAs.current": "the caller's own session's view, or null (view-lifecycle.test.ts)",
