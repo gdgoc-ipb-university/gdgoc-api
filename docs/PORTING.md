@@ -5,8 +5,7 @@ as Drizzle (decided on #2, 11 December 2026). The shared rules in `packages/shar
 
 ## Where it goes
 
-- `src/modules/<name>/` holds the module: its functions (one file per Convex file, same function names), and its routes
-  once #3 provides the route helper.
+- `src/modules/<name>/` holds the module: its functions (one file per Convex file, same function names) and its routes.
 - Tables are already in `src/db/schema/`. Change one only with a migration (`bun run db:generate`) in the same PR.
 
 ## Functions
@@ -19,12 +18,34 @@ Each Convex `query`, `mutation`, `internalQuery` and `internalMutation` becomes 
   `t.Optional(x)`, `v.union(v.literal("a"), …)` → `t.Union([t.Literal("a"), …])`, `v.array(x)` → `t.Array(x)`,
   `v.object({…})` → `t.Object({…})`, `v.id("table")` → `t.String()`, `v.null()` → `t.Null()`.
 - **The caller.** `ctx.auth.getUserIdentity()` → `ctx.identity` (null when signed out). Access helpers come from #6.
+- **Settings.** `process.env.X` → `ctx.config.x`. Add the variable to `src/config.ts` and the README's table, so a
+  missing one stops the API at startup instead of failing one request.
+- **Refusals.** `throw new ConvexError({ code, message })` → `throw new ApiError(code, message, status)` from
+  `src/functions.ts`, with the status that says why: 403 not allowed, 404 not found, 409 a conflict such as a full
+  team, 400 otherwise. Keep the code and the Indonesian message. Any other error answers 500 and its message stays in
+  the log.
 - **Queries** read one consistent snapshot, as Convex's did, and can't write.
 - **Mutations** run in `write()`: serializable, retried on a conflict, so they may run more than once. Never call
   Discord, Ngonlenin, Voyage or send email inside one; do it after, or from a job (#5).
 - **Actions** become plain async functions that call outside services and run `write()` steps.
 - `ctx.scheduler.runAfter` and the crons become pg-boss jobs (#5).
 - `Date.now()` inside a mutation is fine: Convex fixed it per run, and a retry here simply reads the clock again.
+
+## Routes
+
+Each public function is served as `POST /<module>/<name>`, its arguments the JSON body, with `serve` from
+`src/routes.ts`. Declare them one by one, so Eden Treaty in gdgoc-web keeps each one's types:
+
+```ts
+export const leagueRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/league" })
+  .post("/mine", serve(deps, mine), { body: mine.args, detail: { tags: ["League"] } })
+  .post("/register", serve(deps, register), { body: register.args, detail: { tags: ["League"] } });
+```
+
+Then `.use(leagueRoutes(deps))` in `src/app.ts`; `src/auth/functions.ts` is the example. Internal functions get no
+route. The caller comes from the session cookie. A mutation needs the request's `Origin` to be the site or the league,
+so gdgoc-web's server sends the site's origin when it calls for a member. Every answer is JSON, `null` included, and
+every error is `{ code, message }`.
 
 ## Database calls
 
@@ -62,6 +83,7 @@ already work. The conversion (#16) copies the objects.
 Port the Convex test file next to the module, case by case:
 
 - `convexTest(schema, modules)` → `const t = await apiTest()` from `test/api.ts`, with `afterAll(() => t.database.drop())`.
+  `vi.stubEnv` → `apiTest({ NAME: "value" })`, which builds `ctx.config` from the test configuration plus those.
 - `t.run(async (ctx) => ctx.db.insert("t", doc))` → `t.run((tx) => tx.insert(t).values(doc).returning())`.
 - `t.withIdentity({ subject })`, `t.query(api.x.f, args)` and `t.mutation(...)` keep their shape, with the
   function itself in place of `api.x.f`.
