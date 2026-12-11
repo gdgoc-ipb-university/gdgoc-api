@@ -15,7 +15,7 @@ import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema
 import { emptyAppreciation } from "../packages/shared/src/lib/appreciation";
 import { toJakartaInput } from "../packages/shared/src/lib/assignment";
 import { catalystCohort } from "../packages/shared/src/lib/cohort";
-import { appreciations, checkIns, cohorts, enrolments, gatherings, teams, techSupportRequests } from "./db/schema/programs";
+import { appreciations, assignments, checkIns, cohorts, enrolments, gatherings, teams, techSupportRequests } from "./db/schema/programs";
 import { isServedHandler } from "./routes";
 
 /** The key each staff route checks (#699), then any other key the narrowest working call needs. */
@@ -43,6 +43,7 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "cohorts.setMentor": ["programs.manage"],
   "cohorts.mentorOptions": ["programs.manage"],
   "flags.solves": ["assignments.review"],
+  ...Object.fromEntries(["slugPreview", "create", "update", "setStatus", "remove"].map((name) => [`assignments.${name}`, ["assignments.manage"]])),
   "dashboard.members": ["members.view"],
   "dashboard.stats": ["members.view"],
   "dashboard.exportMembers": ["members.export"],
@@ -143,6 +144,15 @@ async function matrixTeam() {
   return row.id;
 }
 
+const taskValues = { title: "Bangun landing page", description: "Kerjakan.", dueAt: toJakartaInput(Date.now() + 48 * 3600000) };
+
+async function matrixTask() {
+  const [row] = await database.db.insert(assignments).values({
+    ...taskValues, dueAt: Date.now() + 48 * 3600000, status: "draft", revision: 0, createdBy: "test", createdAt: 1, updatedAt: 1,
+  }).returning();
+  return row.id;
+}
+
 const ARGS: Record<string, () => Promise<object>> = {
   "roles.list": async () => ({}),
   "roles.get": async () => ({ id: "humas" }),
@@ -231,6 +241,11 @@ const ARGS: Record<string, () => Promise<object>> = {
   "cohorts.setMentor": async () => ({ cohortId: await matrixCohort(), role: "hacker", ownerId: "rania", mentor: true }),
   "cohorts.mentorOptions": async () => ({ cohortId: await matrixCohort(), role: "hacker", search: "Rania" }),
   "flags.solves": async () => ({ id: "example", search: "", page: 1, pageSize: 25 }),
+  "assignments.slugPreview": async () => ({ slug: "tugas" }),
+  "assignments.create": async () => ({ values: taskValues, publish: false }),
+  "assignments.update": async () => ({ id: await matrixTask(), revision: 0, values: taskValues }),
+  "assignments.setStatus": async () => ({ id: await matrixTask(), revision: 0, status: "published" }),
+  "assignments.remove": async () => ({ id: await matrixTask(), revision: 0 }),
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
