@@ -10,6 +10,7 @@ import { rolesRoutes } from "./modules/access/roles";
 import { viewAsRoutes } from "./modules/access/view-routes";
 import { botRoutes } from "./modules/bot/read";
 import { dashboardRoutes } from "./modules/dashboard/routes";
+import { gogoRoutes } from "./modules/gogo/routes";
 import { syncRoutes } from "./modules/gogo/sync";
 import { memoryRoutes } from "./modules/gogo/search";
 import { downloadRoutes } from "./modules/league/download-routes";
@@ -58,6 +59,7 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
       detail: { summary: "Whether the API process is up", tags: ["Health"] },
     })
     .use(auth.routes)
+    .use(gogoRoutes(deps))
     .use(syncRoutes(deps))
     .use(botRoutes(deps))
     .use(memoryRoutes(deps))
