@@ -52,7 +52,12 @@ export const leagueRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/league" 
 Then `.use(leagueRoutes(deps))` in `src/app.ts`; `src/auth/functions.ts` is the example. Internal functions get no
 route. The caller comes from the session cookie. A mutation needs the request's `Origin` to be the site or the league,
 so gdgoc-web's server sends the site's origin when it calls for a member. Every answer is JSON, `null` included, and
-every error is `{ code, message }`.
+every error is `{ code, message }`, plus `fields` (the message per field) when a form's refusal names them, as
+Convex's `ConvexError({ code, message, fields })` did. A refusal Convex threw as a bare message gets a code of its own.
+
+A function that returned a Convex document returns the row as it is: `id` and `creationTime` in place of `_id` and
+`_creationTime`, and `null` for a field the document left out. gdgoc-web reads optional fields with `?.`, `??` or `||`,
+so `null` reads as the missing field did.
 
 ## Database calls
 
