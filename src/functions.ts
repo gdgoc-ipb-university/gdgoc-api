@@ -46,12 +46,22 @@ type Definition<Ctx, Args extends TSchema, Result> = {
   args: Args; handler: (ctx: Ctx, args: Static<Args>) => Promise<Result>; internal?: boolean;
 };
 
+/**
+ * Refuses argument names the validator doesn't list, as Convex's `v.object` did. Elysia closes a route's body schema in
+ * place when the route is built (`additionalProperties: false`), and the route's schema is the function's own, so
+ * without this a function called directly (tests, the worker) refused unknown names only once its route existed.
+ */
+function closed<Args extends TSchema>(args: Args) {
+  if (args.type === "object" && !("additionalProperties" in args)) Object.assign(args, { additionalProperties: false });
+  return args;
+}
+
 export function query<Args extends TSchema, Result>(definition: Definition<QueryCtx, Args, Result>): Query<Args, Result> {
-  return { kind: "query", visibility: definition.internal ? "internal" : "public", args: definition.args, handler: definition.handler };
+  return { kind: "query", visibility: definition.internal ? "internal" : "public", args: closed(definition.args), handler: definition.handler };
 }
 
 export function mutation<Args extends TSchema, Result>(definition: Definition<MutationCtx, Args, Result>): Mutation<Args, Result> {
-  return { kind: "mutation", visibility: definition.internal ? "internal" : "public", args: definition.args, handler: definition.handler };
+  return { kind: "mutation", visibility: definition.internal ? "internal" : "public", args: closed(definition.args), handler: definition.handler };
 }
 
 /** Arguments that don't match the function's validator; routes answer 400 with the message. */
