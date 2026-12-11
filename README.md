@@ -63,11 +63,21 @@ Run the API:
 bun run dev     # restarts on change; http://127.0.0.1:3340/health, the API spec at /openapi
 ```
 
-The worker's command comes with [#5](https://github.com/gdgoc-ipb-university/gdgoc-api/issues/5).
+Run the worker, which runs the crons in `src/jobs/schedule.ts` (pg-boss, in the `pgboss` schema it creates):
 
-View-as access ends at its deadline even when the worker is stopped. To delete due rows and write their end events,
-schedule `bun tools/expire-views.ts` once a minute with the API environment until the #5 worker owns that job.
-The command catches up after downtime; it does not end views early.
+```bash
+bun run worker
+bun tools/crons.ts status             # paused or not, and which crons have a handler yet
+bun tools/crons.ts pause "the move"   # scheduled runs do nothing from their next run; no restart needed
+bun tools/crons.ts resume
+bun tools/crons.ts run viewAs.expireDue   # one cron's handler now, paused or not
+```
+
+A cron is scheduled once its handler is registered in `src/jobs/handlers.ts`; until then the worker logs it as left
+out, and `bun tools/crons.ts check` (the "Cron handlers" CI job) fails naming the issue that ports it. The last
+failed try of a run posts to the incident channel, at most once per cron every ten minutes. View-as access ends at its
+deadline whether or not the worker runs; `viewAs.expireDue` only deletes due rows and logs their end, and catches up
+after downtime.
 
 ## Environment variables
 
