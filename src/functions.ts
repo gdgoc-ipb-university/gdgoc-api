@@ -4,6 +4,7 @@ import type { Config } from "./config";
 import type { Db, Tx } from "./db/client";
 import { write } from "./db/write";
 import { activeSessionView } from "./modules/access/session-view";
+import { stopSessionView } from "./modules/access/view-end";
 
 // What a ported Convex function becomes (docs/PORTING.md). A module defines its queries and mutations here, with the
 // same argument validators Convex had; routes (from #3) and the test helper run them the same way, so a test exercises
@@ -78,8 +79,8 @@ export async function runMutation<Args extends TSchema, Result>(
 ): Promise<Result> {
   const checked = checkArgs(fn.args, args);
   return write(db, async (tx) => {
-    // Recheck on every serialization retry, before any handler runs under the caller's identity.
-    if (identity?.sessionId && await activeSessionView(tx, identity.sessionId)) {
+    // Only the session-owned stop handler may write during a view. Recheck before each serialization retry.
+    if (identity?.sessionId && !Object.is(fn.handler, stopSessionView) && await activeSessionView(tx, identity.sessionId)) {
       throw new ApiError("VIEW_AS_READ_ONLY", "Hanya baca: kamu sedang melihat situs sebagai orang lain. Tekan “Selesai” di atas untuk kembali ke akunmu.", 403);
     }
     return fn.handler({ db: tx, identity, config }, checked);
