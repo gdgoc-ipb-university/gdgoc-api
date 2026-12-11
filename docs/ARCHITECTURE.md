@@ -55,6 +55,9 @@ Members submit and read their own requests at `/techSupport/submit` and `/techSu
 Only holders of `techSupport.handle` can read `/techSupport/queue` or update a request at `/techSupport/handle`.
 Submissions and status changes publish `staff:support` on the Postgres channel `live` for #4.
 
+Verified accounts manage their own drafts under `/appreciations`. Each write checks the revision. Only
+`appreciations.review` holders see submitted records in the queue, search and history or add a review.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.
