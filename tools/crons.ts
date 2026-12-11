@@ -4,7 +4,7 @@
 //   bun tools/crons.ts resume
 //   bun tools/crons.ts run <name>         run one cron's handler now, here, paused or not
 //   bun tools/crons.ts check              exit 1 while a listed cron has no handler (the "Cron handlers" CI job)
-import { cronHandlers, missingHandlers } from "../src/jobs/handlers";
+import { jobHandlers, missingHandlers } from "../src/jobs/handlers";
 import { crons } from "../src/jobs/schedule";
 
 const [command, ...rest] = process.argv.slice(2);
@@ -28,12 +28,24 @@ try {
     console.log(command === "pause" ? "Crons paused." : "Crons resumed.");
   } else if (command === "status") {
     console.log(`Crons are ${await cronsPaused(db) ? "PAUSED" : "running"}.`);
-    for (const spec of crons) console.log(`${spec.cron.padEnd(12)} ${spec.name.padEnd(28)} ${cronHandlers[spec.name] ? "handler" : `no handler (${spec.owner})`}`);
+    for (const spec of crons) console.log(`${spec.cron.padEnd(12)} ${spec.name.padEnd(28)} ${jobHandlers[spec.name] ? "handler" : `no handler (${spec.owner})`}`);
   } else if (command === "run") {
     const spec = crons.find((row) => row.name === rest[0]);
-    const handler = spec && cronHandlers[spec.name];
+    const handler = spec && jobHandlers[spec.name];
     if (!handler) throw new Error(spec ? `${spec.name} has no handler yet (${spec.owner})` : `Unknown cron "${rest[0] ?? ""}"`);
-    const result = await handler({ db, config, signal: new AbortController().signal });
+    // A handler may send its own continuation, so a run by hand gets a queue that only sends.
+    const { SQL } = await import("bun");
+    const { createBoss } = await import("../src/jobs/worker");
+    const queueClient = new SQL({ url: config.databaseUrl, max: 2 });
+    const boss = createBoss(queueClient, { sendOnly: true });
+    let result: unknown;
+    try {
+      await boss.start();
+      result = await handler({ db, config, boss, signal: new AbortController().signal }, {});
+    } finally {
+      await boss.stop({ graceful: false, close: false });
+      await queueClient.close();
+    }
     console.log(`${spec.name} done${result === undefined ? "" : `: ${JSON.stringify(result)}`}`);
   } else {
     throw new Error("Usage: bun tools/crons.ts status | pause [reason] | resume | run <name> | check");

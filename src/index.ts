@@ -1,9 +1,15 @@
+import { SQL } from "bun";
 import { createApp } from "./app";
 import { loadConfig } from "./config";
 import { createDb } from "./db/client";
+import { createBoss } from "./jobs/worker";
 
 const config = loadConfig(process.env);
 const db = createDb(config.databaseUrl);
+// Mutations send jobs (`ctx.scheduler`); the worker process runs them.
+const boss = createBoss(new SQL({ url: config.databaseUrl, max: 2 }), { sendOnly: true });
+boss.on("error", (error) => console.error("pg-boss:", error));
+await boss.start();
 // Loopback only: the Cloudflare tunnel on the same host is the way in (src/auth/client-ip.ts).
-createApp({ db, config }).listen({ hostname: "127.0.0.1", port: config.port });
+createApp({ db, config, boss }).listen({ hostname: "127.0.0.1", port: config.port });
 console.log(`gdgoc-api listening on 127.0.0.1:${config.port}`);

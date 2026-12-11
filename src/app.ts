@@ -1,6 +1,7 @@
 import { cors } from "@elysiajs/cors";
 import { openapi } from "@elysiajs/openapi";
 import { Elysia, t } from "elysia";
+import type { PgBoss } from "pg-boss";
 import { authFunctionRoutes } from "./auth/functions";
 import { authServer } from "./auth/server";
 import type { Config } from "./config";
@@ -15,9 +16,9 @@ import { errorAnswer, type RouteDeps } from "./routes";
  * The whole API. Modules (src/modules/<name>) are added with `.use()`; their routes appear in the spec at /openapi
  * (the reader) and /openapi/json (the document), which is the API spec CONTRIBUTING.md points to.
  */
-export function createApp({ db, config }: { db: Db; config: Config }) {
+export function createApp({ db, config, boss }: { db: Db; config: Config; boss?: PgBoss }) {
   const auth = authServer(db, config);
-  const deps: RouteDeps = { db, config, identityOf: auth.identityOf };
+  const deps: RouteDeps = { db, config, boss, identityOf: auth.identityOf };
   return new Elysia()
     // The site and the league call the API from the browser with the member's cookie (AUTH_COOKIE_DOMAIN).
     .use(cors({ origin: [config.siteUrl, ...(config.leagueUrl ? [config.leagueUrl] : [])].map((url) => new URL(url).origin), credentials: true }))
