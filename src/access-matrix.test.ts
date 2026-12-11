@@ -15,7 +15,7 @@ import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema
 import { emptyAppreciation } from "../packages/shared/src/lib/appreciation";
 import { toJakartaInput } from "../packages/shared/src/lib/assignment";
 import { catalystCohort } from "../packages/shared/src/lib/cohort";
-import { appreciations, checkIns, cohorts, gatherings, techSupportRequests } from "./db/schema/programs";
+import { appreciations, checkIns, cohorts, enrolments, gatherings, techSupportRequests } from "./db/schema/programs";
 import { isServedHandler } from "./routes";
 
 /** The key each staff route checks (#699), then any other key the narrowest working call needs. */
@@ -34,6 +34,10 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "cohorts.list": ["programs.view"],
   "cohorts.create": ["programs.manage"],
   "cohorts.update": ["programs.manage"],
+  "cohorts.roster": ["programs.view"],
+  "cohorts.participants": ["programs.view"],
+  "cohorts.exportBevy": ["members.export"],
+  ...Object.fromEntries(["importRoster", "importEnrolments", "setRole", "setStatus", "setEmail"].map((name) => [`cohorts.${name}`, ["programs.manage"]])),
   "dashboard.members": ["members.view"],
   "dashboard.stats": ["members.view"],
   "dashboard.exportMembers": ["members.export"],
@@ -105,6 +109,20 @@ const gatheringValues = { title: "Kumpul member", venue: "Javano Coffee", audien
 async function gathering(status: "draft" | "open" = "draft") {
   const [row] = await database.db.insert(gatherings).values({
     ...gatheringValues, startsAt: 1, endsAt: 2, status, helpers: [], createdBy: "test", createdAt: 1, updatedAt: 1,
+  }).returning();
+  return row.id;
+}
+
+async function matrixCohort() {
+  const [row] = await database.db.insert(cohorts).values({
+    ...catalystCohort, slug: crypto.randomUUID(), status: "active", createdBy: "test", createdAt: 1, updatedAt: 1,
+  }).returning();
+  return row.id;
+}
+
+async function participant() {
+  const [row] = await database.db.insert(enrolments).values({
+    cohortId: await matrixCohort(), name: "Uji", email: "uji@example.com", role: "hacker", status: "active", importedBy: "test", importedAt: 1,
   }).returning();
   return row.id;
 }
@@ -181,6 +199,14 @@ const ARGS: Record<string, () => Promise<object>> = {
     const [row] = await database.db.insert(cohorts).values({ ...values, status: "setup", createdBy: "test", createdAt: 1, updatedAt: 1 }).returning();
     return { id: row.id, values, status: "active" };
   },
+  "cohorts.roster": async () => ({ slug: "catalyst-2026" }),
+  "cohorts.participants": async () => ({ cohortId: await matrixCohort(), search: "", status: "all", role: "all", team: "all", page: 1, pageSize: 25 }),
+  "cohorts.importRoster": async () => ({ cohortId: await matrixCohort() }),
+  "cohorts.importEnrolments": async () => ({ cohortId: await matrixCohort(), rows: [{ email: "test@example.com", name: "Uji", role: "hacker" }] }),
+  "cohorts.setRole": async () => ({ id: await participant(), role: "hipster" }),
+  "cohorts.setStatus": async () => ({ id: await participant(), status: "withdrawn" }),
+  "cohorts.setEmail": async () => ({ id: await participant(), email: "new@example.com" }),
+  "cohorts.exportBevy": async () => ({ cohortId: await matrixCohort() }),
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),

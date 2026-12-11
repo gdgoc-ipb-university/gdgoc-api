@@ -68,6 +68,9 @@ hand. Only staff can export the attendance list or undo check-ins. Members see t
 the roster definitions. A verified account can check its invitation and claim enrolments before
 onboarding. The internal `seedCatalyst` mutation creates the first Catalyst cohort once.
 
+Roster reads require `programs.view`, changes and import planning require `programs.manage`, and
+the Bevy export of active participants requires `members.export`. Import preserves withdrawals.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.
