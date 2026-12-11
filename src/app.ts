@@ -7,6 +7,7 @@ import type { Config } from "./config";
 import type { Db } from "./db/client";
 import { rolesRoutes } from "./modules/access/roles";
 import { viewAsRoutes } from "./modules/access/view-routes";
+import { downloadRoutes } from "./modules/league/download-routes";
 import { errorAnswer, type RouteDeps } from "./routes";
 
 /**
@@ -48,7 +49,8 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
     .use(auth.routes)
     .use(authFunctionRoutes(deps))
     .use(rolesRoutes(deps))
-    .use(viewAsRoutes(deps));
+    .use(viewAsRoutes(deps))
+    .use(downloadRoutes(deps));
 }
 
 /**

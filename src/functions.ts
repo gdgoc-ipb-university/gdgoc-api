@@ -5,6 +5,7 @@ import type { Db, Tx } from "./db/client";
 import { write } from "./db/write";
 import { activeSessionView } from "./modules/access/session-view";
 import { stopSessionView } from "./modules/access/view-end";
+import { isFileDownload } from "./modules/league/downloads";
 
 // What a ported Convex function becomes (docs/PORTING.md). A module defines its queries and mutations here, with the
 // same argument validators Convex had; routes (from #3) and the test helper run them the same way, so a test exercises
@@ -74,14 +75,16 @@ export async function runQuery<Args extends TSchema, Result>(
   return db.transaction((tx) => fn.handler({ db: tx, identity, config }, checked), { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
+export const viewReadOnly = () => new ApiError("VIEW_AS_READ_ONLY", "Hanya baca: kamu sedang melihat situs sebagai orang lain. Tekan “Selesai” di atas untuk kembali ke akunmu.", 403);
+
 export async function runMutation<Args extends TSchema, Result>(
   { db, config }: FunctionDeps, identity: Identity | null, fn: Mutation<Args, Result>, args: unknown,
 ): Promise<Result> {
   const checked = checkArgs(fn.args, args);
   return write(db, async (tx) => {
-    // Only the session-owned stop handler may write during a view. Recheck before each serialization retry.
-    if (identity?.sessionId && !Object.is(fn.handler, stopSessionView) && await activeSessionView(tx, identity.sessionId)) {
-      throw new ApiError("VIEW_AS_READ_ONLY", "Hanya baca: kamu sedang melihat situs sebagai orang lain. Tekan “Selesai” di atas untuk kembali ke akunmu.", 403);
+    // The stop handler is session-owned. Only the three concrete downloads may authorize and audit a file open.
+    if (identity?.sessionId && !Object.is(fn.handler, stopSessionView) && !isFileDownload(fn) && await activeSessionView(tx, identity.sessionId)) {
+      throw viewReadOnly();
     }
     return fn.handler({ db: tx, identity, config }, checked);
   });
