@@ -29,7 +29,7 @@ export function roleMembership(db: Tx, ownerId: string, profile: Profile | null)
 }
 
 /** Read the account, not its cached claims: verification, role edits and deactivation take effect on the next read. */
-async function accountAccess({ db, config }: QueryCtx, id: string): Promise<AccountAccess | null> {
+export async function accountAccess({ db, config }: QueryCtx, id: string): Promise<AccountAccess | null> {
   const account = unique(await db.select({ user: authUser, profile: memberProfiles }).from(authUser)
     .leftJoin(memberProfiles, eq(memberProfiles.ownerId, authUser.id)).where(eq(authUser.id, id)).limit(2), "profile for account");
   if (!account) return null;
