@@ -16,6 +16,7 @@ import { cardsRoutes } from "./modules/members/cards";
 import { membersRoutes } from "./modules/members/members";
 import { memberOprecRoutes } from "./modules/members/oprec";
 import { photosRoutes } from "./modules/members/photos";
+import { techSupportRoutes } from "./modules/programs/tech-support";
 import { errorAnswer, type RouteDeps } from "./routes";
 
 /**
@@ -65,6 +66,7 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
     .use(photosRoutes(deps))
     .use(cardsRoutes(deps))
     .use(cardPrintRoutes(deps))
+    .use(techSupportRoutes(deps))
     .use(dashboardRoutes(deps));
 }
 

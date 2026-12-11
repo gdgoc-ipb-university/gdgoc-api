@@ -51,6 +51,10 @@ The API keeps the paths production's consumers call today, so the switch moves t
 
 Routes for the frontend are grouped by module under the names of today's Convex functions (`GET /league/mine` for `league.mine`) and called through Eden Treaty with the `App` type.
 
+Members submit and read their own requests at `/techSupport/submit` and `/techSupport/mine`.
+Only holders of `techSupport.handle` can read `/techSupport/queue` or update a request at `/techSupport/handle`.
+Submissions and status changes publish `staff:support` on the Postgres channel `live` for #4.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.

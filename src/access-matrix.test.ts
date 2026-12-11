@@ -12,6 +12,7 @@ import { type App, createApp } from "./app";
 import { createBoss, createQueues } from "./jobs/worker";
 import { authSession, authUser } from "./db/schema/auth";
 import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema/members";
+import { techSupportRequests } from "./db/schema/programs";
 import { isServedHandler } from "./routes";
 
 /** The key each staff route checks (#699), then any other key the narrowest working call needs. */
@@ -22,6 +23,8 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "memberOprec.set": ["members.oprec"],
   "photos.removeFor": ["members.manage"],
   ...Object.fromEntries(["setRevoked", "printSelection", "printCards", "issueFor"].map((name) => [`cards.${name}`, ["cards.manage"]])),
+  "techSupport.queue": ["techSupport.handle"],
+  "techSupport.handle": ["techSupport.handle"],
   "dashboard.members": ["members.view"],
   "dashboard.stats": ["members.view"],
   "dashboard.exportMembers": ["members.export"],
@@ -58,6 +61,8 @@ const OPEN: Record<string, string> = {
   "cards.ensure": "issues the caller's own card (cards.test.ts)",
   "cards.reissue": "replaces the caller's own QR (cards.test.ts)",
   "cards.verify": "public: what a scanned QR shows depends on who scans it (cards.test.ts)",
+  "techSupport.mine": "the member's own requests and latest contact",
+  "techSupport.submit": "a member asks for help",
   "dashboard.viewer": "the signed-in account itself, or null (dashboard members.test.ts)",
 };
 
@@ -106,6 +111,14 @@ const ARGS: Record<string, () => Promise<object>> = {
   "cards.printSelection": async () => ({ selection: { kind: "picked", ownerIds: ["rania"] }, paginationOpts: { numItems: 10, cursor: null } }),
   "cards.printCards": async () => ({ ownerIds: ["rania"] }),
   "cards.issueFor": async () => ({ ownerIds: ["rania"] }),
+  "techSupport.queue": async () => ({ search: "", status: "all", page: 1, pageSize: 10 }),
+  "techSupport.handle": async () => {
+    const [row] = await database.db.insert(techSupportRequests).values({
+      ownerId: "rania", competition: "Gemastik", competitionUrl: "https://example.org", deadline: "2099-11-20",
+      participation: "solo", helpKinds: ["Ideasi"], progress: "Sudah siap.", status: "new", submittedAt: 1, updatedAt: 1,
+    }).returning();
+    return { id: row.id, status: "matched", mentorName: "Dika", note: "" };
+  },
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
