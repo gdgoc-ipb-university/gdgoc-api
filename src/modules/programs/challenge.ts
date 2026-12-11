@@ -1,4 +1,4 @@
-import { and, count, eq, sql } from "drizzle-orm";
+import { and, count, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { flagMatches, flagPointsFor, flagPointsOf, nextTryAt, triesAvailable } from "../../../packages/shared/src/lib/flag-task";
 import { shortName } from "../../../packages/shared/src/lib/bogor-run/leaderboard";
 import { memberProfiles } from "../../db/schema/members";
@@ -55,12 +55,13 @@ export async function flagSummary(ctx: QueryCtx, assignment: Assignment, ownerId
     solves = Math.max(stats.solves, mine?.order ?? 0);
     firstBlood = stats.firstBlood && { name: stats.firstBlood.name, you: stats.firstBlood.ownerId === ownerId };
   } else {
-    const rows = await ctx.db.select({ id: flagSolves.ownerId, name: memberProfiles.fullName, disabled: memberProfiles.deactivatedAt })
-      .from(flagSolves).leftJoin(memberProfiles, eq(flagSolves.ownerId, memberProfiles.ownerId)).where(eq(flagSolves.assignmentId, id))
-      .orderBy(flagSolves.solvedAt, flagSolves.place, flagSolves.id);
-    const first = rows.find((row) => row.name && !row.disabled);
-    firstBlood = first?.name ? { name: shortName(first.name), you: first.id === ownerId } : null;
-    solves = rows.length;
+    const [total] = await ctx.db.select({ solves: count() }).from(flagSolves).where(eq(flagSolves.assignmentId, id));
+    const [first] = await ctx.db.select({ id: flagSolves.ownerId, name: memberProfiles.fullName })
+      .from(flagSolves).innerJoin(memberProfiles, eq(flagSolves.ownerId, memberProfiles.ownerId))
+      .where(and(eq(flagSolves.assignmentId, id), isNull(memberProfiles.deactivatedAt)))
+      .orderBy(flagSolves.solvedAt, flagSolves.place, flagSolves.id).limit(1);
+    firstBlood = first ? { name: shortName(first.name), you: first.id === ownerId } : null;
+    solves = total.solves;
   }
   const attempts = mine ? null : await attemptsOf(ctx, id, ownerId);
   return {
@@ -81,9 +82,12 @@ export async function removeFlagRows({ db }: MutationCtx, id: string) {
   await db.delete(flagAttempts).where(eq(flagAttempts.assignmentId, id));
 }
 
+/** Can also be selected for a batch of changed task rows in the board transaction. */
+export const challengeNotice = (id: string | SQL) =>
+  sql`pg_notify('live', json_build_object('topic', 'challenge:' || ${id}::text, 'queries', array['assignments.get'])::text)`;
+
 export async function notifyChallenge({ db }: MutationCtx, id: string) {
-  const notice = JSON.stringify({ topic: `challenge:${id}`, queries: ["assignments.get"] });
-  await db.execute(sql`select pg_notify('live', ${notice})`);
+  await db.execute(sql`select ${challengeNotice(id)}`);
 }
 
 /**
