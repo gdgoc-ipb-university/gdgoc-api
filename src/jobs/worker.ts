@@ -2,15 +2,20 @@ import type { SQL } from "bun";
 import { fromBunSql, PgBoss } from "pg-boss";
 import type { FunctionDeps } from "../functions";
 import type { JobAlert } from "./alerts";
-import { cronHandlers, type JobHandler } from "./handlers";
-import { type CronName, crons as cronTable, type CronSpec } from "./schedule";
+import { type JobHandler, jobHandlers } from "./handlers";
+import { jobs as jobTable, type JobSpec } from "./queues";
+import { crons as cronTable, type CronSpec } from "./schedule";
 import { cronsPaused } from "./switch";
 
 /** pg-boss's tables live apart from the app's, in a schema of their own that it creates and migrates. */
 export const QUEUE_SCHEMA = "pgboss";
 
-/** pg-boss on Bun's own driver. The caller keeps the client and closes it after `stop()`. */
-export const createBoss = (client: SQL) => new PgBoss({ db: fromBunSql(client), schema: QUEUE_SCHEMA });
+/**
+ * pg-boss on Bun's own driver. The caller keeps the client and closes it after `stop()`. The API only sends jobs, so it
+ * passes `sendOnly`: no schedule pass and no maintenance, which the worker does.
+ */
+export const createBoss = (client: SQL, { sendOnly = false } = {}) =>
+  new PgBoss({ db: fromBunSql(client), schema: QUEUE_SCHEMA, ...(sendOnly ? { schedule: false, supervise: false } : {}) });
 
 /** How a run ended, for the log and for tests to wait on. */
 export type RunEvent = { name: string; outcome: "done" | "skipped" | "failed" };
@@ -18,29 +23,33 @@ export type RunEvent = { name: string; outcome: "done" | "skipped" | "failed" };
 type WorkerOptions = {
   deps: FunctionDeps;
   alert: JobAlert;
-  crons?: readonly (CronSpec & { name: CronName })[];
-  handlers?: Partial<Record<CronName, JobHandler>>;
+  crons?: readonly CronSpec[];
+  jobs?: readonly JobSpec[];
+  handlers?: Partial<Record<string, JobHandler>>;
   onRun?: (event: RunEvent) => void;
   pollingIntervalSeconds?: number;
   /** The first retry's delay; later ones back off from it. Tests pass 0. */
   retryDelaySeconds?: number;
 };
 
+type Run = { data: Record<string, unknown> | null; retryCount: number; retryLimit: number; signal: AbortSignal };
+
 /**
- * One scheduled run. A run the schedule sent does nothing while crons are paused, so the switch needs no restart; a run
- * sent by hand (`manual`) always goes. The last failed try posts an alert before pg-boss marks the job failed.
+ * One run of a job. On a cron's queue, a run does nothing while crons are paused, so the switch needs no restart; that
+ * covers the schedule's runs and a cron's own continuations, but not a run sent by hand (`manual`). One-off jobs are
+ * never paused. The last failed try posts an alert before pg-boss marks the job failed.
  */
-export async function runCron(
-  { deps, alert, onRun }: Pick<WorkerOptions, "deps" | "alert" | "onRun">, name: CronName, handler: JobHandler,
-  job: { data: { trigger?: string } | null; retryCount: number; retryLimit: number; signal: AbortSignal },
+export async function runJob(
+  { deps, alert, onRun }: Pick<WorkerOptions, "deps" | "alert" | "onRun">, name: string, handler: JobHandler, job: Run, cron: boolean,
 ) {
-  if (job.data?.trigger !== "manual" && await cronsPaused(deps.db)) {
+  const { trigger, ...data } = job.data ?? {};
+  if (cron && trigger !== "manual" && await cronsPaused(deps.db)) {
     console.log(`Cron ${name} skipped: crons are paused`);
     onRun?.({ name, outcome: "skipped" });
     return;
   }
   try {
-    await handler({ ...deps, signal: job.signal });
+    await handler({ ...deps, signal: job.signal }, data);
     onRun?.({ name, outcome: "done" });
   } catch (error) {
     if (job.retryCount >= job.retryLimit) await alert(name, error, job.retryCount + 1);
@@ -50,28 +59,32 @@ export async function runCron(
 }
 
 /**
- * Creates a queue per cron, schedules the ones with a handler, unschedules any other schedule, and works them one at a
- * time per queue. Returns the crons left out for want of a handler.
+ * Creates a queue per cron and job, schedules the crons with a handler, unschedules any other schedule, and works every
+ * queue with a handler: a cron one run at a time, one-off jobs side by side. Returns the crons left out for want of a handler.
  */
 export async function startWorker(boss: PgBoss, options: WorkerOptions) {
-  const { crons = cronTable, handlers = cronHandlers, pollingIntervalSeconds, retryDelaySeconds = 30 } = options;
-  const ready = crons.filter((spec) => handlers[spec.name]);
-  for (const spec of crons) {
+  const { crons = cronTable, jobs = jobTable, pollingIntervalSeconds, retryDelaySeconds = 30 } = options;
+  const handlers: Partial<Record<string, JobHandler>> = options.handlers ?? jobHandlers;
+  const queues = [...crons.map((spec) => ({ spec, cron: true })), ...jobs.map((spec) => ({ spec, cron: false }))];
+  for (const { spec, cron } of queues) {
     const retry = { retryLimit: spec.retryLimit, retryDelay: retryDelaySeconds, retryBackoff: retryDelaySeconds > 0 };
-    // pg-boss fixes a queue's policy at creation; one run at a time per cron.
+    // pg-boss fixes a queue's policy at creation: a cron runs once at a time, one-off jobs (one per record) side by side.
     if (await boss.getQueue(spec.name)) await boss.updateQueue(spec.name, retry);
-    else await boss.createQueue(spec.name, { policy: "singleton", ...retry });
+    else await boss.createQueue(spec.name, { policy: cron ? "singleton" : "standard", ...retry });
   }
-  const names = new Set<string>(ready.map((spec) => spec.name));
+  const scheduled = new Set<string>(crons.filter((spec) => handlers[spec.name]).map((spec) => spec.name));
   for (const schedule of await boss.getSchedules()) {
-    if (!names.has(schedule.name)) await boss.unschedule(schedule.name, schedule.key);
+    if (!scheduled.has(schedule.name)) await boss.unschedule(schedule.name, schedule.key);
   }
-  for (const spec of ready) {
-    await boss.schedule(spec.name, spec.cron, { trigger: "cron" }, { tz: "UTC", missed: spec.missed });
-    const handler = handlers[spec.name]!;
-    const work = { includeMetadata: true as const, ...(pollingIntervalSeconds ? { pollingIntervalSeconds } : {}) };
-    await boss.work<{ trigger?: string }, unknown, typeof work>(spec.name, work, async ([job]) => {
-      if (job) await runCron(options, spec.name, handler, job);
+  for (const spec of crons) {
+    if (scheduled.has(spec.name)) await boss.schedule(spec.name, spec.cron, { trigger: "cron" }, { tz: "UTC", missed: spec.missed });
+  }
+  const work = { includeMetadata: true as const, ...(pollingIntervalSeconds ? { pollingIntervalSeconds } : {}) };
+  for (const { spec, cron } of queues) {
+    const handler = handlers[spec.name];
+    if (!handler) continue;
+    await boss.work<Record<string, unknown>, unknown, typeof work>(spec.name, work, async ([job]) => {
+      if (job) await runJob(options, spec.name, handler, job, cron);
     });
   }
   return crons.filter((spec) => !handlers[spec.name]);
