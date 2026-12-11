@@ -1,4 +1,4 @@
-import { boolean, doublePrecision, jsonb, pgTable, text } from "drizzle-orm/pg-core";
+import { boolean, doublePrecision, index, jsonb, pgTable, text } from "drizzle-orm/pg-core";
 import { convexIndex, oneOf, searchIndex, system } from "./convex";
 
 // Members, access, roles, "Lihat sebagai", the logs and member cards: gdgoc-web convex/schema.ts as of 10 December 2026.
@@ -102,6 +102,7 @@ export const viewAs = pgTable("view_as", {
   expiresAt: doublePrecision().notNull(),
 }, (t) => [
   convexIndex("view_as", "by_session", t, t.sessionId),
+  index("view_as_due").on(t.expiresAt, t.id),
   oneOf("view_as", t.mode, viewAsModes),
 ]);
 
