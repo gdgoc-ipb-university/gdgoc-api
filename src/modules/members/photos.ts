@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { Elysia, t } from "elysia";
+import { pendingFileLifetime } from "../../../packages/shared/src/lib/assignment";
 import { imageFacts, photoLimits, photoProblem, photoTypes } from "../../../packages/shared/src/lib/profile-photo";
 import { type BucketConfig, presign } from "../../../packages/shared/src/lib/s3-sign";
 import type { Config } from "../../config";
@@ -76,6 +77,7 @@ export const uploadUrl = mutation({
     if (problem) throw new ApiError("VALIDATION", problem);
     const key = `${folderOf(user.id)}${crypto.randomUUID()}`;
     const url = await presign(bucket, { method: "PUT", key, expiresIn: uploadSeconds, now: Date.now(), headers: { "content-type": type, "content-length": String(size) } });
+    await ctx.scheduler.runAfter(pendingFileLifetime, "assignments.cleanupUploads", { key });
     return { key, url };
   },
 });
@@ -168,11 +170,13 @@ export const removeFor = mutation({
  * R2 answers a delete of a key already gone with 204, so a retry is harmless; any other failure throws and pg-boss
  * tries again, then alerts. With no bucket set there is nothing to delete, as in Convex.
  */
-export async function purgePhotos({ config }: JobCtx, data: Record<string, unknown>) {
+export async function purgePhotos({ db, config }: JobCtx, data: Record<string, unknown>) {
   const bucket = config.photoBucket;
   if (!bucket) return;
   const keys = Array.isArray(data.keys) ? data.keys.filter((key): key is string => typeof key === "string") : [];
   for (const key of keys) {
+    // A delayed sweep may have been queued just before the member finished attaching their photo.
+    if (await db.transaction((tx) => storedFileInUse(tx, key))) continue;
     const response = await fetch(await presign(bucket, { method: "DELETE", key, expiresIn: 60, now: Date.now() }), { method: "DELETE" });
     if (!response.ok && response.status !== 404) throw new Error(`R2 answered ${response.status} deleting a photo`);
   }
