@@ -9,8 +9,8 @@ import { memberProfiles, viewAs } from "./db/schema/members";
 import { servedFunction } from "./routes";
 
 // Port of convex/functions.test.ts "refuses every public mutation and action but ending the view and opening a file".
-// Every mutation served now or later is enumerated from the router, so one that skips the guard shows up here.
-it("refuses every served mutation during a view except ending it and opening a file", async () => {
+// Every mutation and action served now or later is enumerated from the router, so one that skips the guard shows up here.
+it("refuses every served mutation and action during a view except ending it and opening a file", async () => {
   const database = await testDatabase();
   try {
     const { db } = database;
@@ -41,7 +41,7 @@ it("refuses every served mutation during a view except ending it and opening a f
 
     const mutations = app.routes.flatMap(({ method, path, handler }) => {
       const fn = servedFunction(handler);
-      return fn?.kind === "mutation" ? [{ route: `${method} ${path}`, path, args: fn.args }] : [];
+      return fn?.kind === "mutation" || fn?.kind === "action" ? [{ route: `${method} ${path}`, path, args: fn.args }] : [];
     });
     const allowed = [
       "POST /leagueDocuments/download", "POST /leagueUploads/download", "POST /leagueWithdrawals/download", "POST /viewAs/stop",

@@ -6,7 +6,8 @@ import { type TestDatabase, testDatabase } from "../test/db";
 import { createApp } from "./app";
 import { authServer } from "./auth/server";
 import { authSession, authUser } from "./db/schema/auth";
-import { ApiError, mutation, query } from "./functions";
+import { viewAs } from "./db/schema/members";
+import { action, ApiError, mutation, query } from "./functions";
 import { type RouteDeps, serve } from "./routes";
 
 // The route helper every module serves its functions with, through the whole app as a browser reaches it.
@@ -30,6 +31,14 @@ const whoami = query({ args: t.Object({}), handler: async ({ identity }) => iden
 const greet = mutation({ args: t.Object({ name: t.String() }), handler: async (_, { name }) => `Halo, ${name}` });
 const refuse = mutation({ args: t.Object({}), handler: async () => { throw new ApiError("TEAM_FULL", "Tim sudah penuh.", 409); } });
 const crash = query({ args: t.Object({}), handler: async () => { throw new Error("database password in this message"); } });
+let relayed = 0;
+const relay = action({
+  args: t.Object({ name: t.String() }),
+  handler: async (ctx, { name }) => {
+    relayed += 1;
+    return { caller: (await ctx.runQuery(whoami, {}))?.subject ?? null, greeting: await ctx.runMutation(greet, { name }) };
+  },
+});
 
 function app(extra: Record<string, string> = {}) {
   const config = testConfig({ ...env, ...extra });
@@ -38,7 +47,8 @@ function app(extra: Record<string, string> = {}) {
     .post("/whoami", serve(deps, whoami), { body: whoami.args })
     .post("/greet", serve(deps, greet), { body: greet.args })
     .post("/refuse", serve(deps, refuse), { body: refuse.args })
-    .post("/crash", serve(deps, crash), { body: crash.args }));
+    .post("/crash", serve(deps, crash), { body: crash.args })
+    .post("/relay", serve(deps, relay), { body: relay.args }));
 }
 
 async function call(path: string, body: unknown, headers: Record<string, string> = {}, extra?: Record<string, string>) {
@@ -75,6 +85,20 @@ describe("serving a function", () => {
     expect(await call("/test/crash", {})).toEqual({ status: 500, body: { code: "INTERNAL", message: "Terjadi kesalahan. Coba lagi sebentar lagi." } });
     expect(log).toHaveBeenCalledWith("Unhandled error in a route:", expect.objectContaining({ message: "database password in this message" }));
     log.mockRestore();
+  });
+
+  it("runs an action's queries and mutations as its caller, only from the site or the league, and never during a view", async () => {
+    expect(await call("/test/relay", { name: "Bima" }, { cookie, origin: site })).toEqual({ status: 200, body: { caller: "m1", greeting: "Halo, Bima" } });
+    expect((await call("/test/relay", { name: "Bima" }, { cookie })).body).toMatchObject({ code: "ORIGIN_REFUSED" });
+    const before = relayed;
+    const started = Date.now();
+    await database.db.insert(viewAs).values({ sessionId: "s1", actorId: "m1", mode: "role", reason: "Tiket uji", detail: "role:", startedAt: started, expiresAt: started + 900_000 });
+    try {
+      expect(await call("/test/relay", { name: "Bima" }, { cookie, origin: site })).toMatchObject({ status: 403, body: { code: "VIEW_AS_READ_ONLY" } });
+      expect(relayed).toBe(before);
+    } finally {
+      await database.db.delete(viewAs);
+    }
   });
 
   it("gives internal functions no route", () => {

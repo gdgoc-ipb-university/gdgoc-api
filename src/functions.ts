@@ -9,9 +9,9 @@ import { activeSessionView } from "./modules/access/session-view";
 import { stopSessionView } from "./modules/access/view-end";
 import { isFileDownload } from "./modules/league/downloads";
 
-// What a ported Convex function becomes (docs/PORTING.md). A module defines its queries and mutations here, with the
-// same argument validators Convex had; routes (from #3) and the test helper run them the same way, so a test exercises
-// exactly what a request does.
+// What a ported Convex function becomes (docs/PORTING.md). A module defines its queries, mutations and actions here,
+// with the same argument validators Convex had; routes (from #3) and the test helper run them the same way, so a test
+// exercises exactly what a request does.
 
 /** Who is calling, from the Better Auth session (#3). Null when signed out, and for the system (jobs, webhooks). */
 export type Identity = { subject: string; sessionId?: string; email?: string; emailVerified?: boolean; name?: string };
@@ -29,6 +29,16 @@ export type QueryCtx = BaseCtx;
  */
 export type MutationCtx = BaseCtx & { scheduler: Scheduler };
 
+/**
+ * An action may call outside services (R2, Discord), which no transaction may wait on, so it has no `db`: it runs
+ * queries and mutations, each in its own transaction, as the caller, as Convex's `ctx.runQuery` and `ctx.runMutation`.
+ */
+export type ActionCtx = {
+  identity: Identity | null; config: Config;
+  runQuery<Args extends TSchema, Result>(fn: Query<Args, Result>, args: Static<Args>): Promise<Result>;
+  runMutation<Args extends TSchema, Result>(fn: Mutation<Args, Result>, args: Static<Args>): Promise<Result>;
+};
+
 /** What running a function needs; `boss` is the job queue, without which `ctx.scheduler` refuses. */
 export type FunctionDeps = { db: Db; config: Config; boss?: PgBoss };
 
@@ -40,6 +50,9 @@ export type Query<Args extends TSchema = TSchema, Result = unknown> = {
 };
 export type Mutation<Args extends TSchema = TSchema, Result = unknown> = {
   kind: "mutation"; visibility: Visibility; args: Args; handler: (ctx: MutationCtx, args: Static<Args>) => Promise<Result>;
+};
+export type Action<Args extends TSchema = TSchema, Result = unknown> = {
+  kind: "action"; visibility: Visibility; args: Args; handler: (ctx: ActionCtx, args: Static<Args>) => Promise<Result>;
 };
 
 type Definition<Ctx, Args extends TSchema, Result> = {
@@ -104,4 +117,22 @@ export async function runMutation<Args extends TSchema, Result>(
     }
     return fn.handler({ db: tx, identity, config, scheduler: schedulerFor(boss, tx) }, checked);
   });
+}
+
+export function action<Args extends TSchema, Result>(definition: Definition<ActionCtx, Args, Result>): Action<Args, Result> {
+  return { kind: "action", visibility: definition.internal ? "internal" : "public", args: closed(definition.args), handler: definition.handler };
+}
+
+/** Refused before it starts while the caller's session views as someone, as Convex refused every public action. */
+export async function runAction<Args extends TSchema, Result>(
+  deps: FunctionDeps, identity: Identity | null, fn: Action<Args, Result>, args: unknown,
+): Promise<Result> {
+  const checked = checkArgs(fn.args, args);
+  const session = identity?.sessionId;
+  if (session && await deps.db.transaction((tx) => activeSessionView(tx, session), { accessMode: "read only" })) throw viewReadOnly();
+  return fn.handler({
+    identity, config: deps.config,
+    runQuery: (read, readArgs) => runQuery(deps, identity, read, readArgs),
+    runMutation: (write, writeArgs) => runMutation(deps, identity, write, writeArgs),
+  }, checked);
 }
