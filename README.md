@@ -100,12 +100,17 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `APPRECIATION_ADMIN_EMAILS` | API | Owners' emails, comma-separated; a verified one holds every permission |
 | `LEAGUE_TEAMS_OPEN` | API | `true` opens Tech League's team registration and the member oprec's league path early. Staging only; production never sets it |
 | `API_URL` | API | Its public origin, as incident alerts name it (`https://api.gdgocipb.com`) |
-| `INCIDENT_WEBHOOK_URL` | API | Discord webhook of the incident channel; unset turns alerts off. A secret |
-| `PORT` | API | Port on 127.0.0.1, default 3340 |
+| `INCIDENT_WEBHOOK_URL` | API, worker, deployment | Discord webhook of the incident channel; unset turns alerts off. A secret |
+| `PORT` | API, deployment | Port on 127.0.0.1, default 3340 |
+| `DEPLOY_TARGET` | Deployment | Required host choice in the deployment unit's target.env, either `staging` or `production` |
+| `NOTIFY_SOCKET` | Worker | Supplied by systemd for the worker's readiness notification |
 
 ## Deployment
 
-Production deploys from `release` and staging from `main`, each by a timer on its host that builds, migrates, switches and health-checks, with a switch back on failure ([#17](https://github.com/gdgoc-ipb-university/gdgoc-api/issues/17)):
+The [user units and deployment guide](deploy/README.md) cover #17. The timer builds a revision in its own
+directory, migrates the database, switches `current` and checks the API and worker. A failed activation restores the
+previous build. These templates still need host installation and a recovery rehearsal before cutover.
+Production tracks `release` and staging tracks `main`.
 
 - **Production:** `aws-dev`, the VM that runs production's Convex backend today, reached at `api.gdgocipb.com` (and at `convex-site.gdgocipb.com` from the switch on).
 - **Staging:** Evergarden OCI, called by the staging frontend at `www.gdgocipb.space`.
