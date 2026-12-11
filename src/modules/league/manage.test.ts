@@ -141,3 +141,92 @@ describe("managing a team", () => {
     await expect(captain.mutation(join, { code: inviteCode! })).rejects.toMatchObject({ code: "CLOSED" });
   });
 });
+
+describe("a captain removes a member (#672)", () => {
+  /** A captain with two teammates, all with participant profiles. */
+  async function three() {
+    const { t, captain, teamId, code } = await world(await setup());
+    const [member, third] = [await account(t, "anggota@example.com"), await account(t, "ketiga@example.com")];
+    for (const caller of [member, third]) { setSystemTime(Date.now() + 1); await caller.mutation(join, { code }); }
+    const rowOf = async (id: string) => (await rowsOf(t, teamId)).find((row) => row.ownerId === id)!.id;
+    return { t, captain, member, third, teamId, code, rowOf };
+  }
+  const participantOf = async (t: ApiTest, ownerId: string) => (await t.run((db) => db.select().from(leagueParticipants)
+    .where(and(eq(leagueParticipants.ownerId, ownerId), eq(leagueParticipants.season, leagueSeason)))))[0];
+
+  it("takes the member out before Daftar, replaces the invite code, and tells the member who removed them", async () => {
+    const { t, captain, third, teamId, code, rowOf } = await three();
+    await captain.mutation(removeMember, { memberId: await rowOf(third.id) });
+
+    expect((await rowsOf(t, teamId)).map((row) => row.ownerId)).not.toContain(third.id);
+    expect(await teamOf(captain)).toMatchObject({ members: [{ name: "Nama kapten" }, { name: "Nama anggota" }] });
+    expect(await third.query(mine, {})).toMatchObject({ eligible: true, team: null, removal: { teamName: "Tim Hujan", captainName: "Nama kapten", at: Date.now() } });
+    // The code they joined with no longer opens the team, so the removal is not one click from undone.
+    const { inviteCode } = await teamOf(captain);
+    expect(inviteCode).toMatch(inviteCodePattern);
+    expect(inviteCode).not.toBe(code);
+    expect(await third.query(invite, { code })).toBeNull();
+    await expect(third.mutation(join, { code })).rejects.toThrow("tidak berlaku");
+  });
+
+  it("lets the removed member form a team or join one while registration is open, and the note goes once they do", async () => {
+    const { t, captain, member, third, rowOf } = await three();
+    await captain.mutation(removeMember, { memberId: await rowOf(third.id) });
+    await captain.mutation(removeMember, { memberId: await rowOf(member.id) });
+
+    await third.mutation(create, { name: "Tim Baru", track: "uiux" });
+    expect(await third.query(mine, {})).toMatchObject({ removal: null, team: { name: "Tim Baru", captain: true } });
+    expect(await participantOf(t, third.id)).toMatchObject({ removal: null });
+    // The captain may still invite someone back, with the new code.
+    await member.mutation(join, { code: (await teamOf(captain)).inviteCode! });
+    expect(await member.query(mine, {})).toMatchObject({ removal: null, team: { name: "Tim Hujan" } });
+    expect(await participantOf(t, member.id)).toMatchObject({ removal: null });
+  });
+
+  it("refuses once the team is registered, where the captain asks the committee instead (D28), and changes nothing", async () => {
+    const { t, captain, third, teamId, code, rowOf } = await three();
+    await t.run((db) => db.update(leagueTeams).set({ registrationLock: {
+      wave: "regular", price: 79000, lockedAt: Date.now(), lockedBy: captain.id, termsAcceptedAt: Date.now(), payBy: Date.now() + 10000,
+    } }).where(eq(leagueTeams.id, teamId)));
+    await expect(third.mutation(leave, {})).rejects.toMatchObject({ code: "LOCKED" });
+    const refused = captain.mutation(removeMember, { memberId: await rowOf(third.id) });
+    await expect(refused).rejects.toMatchObject({ code: "LOCKED", message: expect.stringContaining("surat pernyataan yang dikonfirmasi panitia") });
+    expect(await rowsOf(t, teamId)).toHaveLength(3);
+    expect(await teamOf(captain)).toMatchObject({ inviteCode: code });
+    expect(await participantOf(t, third.id)).toMatchObject({ removal: null });
+
+    // A team that staff imported as paid is registered too.
+    await t.run((ctx) => ctx.update(leagueTeams).set({ registrationLock: null, registration: { paid: true, importedAt: Date.now(), importedBy: captain.id } }).where(eq(leagueTeams.id, teamId)));
+    await expect(captain.mutation(removeMember, { memberId: await rowOf(third.id) })).rejects.toMatchObject({ code: "LOCKED" });
+  });
+
+  it("is the captain's alone, and no one can remove the captain", async () => {
+    const { t, captain, member, third, teamId, rowOf } = await three();
+    const other = await account(t, "lain@example.com");
+    await other.mutation(create, { name: "Tim Lain", track: "business" });
+    const [otherRow] = await t.run((db) => db.select().from(leagueTeamMembers).where(eq(leagueTeamMembers.ownerId, other.id)));
+
+    for (const target of [third.id, captain.id]) {
+      await expect(member.mutation(removeMember, { memberId: await rowOf(target) })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    }
+    await expect(captain.mutation(removeMember, { memberId: await rowOf(captain.id) })).rejects.toThrow("Pilih anggota lain");
+    await expect(captain.mutation(removeMember, { memberId: otherRow.id })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(other.mutation(removeMember, { memberId: await rowOf(captain.id) })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await rowsOf(t, teamId)).toHaveLength(3);
+    expect(await readTeam(t, teamId)).toMatchObject({ captainId: captain.id });
+  });
+});
+
+it("publishes a team notice only after a captain's edit commits", async () => {
+  const { t, captain, teamId } = await world(await setup());
+  const notices: string[] = [];
+  const listener = await t.database.db.$client.listen("live", (body) => { notices.push(body); });
+  try {
+    await expect(captain.mutation(rename, { name: "" })).rejects.toMatchObject({ code: "VALIDATION" });
+    await captain.mutation(rename, { name: "Tim Awan" });
+    for (let i = 0; !notices.length && i < 100; i++) await Bun.sleep(10);
+    expect(notices.map((body) => JSON.parse(body))).toEqual([{ topic: `team:${teamId}`, queries: ["league.mine"] }]);
+  } finally {
+    await listener.unlisten();
+  }
+});
