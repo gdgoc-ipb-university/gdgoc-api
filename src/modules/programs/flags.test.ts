@@ -1,10 +1,12 @@
-// Convex flags.test.ts. Seed assignment rows until the editor routes arrive.
+// Challenge scoring, board reads and rebuilds from convex/flags.test.ts.
 import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
+import { t as schema } from "elysia";
 import { account as add } from "../../../test/accounts";
 import { type ApiTest, apiTest } from "../../../test/api";
 import { memberProfiles } from "../../db/schema/members";
 import { assignmentFlags, assignments, flagAttempts, flagBoard, flagBoardRanks, flagBoardState, flagSolves, flagTaskStats } from "../../db/schema/programs";
+import { mutation } from "../../functions";
 import { deleteAccount } from "../dashboard/delete-account";
 import { setActive } from "../dashboard/manage";
 import { get, list, submitFlag } from "./assignments";
@@ -51,9 +53,20 @@ async function world() {
 describe("solving a flag task", () => {
   it("gives members solving at the same moment different places", async () => {
     const { t, a, b, c, d, id } = await world();
-    const results = await Promise.all([a, b, c, d].map((member) => solve(member, id)));
+    setSystemTime(new Date());
+    const members = [a, b, c, d];
+    const results = await Promise.all(members.map((member) => solve(member, id)));
     expect(results.map((result) => result.ok && result.place).sort()).toEqual([1, 2, 3, 4]);
-    expect((await t.run((ctx) => ctx.select().from(flagSolves))).map((row) => row.points).sort((x, y) => y - x)).toEqual([100, 90, 80, 70]);
+    const stored = await t.run((ctx) => ctx.select().from(flagSolves).orderBy(flagSolves.place));
+    expect(stored.map((row) => [row.place, row.points, row.solvedAt])).toEqual([
+      [1, 100, Date.now()], [2, 90, Date.now()], [3, 80, Date.now()], [4, 70, Date.now()],
+    ]);
+    const winner = members.find((member) => member.id === stored[0].ownerId)!;
+    const firstBlood = { firstBlood: { you: true }, mine: { order: 1, points: 100 } };
+    expect((await winner.query(get, { id }))!.challenge).toMatchObject(firstBlood);
+    await t.mutation(rebuildBoard, {});
+    expect((await winner.query(get, { id }))!.challenge).toMatchObject(firstBlood);
+    expect((await winner.query(board, {})).entries[0]).toMatchObject({ rank: 1, firstBloods: 1, you: true });
   });
 
   it("trims the flag, matches case, and refuses a second solve", async () => {
@@ -88,15 +101,33 @@ describe("solving a flag task", () => {
     expect(JSON.stringify(attempts)).not.toContain("tebak");
   });
 
+  it("charges simultaneous wrong flags to one bucket and never spends the same final try twice", async () => {
+    const { t, a, b, id } = await world();
+    setSystemTime(new Date());
+    const miss = () => solve(a, id, "salah");
+    const first = await Promise.all([miss(), miss(), miss()]);
+    expect(first.map((r) => !r.ok && r.code === "WRONG" && r.triesLeft).sort()).toEqual([2, 3, 4]);
+    const last = await Promise.all([miss(), miss(), miss()]);
+    expect(last.map((r) => r.ok ? "SOLVED" : r.code === "WRONG" ? String(r.triesLeft) : r.code).sort()).toEqual(["0", "1", "LIMITED"]);
+    expect(await solve(a, id)).toMatchObject({ code: "LIMITED", retryAt: Date.now() + 60000 });
+    expect(await solve(b, id)).toMatchObject({ ok: true, place: 1 });
+    expect(await t.run((ctx) => ctx.select().from(flagAttempts))).toMatchObject([{ ownerId: a.id, wrong: 5, tokens: 0 }]);
+  });
+
   it("rejects staff, other audiences, drafts, closed and overdue tasks", async () => {
-    const { t, owner, a, id } = await world();
+    const { t, owner, a, b, id } = await world();
     const core = await account(t, "core@example.com", "core");
+    await expect(solve(a, await task(t, { kind: null }))).rejects.toThrow("Tugas tidak ditemukan");
     await expect(solve(core, id)).rejects.toThrow("Tugas tidak ditemukan");
     await expect(solve(owner, id)).rejects.toThrow("hanya untuk member");
     await expect(solve(a, await task(t, { status: "draft" }))).rejects.toThrow("Tugas tidak ditemukan");
     await expect(solve(a, await task(t, { status: "closed" }))).rejects.toThrow("sudah ditutup");
     await expect(solve(a, await task(t, { dueAt: Date.now() - hour }))).rejects.toThrow("Tenggat tugas ini sudah lewat");
-    expect(await solve(a, await task(t, { dueAt: null }))).toMatchObject({ ok: true, place: 1 });
+    const open = await task(t, { dueAt: null });
+    setSystemTime(Date.now() + 5 * 24 * hour);
+    expect(await solve(a, open)).toMatchObject({ ok: true, place: 1 });
+    await t.run((tx) => tx.update(assignments).set({ status: "closed" }).where(eq(assignments.id, open)));
+    await expect(solve(b, open)).rejects.toThrow("sudah ditutup");
     expect(await t.run((tx) => tx.select().from(flagAttempts))).toEqual([]);
   });
 });
@@ -153,8 +184,11 @@ describe("the Challenge board, staff solves and deletion", () => {
   it("rebuilds once per burst of solves, 10 seconds after the first (#624)", async () => {
     const { t, a, b, c, id } = await world();
     setSystemTime(new Date());
-    await solve(a, id); await solve(b, id); setSystemTime(Date.now() + 5000); await solve(c, id);
-    expect(await t.sent("flags.rebuildBoard")).toHaveLength(1);
+    const first = Date.now();
+    await solve(a, id); await solve(b, id); setSystemTime(first + 5000); await solve(c, id);
+    const scheduled = await t.run((tx) => tx.execute<{ at: number }>(sql`
+      select (extract(epoch from start_after) * 1000)::float8 as at from pgboss.job where name = 'flags.rebuildBoard'`));
+    expect(scheduled.map((job) => job.at)).toEqual([first + 10000]);
     expect(await t.run(async (ctx) => (await ctx.select().from(flagBoard))[0] ?? null)).toBeNull();
     await t.mutation(rebuildBoard, {});
     expect(await t.run(async (ctx) => (await ctx.select().from(flagBoard))[0] ?? null)).toMatchObject({ players: 3, solves: 3 });
@@ -162,6 +196,7 @@ describe("the Challenge board, staff solves and deletion", () => {
     // The next solve asks for the next rebuild.
     const d = await account(t, "late@example.com");
     await solve(d, id);
+    expect(await t.sent("flags.rebuildBoard")).toHaveLength(2);
     await t.mutation(rebuildBoard, {});
     expect((await a.query(board, {})).stats).toEqual({ players: 4, solves: 4 });
   });
@@ -266,14 +301,38 @@ describe("the Challenge board, staff solves and deletion", () => {
 
   it("delivers task and board invalidations only after their transactions", async () => {
     const { t, a, id } = await world();
-    const messages: string[] = [];
-    const listener = await t.database.db.$client.listen("live", (body) => { messages.push(body); });
+    const other = await task(t);
+    const messages: unknown[] = [];
+    const drained = Promise.withResolvers<void>();
+    const listener = await t.database.db.$client.listen("live", (body) => {
+      if (body === "end-of-test") drained.resolve();
+      else messages.push(JSON.parse(body));
+    });
     try {
+      const discard = mutation({
+        args: schema.Object({}), handler: async (ctx) => {
+          await submitFlag.handler(ctx, { assignmentId: other, flag: FLAG });
+          await rebuildBoard.handler(ctx, {});
+          throw new Error("discard the transaction");
+        },
+      });
+      await expect(a.mutation(discard, {})).rejects.toThrow("discard the transaction");
+      expect(await t.sent("flags.rebuildBoard")).toEqual([]);
+      await solve(a, id, "salah");
       await solve(a, id);
       await t.mutation(rebuildBoard, {});
-      for (let i = 0; i < 100 && messages.length < 3; i++) await Bun.sleep(10);
+      await t.mutation(rebuildBoard, {}); // no changes
+      await solve(a, other);
+      await t.mutation(rebuildBoard, {}); // the first task did not change
+      await t.run((tx) => tx.delete(flagSolves).where(eq(flagSolves.assignmentId, other)));
+      await t.mutation(rebuildBoard, {}); // a removed task still needs a notice
+      // PostgreSQL delivers transactions in commit order. The marker drains earlier notices without a sleep.
+      await t.run((tx) => tx.execute(sql`select pg_notify('live', 'end-of-test')`));
+      await drained.promise;
       const challenge = { topic: `challenge:${id}`, queries: ["assignments.get"] };
-      expect(messages.map((body) => JSON.parse(body))).toEqual([challenge, { topic: "board:challenge", queries: ["flags.board"] }, challenge]);
+      const changed = { topic: `challenge:${other}`, queries: ["assignments.get"] };
+      const scores = { topic: "board:challenge", queries: ["flags.board"] };
+      expect(messages).toEqual([challenge, challenge, scores, challenge, changed, scores, changed, scores, changed]);
     } finally {
       await listener.unlisten();
     }
