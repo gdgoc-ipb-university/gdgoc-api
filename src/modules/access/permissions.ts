@@ -1,8 +1,10 @@
-import { eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
+import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import { isPermission, permissionCatalog, permissions as catalog, type Permission } from "../../../packages/shared/src/lib/permissions";
 import type { Tx } from "../../db/client";
 import { isOwner } from "../../auth/accounts";
 import { authUser } from "../../db/schema/auth";
+import { leagueParticipants } from "../../db/schema/league";
 import { memberProfiles, roleAssignments, roles } from "../../db/schema/members";
 import { unique } from "../../db/unique";
 import { ApiError, type QueryCtx } from "../../functions";
@@ -72,11 +74,47 @@ export async function shownAccess(ctx: QueryCtx): Promise<AccountAccess | null> 
   return { ...real, role: "member", active: !real.profile?.deactivatedAt, permissions };
 }
 
-export async function requirePermission(ctx: QueryCtx, key: Permission) {
+const unauthenticated = () => new ApiError("UNAUTHENTICATED", "Masuk kembali dengan akun Google untuk melanjutkan.", 401);
+const deactivated = () => new ApiError("DEACTIVATED", "Akun ini sedang dinonaktifkan. Hubungi admin GDGoC IPB.", 403);
+
+async function verifiedAccess(ctx: QueryCtx) {
   const access = await shownAccess(ctx);
-  if (!access?.user.emailVerified) throw new ApiError("UNAUTHENTICATED", "Masuk kembali dengan akun Google untuk melanjutkan.", 401);
+  return access?.user.emailVerified ? access : null;
+}
+
+export async function requireMember(ctx: QueryCtx) {
+  const access = await verifiedAccess(ctx);
+  if (!access) throw unauthenticated();
   if (!access.profile?.completedAt) throw new ApiError("ONBOARDING", "Selesaikan perkenalan terlebih dahulu.", 403);
-  if (!access.active) throw new ApiError("DEACTIVATED", "Akun ini sedang dinonaktifkan. Hubungi admin GDGoC IPB.", 403);
+  if (!access.active) throw deactivated();
+  return { ...access, profile: access.profile };
+}
+
+export async function requirePermission(ctx: QueryCtx, key: Permission) {
+  const access = await requireMember(ctx);
   if (!access.permissions.has(key)) throw new ApiError("FORBIDDEN", `Akses ini hanya untuk pemegang izin “${permissionCatalog[key].label}”.`, 403);
   return access;
+}
+
+/** League entrants need not be members. A user view uses the target's registration, not the viewer's. */
+export async function participantAccess(ctx: QueryCtx) {
+  const access = await verifiedAccess(ctx);
+  if (!access) return null;
+  const participant = unique(await ctx.db.select().from(leagueParticipants).where(and(
+    eq(leagueParticipants.ownerId, access.user.id), eq(leagueParticipants.season, leagueSeason),
+  )).limit(2), "participant for account and season");
+  return { ...access, participant };
+}
+
+export async function requireLeagueAccount(ctx: QueryCtx) {
+  const access = await participantAccess(ctx);
+  if (!access) throw unauthenticated();
+  if (!access.active) throw deactivated();
+  return access;
+}
+
+export async function requireParticipant(ctx: QueryCtx) {
+  const access = await requireLeagueAccount(ctx);
+  if (!access.participant) throw new ApiError("PROFILE", "Lengkapi profil peserta Tech League terlebih dahulu.", 403);
+  return { ...access, participant: access.participant };
 }
