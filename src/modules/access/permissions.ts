@@ -1,4 +1,4 @@
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, arrayOverlaps, eq, inArray, or } from "drizzle-orm";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import { isPermission, permissionCatalog, permissions as catalog, type Permission } from "../../../packages/shared/src/lib/permissions";
 import type { Tx } from "../../db/client";
@@ -39,6 +39,20 @@ export async function ownerIds({ db, config }: QueryCtx) {
   const rows = await db.select({ id: authUser.id }).from(authUser)
     .where(and(inArray(authUser.email, config.ownerEmails), eq(authUser.emailVerified, true)));
   return new Set(rows.map(({ id }) => id));
+}
+
+/**
+ * Whose roles carry any of `keys`, active or not, by assignment or by tag, as a test for many accounts at once. Reads
+ * the roles carrying such a key and their assignments, so a list of members costs no read per row.
+ */
+export async function holdersOf({ db }: QueryCtx, keys: readonly Permission[]) {
+  const held = await db.select({ id: roles.id, tagDivision: roles.tagDivision }).from(roles).where(arrayOverlaps(roles.permissions, [...keys]));
+  const assigned = held.length
+    ? await db.select({ ownerId: roleAssignments.ownerId }).from(roleAssignments).where(inArray(roleAssignments.roleId, held.map(({ id }) => id)))
+    : [];
+  const owners = new Set(assigned.map(({ ownerId }) => ownerId));
+  const divisions = new Set(held.flatMap(({ tagDivision }) => (tagDivision ? [tagDivision] : [])));
+  return (ownerId: string, profile: Profile | null) => owners.has(ownerId) || divisions.has((profile && confirmedDivision(profile)) || "");
 }
 
 /** Read the account, not its cached claims: verification, role edits and deactivation take effect on the next read. */
