@@ -59,6 +59,17 @@ describe("cohorts", () => {
     await owner.mutation(programs.update, { id, values: { ...renamed, roles: [{ key: "member", name: "Anggota" }] }, status: "active" });
   });
 
+  it("does not substitute a later invitation if the first eligible cohort disappeared", async () => {
+    const t = await setup(), dina = await account(t, "dina@example.com");
+    const cohort = await t.mutation(programs.seedCatalyst, {});
+    const first = await enrol(t, "missing", "dina@example.com", "hacker");
+    await t.run((tx) => tx.update(enrolments).set({ creationTime: 1 }).where(eq(enrolments.id, first)));
+    await enrol(t, cohort, "dina@example.com", "hustler");
+    expect(await dina.query(programs.myInvitation, {})).toBeNull();
+    await t.run((tx) => tx.update(enrolments).set({ status: "withdrawn" }).where(eq(enrolments.id, first)));
+    expect(await dina.query(programs.myInvitation, {})).toEqual({ cohort: catalystCohort.name, role: "Hustler" });
+  });
+
   it("seeds Catalyst once", async () => {
     const t = await setup();
     const first = await t.mutation(programs.seedCatalyst, {});
@@ -625,7 +636,7 @@ describe("participant overview (#106)", () => {
   });
 
   it("shows only the caller’s locked Challenge points", async () => {
-    const { owner, hacker, hustler, cohort } = await world();
+    const { t, owner, hacker, hustler, cohort } = await world();
     const flag = { flag: "GDGOC{catalyst}", maxPoints: "100", minPoints: "20", decrement: "10" };
     const id = await owner.mutation(tasks.create, { publish: true, values: {
       title: "Cari flag", description: "Kerjakan.", dueAt: dueAt(), cohortId: cohort, cohortRoles: ["hacker", "hustler"], flag,
@@ -634,6 +645,9 @@ describe("participant overview (#106)", () => {
     const mine = async (who: Caller) => (await who.query(programs.mine, {}))[0].tasks.find((task) => task.id === id);
     expect(await mine(hacker)).toMatchObject({ points: 100, submittedAt: expect.any(Number), late: false });
     expect(await mine(hustler)).toMatchObject({ points: null, submittedAt: null, late: false });
+    // A migrated ordinary task can still have historical solve rows. Convex only looks up solves for flags.
+    await t.run((tx) => tx.update(assignments).set({ kind: null }).where(eq(assignments.id, id)));
+    expect(await mine(hacker)).toMatchObject({ kind: null, points: null, submittedAt: null });
   });
 
   it("lists a task without a deadline after the dated ones (#276)", async () => {

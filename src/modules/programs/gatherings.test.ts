@@ -68,6 +68,16 @@ describe("gatherings", () => {
     expect(row).toMatchObject({ id: gathering, title: "Rapat Core Team", status: "draft", audience: ["core"], checkIns: 0, audienceSize: 1 });
   });
 
+  it("leaves a missing gathering's slot on its original page", async () => {
+    const { t, core, gathering } = await world();
+    const row = { ownerId: core.id, checkedInBy: core.id, method: "manual" as const, outsideAudience: false };
+    await t.run((tx) => tx.insert(checkIns).values([
+      { ...row, gatheringId: "missing", checkedInAt: 2 }, { ...row, gatheringId: gathering, checkedInAt: 1 },
+    ]));
+    expect(await core.query(events.mine, { page: 1, pageSize: 1 })).toEqual({ rows: [], total: 2, page: 1, pageSize: 1, pageCount: 2 });
+    expect(await core.query(events.mine, { page: 2, pageSize: 1 })).toMatchObject({ rows: [{ title: "Rapat Core Team", checkedInAt: 1 }], total: 2 });
+  });
+
   it("shows a scan only today's open gatherings", async () => {
     const { t, owner, core, gathering } = await world();
     const token = await tokenOf(core);
