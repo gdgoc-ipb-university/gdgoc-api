@@ -131,3 +131,79 @@ describe("GET /bot/v1/discord/<id>/status", () => {
   });
 });
 
+describe("GET /bot/v1/discord/<id>/member", () => {
+  const day = 24 * 3600000;
+  async function world() {
+    const t = setup();
+    const member = await account(t, "anggota@example.com", { discordId: ids.member });
+    const other = await account(t, "lain@example.com");
+    const now = Date.now();
+    const ids2 = await t.db.transaction(async (db) => {
+      const base = { description: "Kerjakan.", revision: 1, createdBy: other, createdAt: now, updatedAt: now, publishedAt: now };
+      const cohortId = await db.insert(cohorts).values({ slug: "catalyst", name: "GDGoC Catalyst 2026/27", roles: [{ key: "hacker", name: "Hacker" }, { key: "hipster", name: "Hipster" }], status: "active", createdBy: other, createdAt: now, updatedAt: now }).returning().then(([row]) => row.id);
+      const ended = await db.insert(cohorts).values({ slug: "lama", name: "Kohort lama", roles: [{ key: "hacker", name: "Hacker" }], status: "ended", createdBy: other, createdAt: now, updatedAt: now }).returning().then(([row]) => row.id);
+      await db.insert(enrolments).values({ cohortId, email: "anggota@example.com", name: "Anggota", role: "hacker", ownerId: member, status: "active", importedAt: now, importedBy: other });
+      await db.insert(enrolments).values({ cohortId: ended, email: "anggota@example.com", name: "Anggota", role: "hacker", ownerId: member, status: "withdrawn", importedAt: now, importedBy: other });
+      const forAll = await db.insert(assignments).values({ ...base, title: "Untuk semua member", slug: "untuk-semua", status: "published", audience: ["member", "core", "bod"], dueAt: now + 2 * day }).returning().then(([row]) => row.id);
+      const hacker = await db.insert(assignments).values({ ...base, title: "Tugas hacker", status: "published", cohortId, cohortRoles: ["hacker"], dueAt: now + day }).returning().then(([row]) => row.id);
+      await db.insert(assignments).values({ ...base, title: "Tugas hipster", status: "published", cohortId, cohortRoles: ["hipster"], dueAt: now + day });
+      await db.insert(assignments).values({ ...base, title: "Khusus Core Team", status: "published", audience: ["core"] });
+      await db.insert(assignments).values({ ...base, title: "Draf", status: "draft", audience: ["member"] });
+      await db.insert(assignments).values({ ...base, title: "Ditutup", status: "closed", audience: ["member"] });
+      const flag = await db.insert(assignments).values({ ...base, title: "Join Discord", status: "published", audience: ["member"], kind: "flag", maxPoints: 100, minPoints: 10, decrement: 5 }).returning().then(([row]) => row.id);
+      await db.insert(assignmentSubmissions).values({ assignmentId: hacker, ownerId: member, answer: "Selesai.", revision: 1, submittedAt: now - 1000, score: 90, feedback: "Bagus.", reviewedAt: now, reviewedBy: other });
+      await db.insert(assignmentSubmissions).values({ assignmentId: forAll, ownerId: other, answer: "Punya orang lain.", revision: 1, submittedAt: now });
+      await db.insert(flagSolves).values({ assignmentId: flag, ownerId: member, points: 100, place: 1, solvedAt: now - 500 });
+      return { cohortId, forAll, hacker, flag };
+    });
+    return { t, member, ...ids2, now };
+  }
+
+  it("gives a linked member their name, active cohorts, and the open tasks they see with their own progress, nothing more", async () => {
+    const { t, cohortId, forAll, hacker, flag, now } = await world();
+    const response = await get(t, `/bot/v1/discord/${ids.member}/member`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    const { member } = JSON.parse(await response.text());
+    expect(Object.keys(member).sort()).toEqual(["cohorts", "name", "tasks"]);
+    expect(member.name).toBe("Nama anggota");
+    expect(member.cohorts).toEqual([{ id: cohortId, name: "GDGoC Catalyst 2026/27", role: { key: "hacker", name: "Hacker" } }]);
+    expect(member.tasks.map((task: { title: string }) => task.title)).toEqual(["Tugas hacker", "Untuk semua member", "Join Discord"]);
+    const [first, second, third] = member.tasks;
+    expect(first).toMatchObject({ id: hacker, cohort: { id: cohortId, name: "GDGoC Catalyst 2026/27", roles: ["hacker"] }, progress: { submittedAt: now - 1000, late: false, reviewed: true, revisionRequested: false } });
+    expect(Object.keys(first.progress).sort()).toEqual(["late", "reviewed", "revisionRequested", "submittedAt"]);
+    expect(JSON.stringify(member)).not.toMatch(/score|feedback|Bagus|anggota@example\.com/);
+    expect(second).toMatchObject({ id: forAll, url: "https://staging.example/dashboard/tugas/untuk-semua", progress: { submittedAt: null, late: false, reviewed: false, revisionRequested: false } });
+    expect(third).toMatchObject({ id: flag, kind: "flag", progress: { submittedAt: now - 500, reviewed: true } });
+  });
+
+  it("gives a Core Team member the Core Team tasks they see on the site", async () => {
+    const { t, member } = await world();
+    await t.db.update(memberProfiles).set({ memberType: "core", tagConfirmedAt: Date.now() }).where(eq(memberProfiles.ownerId, member));
+    const { member: data } = JSON.parse(await (await get(t, `/bot/v1/discord/${ids.member}/member`)).text());
+    expect(data.tasks.map((task: { title: string }) => task.title)).toEqual(["Tugas hacker", "Untuk semua member", "Khusus Core Team"]);
+  });
+
+  it("says a review is stale after the member handed in again, and that a revision was asked for", async () => {
+    const { t, hacker, now } = await world();
+    await t.db.update(assignmentSubmissions).set({ submittedAt: now + 1000, revisionRequestedAt: now }).where(eq(assignmentSubmissions.assignmentId, hacker));
+    const { member } = JSON.parse(await (await get(t, `/bot/v1/discord/${ids.member}/member`)).text());
+    expect(member.tasks[0].progress).toEqual({ submittedAt: now + 1000, late: false, reviewed: false, revisionRequested: true });
+  });
+
+  it("answers null, the same for each, for an unlinked ID, a deactivated or deleted account, a non-member and one still onboarding", async () => {
+    const { t, member } = await world();
+    await account(t, "nonaktif@example.com", { deactivated: true, discordId: ids.deactivated });
+    await account(t, "peserta@example.com", { member: false, discordId: ids.participant });
+    await account(t, "baru@example.com", { onboarded: false, discordId: ids.forming });
+    for (const id of [ids.nobody, ids.deactivated, ids.participant, ids.forming]) {
+      const response = await get(t, `/bot/v1/discord/${id}/member`);
+      expect(response.status).toBe(200);
+      expect((JSON.parse(await response.text())).member).toBeNull();
+    }
+    await t.db.delete(authUser).where(eq(authUser.id, member));
+    expect((JSON.parse(await (await get(t, `/bot/v1/discord/${ids.member}/member`)).text())).member).toBeNull();
+    expect((await get(t, "/bot/v1/discord/abc/member")).status).toBe(400);
+    expect((await get(t, `/bot/v1/discord/${ids.member}/member`, null)).status).toBe(401);
+  });
+});
