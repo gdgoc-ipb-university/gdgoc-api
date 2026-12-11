@@ -7,7 +7,7 @@ import { memberProfiles } from "../../db/schema/members";
 import { unique } from "../../db/unique";
 import { ApiError, mutation, type MutationCtx, query, type QueryCtx } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
-import { requireMember, shownAccess } from "../access/permissions";
+import { requireMember, shownAccess, unauthenticated } from "../access/permissions";
 import { insertProfile, patchProfile } from "./counts";
 import { admitCompletion } from "./oprec";
 
@@ -18,9 +18,8 @@ type Profile = typeof memberProfiles.$inferSelect;
 
 /** Why a save from an older tab is refused, in onboarding and in profile edits alike. */
 const staleProfile = () => new ApiError("STALE_PROFILE", "Profil berubah di tab atau perangkat lain. Muat ulang halaman untuk memakai versi terbaru.", 409);
-const signInAgain = () => new ApiError("UNAUTHENTICATED", "Masuk kembali dengan akun Google untuk melanjutkan.", 401);
 
-async function profileOf(db: Tx, ownerId: string) {
+export async function profileOf(db: Tx, ownerId: string) {
   return unique(await db.select().from(memberProfiles).where(eq(memberProfiles.ownerId, ownerId)).limit(2), "profile for owner");
 }
 
@@ -53,7 +52,7 @@ export const saveStep = mutation({
   }),
   handler: async (ctx, { step, revision, values, via }) => {
     const user = await verifiedUser(ctx);
-    if (!user) throw signInAgain();
+    if (!user) throw unauthenticated();
     const existing = await profileOf(ctx.db, user.id);
     if (existing?.completedAt) return existing;
     const resume = resumeStep(existing?.nextStep, existing?.instagram ?? undefined);
@@ -102,7 +101,7 @@ export const registerAsMember = mutation({
   args: t.Object({}),
   handler: async (ctx) => {
     const user = await verifiedUser(ctx);
-    if (!user) throw signInAgain();
+    if (!user) throw unauthenticated();
     const existing = await profileOf(ctx.db, user.id);
     if (!existing?.completedAt) throw new ApiError("ONBOARDING", "Selesaikan perkenalan terlebih dahulu.", 403);
     if (!existing.memberType) await patchProfile(ctx.db, existing.id, { memberType: "member", updatedAt: Date.now() });
