@@ -24,6 +24,49 @@ const values = (dueAt = Date.now() + 48 * hour) => ({ title: "Bangun landing pag
 const stored = (t: ApiTest, id: string) => t.run(async (tx) => (await tx.select().from(assignments).where(eq(assignments.id, id)))[0]);
 
 describe("assignment editor", () => {
+  it("lets only admins create, edit, and publish; members never see drafts", async () => {
+    const { owner, member } = await world();
+    await expect(member.mutation(tasks.create, { values: values(), publish: true })).rejects.toThrow("hanya untuk pemegang izin");
+    await expect(owner.mutation(tasks.create, { values: { ...values(), title: " " }, publish: true })).rejects.toThrow("Lengkapi");
+    const id = await owner.mutation(tasks.create, { values: values(), publish: false });
+    expect(await member.query(tasks.list, {})).toEqual([]);
+    expect(await member.query(tasks.get, { id })).toBeNull();
+    expect(await member.query(tasks.get, { id: "not-an-id" })).toBeNull();
+
+    await owner.mutation(tasks.update, { id, revision: 0, values: { ...values(), title: "Landing page komunitas" } });
+    await expect(owner.mutation(tasks.update, { id, revision: 0, values: { ...values(), title: "Versi lama" } })).rejects.toThrow("berubah");
+    await owner.mutation(tasks.setStatus, { id, revision: 1, status: "published" });
+    const [listed] = await member.query(tasks.list, {});
+    expect(listed).toMatchObject({ title: "Landing page komunitas", status: "published", submittedAt: null });
+    expect((await member.query(tasks.get, { id }))?.canManage).toBe(false);
+    await expect(member.mutation(tasks.setStatus, { id, revision: 2, status: "closed" })).rejects.toThrow("hanya untuk pemegang izin");
+  });
+
+  it("opens a renamed assignment by current slug, previous slug or legacy ID", async () => {
+    const { owner, member } = await world();
+    const id = await owner.mutation(tasks.create, { values: values(), publish: true });
+    await owner.mutation(tasks.update, { id, revision: 0, values: { ...values(), slug: "Landing komunitas" } });
+    for (const name of ["landing-komunitas", "bangun-landing-page", id]) {
+      expect((await member.query(tasks.get, { id: name }))?.assignment).toMatchObject({ id, slug: "landing-komunitas" });
+    }
+  });
+
+  it("orders undated assignments last in both tabs and only shows matching audiences", async () => {
+    const { owner, member } = await world();
+    const make = (title: string, noDue: boolean, due: number) => owner.mutation(tasks.create, { values: { ...values(due), noDue, title }, publish: true });
+    const due = Date.now() + 48 * hour;
+    const none = await make("No deadline", true, due);
+    const later = await make("Later", false, due + 48 * hour);
+    const sooner = await make("Sooner", false, due);
+    const hidden = await owner.mutation(tasks.create, { values: { ...values(), audience: ["core"] }, publish: true });
+    expect(await member.query(tasks.get, { id: hidden })).toBeNull();
+    const current = () => member.query(tasks.list, {});
+    expect((await current()).map((row) => row.id)).toEqual([sooner, later, none]);
+    for (const id of [sooner, later, none]) await owner.mutation(tasks.setStatus, { id, revision: 0, status: "closed" });
+    expect((await current()).map((row) => row.id)).toEqual([later, sooner, none]);
+    const result = await member.query(tasks.mine, { status: "closed", page: 2, pageSize: 2 });
+    expect(result).toMatchObject({ counts: { closed: 3, published: 0 }, total: 3, rows: [{ id: none, dueAt: null }] });
+  });
   it("accepts only staff, validates input and rejects edits from an old revision", async () => {
     const { t, owner, member } = await world();
     await expect(member.mutation(tasks.create, { values: values(), publish: true })).rejects.toThrow("hanya untuk pemegang izin");
@@ -71,7 +114,7 @@ describe("rich instructions (#288)", () => {
   const fieldError = (text: string) => ({ fields: { description: expect.stringContaining(text) } });
 
   it("stores the sanitized document with its plain text, and a tab from before the editor clears it", async () => {
-    const { t, owner } = await world();
+    const { t, owner, member } = await world();
     const row = (id: string) => stored(t, id);
     const sent = doc(
       { type: "heading", attrs: { level: 2, id: "langkah" }, content: [text("Langkah")] },
@@ -79,6 +122,8 @@ describe("rich instructions (#288)", () => {
     );
     const id = await owner.mutation(tasks.create, { values: { ...values(), description: "diabaikan", descriptionDoc: sent }, publish: true });
     const saved = await row(id);
+    expect((await member.query(tasks.get, { id }))?.assignment.descriptionDoc).toBe(saved?.descriptionDoc);
+    expect((await member.query(tasks.list, {})).find((item) => item.id === id)?.summary).toBe("Langkah\nGabung Discord");
     expect(saved?.description).toBe("Langkah\nGabung Discord");
     expect(JSON.parse(saved!.descriptionDoc!)).toEqual({ type: "doc", content: [
       { type: "heading", attrs: { level: 2 }, content: [text("Langkah")] },
@@ -135,6 +180,7 @@ describe("Challenge editor", () => {
     expect(row).toMatchObject({ kind: "flag", maxPoints: 100, minPoints: 20, decrement: 10 });
     expect([row?.maxScore, row?.rubric]).toEqual([null, null]);
     expect(JSON.stringify(row)).not.toContain(FLAG);
+    expect((await owner.query(tasks.get, { id }))?.flag).toBe(FLAG);
     expect((await t.run((tx) => tx.select().from(assignmentFlags).where(eq(assignmentFlags.assignmentId, id))))[0].flag).toBe(FLAG);
 
     // A tab that sends no flag keeps it; a new flag and points apply from then on. The kind never changes.
