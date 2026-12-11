@@ -73,7 +73,11 @@ export const workField = (track: LeagueTrack, key: string) => leagueWorks[track]
 
 /** A size as people read it: megabytes with one decimal, or kilobytes below 0,1 MB so a small file never reads "0 MB". */
 export const megabytes = (bytes: number) => bytes > 0 && bytes < MB / 10 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / MB).toLocaleString("id-ID", { maximumFractionDigits: 1 })} MB`;
-export const formatsLabel = (field: FileField) => field.formats.map((format) => fileFormats[format].label).join(" atau ");
+/** The formats a field takes as people read them: "PDF", "JPG atau PNG", "JPG, PNG, atau PDF". */
+export function formatsLabel(field: FileField) {
+  const names = field.formats.map((format) => fileFormats[format].label);
+  return names.length > 2 ? `${names.slice(0, -1).join(", ")}, atau ${names[names.length - 1]}` : names.join(" atau ");
+}
 /** "PDF, maksimal 10 MB". */
 export const fileRule = (field: FileField) => `${formatsLabel(field)}, maksimal ${megabytes(field.maxBytes)}`;
 
