@@ -85,6 +85,7 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 
 | Variable | Used by | Purpose |
 | --- | --- | --- |
+| `BOT_SYNC_KEY` | API | Secret. Gogo sync requires its own key of at least 32 characters. Unset, short or equal to BOT_READ_KEY returns 503 |
 | `BOT_READ_KEY` | API | Secret. Bearer key for bot reads including memory search. Unset returns 503 |
 | `VOYAGE_API_KEY` | API, worker | Secret. Enables Voyage embeddings for Gogo memory. Unset skips embedding and leaves word search available |
 | `DATABASE_URL` | API, worker, tests | Postgres connection string. Required |
