@@ -3,11 +3,13 @@
 // refuses one holding every other catalog key.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { serializeSignedCookie } from "better-call";
+import type { PgBoss } from "pg-boss";
 import { chapterPeriod } from "../packages/shared/src/lib/chapter";
 import { normalizePermissions, permissions, type Permission } from "../packages/shared/src/lib/permissions";
 import { testConfig } from "../test/config";
 import { type TestDatabase, testDatabase } from "../test/db";
 import { type App, createApp } from "./app";
+import { createBoss, createQueues } from "./jobs/worker";
 import { authSession, authUser } from "./db/schema/auth";
 import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema/members";
 import { isServedHandler } from "./routes";
@@ -25,6 +27,9 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "dashboard.exportMembers": ["members.export"],
   "dashboard.member": ["members.view"],
   "dashboard.accessLog": ["accessLog.view"],
+  "dashboard.setActive": ["members.manage"],
+  "dashboard.setMemberType": ["members.manage"],
+  "dashboard.correctProfile": ["members.manage"],
 };
 
 /** Other keys that open the same route, left out of the role holding "every other key". None of the served routes has one yet. */
@@ -58,6 +63,8 @@ const OPEN: Record<string, string> = {
 const config = testConfig();
 let database: TestDatabase;
 let app: App;
+/** Send-only, so a mutation that schedules a job answers as it does in production; nothing works the jobs. */
+let boss: PgBoss;
 const at = new Date();
 const roleFields = { description: "", updatedAt: 1, updatedBy: "test" };
 
@@ -103,6 +110,18 @@ const ARGS: Record<string, () => Promise<object>> = {
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
   "dashboard.member": async () => ({ ownerId: "rania" }),
   "dashboard.accessLog": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
+  "dashboard.setActive": async () => {
+    await account("matrix-active", "Aktif Uji");
+    return { ownerId: "matrix-active", active: false };
+  },
+  "dashboard.setMemberType": async () => {
+    await account("matrix-tag", "Tag Uji");
+    return { ownerId: "matrix-tag", memberType: "core", division: "Program & Development" };
+  },
+  "dashboard.correctProfile": async () => {
+    await account("matrix-profile", "Profil Uji");
+    return { ownerId: "matrix-profile", revision: 1, values: { fullName: "Profil Benar", institutionKind: "campus", campus: "IPB University", studyProgram: "Ilmu Komputer", instagram: "profil.uji" } };
+  },
 };
 
 async function account(id: string, name: string) {
@@ -129,12 +148,18 @@ function post(route: string, body: object, cookie?: string) {
 
 beforeAll(async () => {
   database = await testDatabase();
-  app = createApp({ db: database.db, config });
+  boss = createBoss(database.db.$client, { sendOnly: true });
+  await boss.start();
+  await createQueues(boss);
+  app = createApp({ db: database.db, config, boss });
   await app.modules;
   await account("rania", "Rania Putri");
   await database.db.insert(roles).values({ ...roleFields, id: "humas", name: "Humas", permissions: [] });
 });
-afterAll(async () => { await database?.drop(); });
+afterAll(async () => {
+  await boss?.stop({ graceful: false, close: false });
+  await database?.drop();
+});
 
 describe("access matrix", () => {
   it("covers every served route, so a new one has to be placed in the matrix or on the open list", () => {
