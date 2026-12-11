@@ -1,6 +1,6 @@
 import { and, asc, count, countDistinct, desc, eq, exists, gt, inArray, notExists, notInArray, or, sql } from "drizzle-orm";
 import { t } from "elysia";
-import { DEFAULT_SORT, NO_ROLE, noFilters, OWNER_ROLE, pageSlice } from "../../../packages/shared/src/lib/member-table";
+import { activeFilterCount, DEFAULT_SORT, NO_ROLE, noFilters, OWNER_ROLE, pageSlice } from "../../../packages/shared/src/lib/member-table";
 import { divisions } from "../../../packages/shared/src/lib/onboarding";
 import { permissions as everyPermission } from "../../../packages/shared/src/lib/permissions";
 import type { Tx } from "../../db/client";
@@ -10,7 +10,7 @@ import { memberProfiles as p, roleAssignments, roles } from "../../db/schema/mem
 import { nameSearch } from "../../db/search";
 import { query } from "../../functions";
 import { heldRoles, ownerIds, requirePermission, shownAccount } from "../access/permissions";
-import { countedStats, type MemberStats } from "../members/counts";
+import { countedStats, memberTotal, type MemberStats } from "../members/counts";
 import { filtersValidator } from "../members/filters";
 import { photoUrl } from "../members/photos";
 import { memberRows } from "./rows";
@@ -92,7 +92,8 @@ export const members = query({
         : filters.tag === "unconfirmed" ? and(tagged, sql`coalesce(${p.tagConfirmedAt}, 0) = 0`) : undefined,
       filters.league ? eq(p.joinedVia, "league") : undefined,
     );
-    const [{ total }] = await ctx.db.select({ total: count() }).from(p).where(where);
+    const stored = !term && !activeFilterCount(filters) ? await memberTotal(ctx.db) : null;
+    const total = stored ?? (await ctx.db.select({ total: count() }).from(p).where(where))[0]!.total;
     const slice = pageSlice(total, page, pageSize);
     const name = sql`btrim(${p.fullName}) collate "member_name"`;
     const ordering = order === "name-asc" || order === "name-desc"
