@@ -28,6 +28,8 @@ export type Config = {
   /** Discord linking and the server join: all four DISCORD_ variables, or null and Discord stays off, as in Convex. */
   discord: DiscordSettings | null;
   leagueBucket: BucketConfig | null;
+  /** Members' own photos (#7): the R2 credentials with MEMBER_PHOTOS_BUCKET, or null and uploads are off. */
+  photoBucket: BucketConfig | null;
   /** Owners' verified emails, lower case (APPRECIATION_ADMIN_EMAILS); they hold every permission. */
   ownerEmails: string[];
   /**
@@ -74,6 +76,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     google: googleId && googleSecret ? { clientId: googleId, clientSecret: googleSecret } : undefined,
     authForwardKey: value("AUTH_FORWARD_KEY"), discord: discordSettings(env),
     leagueBucket: bucketConfig(env),
+    photoBucket: bucketConfig({ ...env, LEAGUE_SUBMISSIONS_BUCKET: env.MEMBER_PHOTOS_BUCKET }),
     ownerEmails: (env.APPRECIATION_ADMIN_EMAILS ?? "").split(",").map((email) => email.trim().toLowerCase()).filter(Boolean),
     leagueTeamsOpen: env.LEAGUE_TEAMS_OPEN === "true",
   };
