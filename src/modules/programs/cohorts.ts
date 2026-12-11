@@ -125,12 +125,12 @@ export const myInvitation = query({
   handler: async (ctx) => {
     const user = (await shownAccess(ctx))?.user;
     if (!user?.emailVerified) return null;
-    const [row] = await ctx.db.select({ cohort: cohorts.name, roles: cohorts.roles, role: enrolments.role }).from(enrolments)
-      .innerJoin(cohorts, eq(cohorts.id, enrolments.cohortId)).where(and(
+    const [row] = await ctx.db.select({ cohort: { name: cohorts.name, roles: cohorts.roles }, role: enrolments.role }).from(enrolments)
+      .leftJoin(cohorts, eq(cohorts.id, enrolments.cohortId)).where(and(
         eq(enrolments.email, normalizeEmail(user.email)), eq(enrolments.status, "active"),
         or(isNull(enrolments.ownerId), eq(enrolments.ownerId, user.id)),
       )).orderBy(enrolments.creationTime, enrolments.id).limit(1);
-    return row ? { cohort: row.cohort, role: row.roles.find((role) => role.key === row.role)?.name ?? row.role } : null;
+    return row?.cohort ? { cohort: row.cohort.name, role: row.cohort.roles.find((role) => role.key === row.role)?.name ?? row.role } : null;
   },
 });
 
@@ -618,7 +618,7 @@ export const mine = query({
         submittedAt: assignmentSubmissions.submittedAt, revisionRequestedAt: assignmentSubmissions.revisionRequestedAt,
       }).from(assignments)
         .leftJoin(assignmentSubmissions, and(eq(assignmentSubmissions.assignmentId, assignments.id), eq(assignmentSubmissions.ownerId, user.id)))
-        .leftJoin(flagSolves, and(eq(flagSolves.assignmentId, assignments.id), eq(flagSolves.ownerId, user.id)))
+        .leftJoin(flagSolves, and(eq(assignments.kind, "flag"), eq(flagSolves.assignmentId, assignments.id), eq(flagSolves.ownerId, user.id)))
         .where(and(eq(assignments.cohortId, cohort.id), eq(assignments.status, "published")))
         .orderBy(assignments.dueAt, assignments.creationTime, assignments.id);
       const tasks = open.filter(({ cohortRoles }) => inCohortRoles({ cohortRoles: cohortRoles ?? undefined }, row.role))

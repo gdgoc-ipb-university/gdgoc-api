@@ -350,10 +350,13 @@ export const mine = query({
     const where = eq(checkIns.ownerId, user.id);
     const [{ total }] = await ctx.db.select({ total: count() }).from(checkIns).where(where);
     const slice = pageSlice(total, page, pageSize);
+    const pageRows = ctx.db.select().from(checkIns).where(where)
+      .orderBy(desc(checkIns.checkedInAt), desc(checkIns.creationTime), desc(checkIns.id))
+      .offset(slice.start).limit(slice.pageSize).as("page_rows");
     const rows = await ctx.db.select({
-      id: checkIns.id, title: gatherings.title, venue: gatherings.venue, startsAt: gatherings.startsAt, endsAt: gatherings.endsAt, checkedInAt: checkIns.checkedInAt,
-    }).from(checkIns).innerJoin(gatherings, eq(gatherings.id, checkIns.gatheringId)).where(where)
-      .orderBy(desc(checkIns.checkedInAt), desc(checkIns.creationTime), desc(checkIns.id)).offset(slice.start).limit(slice.pageSize);
+      id: pageRows.id, title: gatherings.title, venue: gatherings.venue, startsAt: gatherings.startsAt, endsAt: gatherings.endsAt, checkedInAt: pageRows.checkedInAt,
+    }).from(pageRows).innerJoin(gatherings, eq(gatherings.id, pageRows.gatheringId))
+      .orderBy(desc(pageRows.checkedInAt), desc(pageRows.creationTime), desc(pageRows.id));
     return { rows, total, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount };
   },
 });
