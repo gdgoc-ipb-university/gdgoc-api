@@ -44,6 +44,7 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "cohorts.mentorOptions": ["programs.manage"],
   "flags.solves": ["assignments.review"],
   ...Object.fromEntries(["slugPreview", "create", "update", "setStatus", "remove"].map((name) => [`assignments.${name}`, ["assignments.manage"]])),
+  ...Object.fromEntries(["staffList", "adminList", "setReviewer", "reviewerOptions"].map((name) => [`assignments.${name}`, ["assignments.manage"]])),
   "dashboard.members": ["members.view"],
   "dashboard.stats": ["members.view"],
   "dashboard.exportMembers": ["members.export"],
@@ -56,7 +57,10 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
 };
 
 /** Other keys that open the same route, left out of the role holding "every other key". None of the served routes has one yet. */
-const ALSO: Record<string, Permission[]> = {};
+const ALSO: Record<string, Permission[]> = {
+  "assignments.staffList": ["assignments.review"],
+  "assignments.adminList": ["assignments.review"],
+};
 
 /** Served routes outside the matrix: open to anyone, or acting only on the caller's own data (covered in their own tests). */
 const OPEN: Record<string, string> = {
@@ -102,6 +106,7 @@ const OPEN: Record<string, string> = {
   "assignments.get": "the assignment audience, permitted reviewers and staff",
   "assignments.submitFlag": "active members in the assignment audience, excluding staff who can read answers",
   "flags.board": "the Challenge board for active members",
+  "assignments.reviewing": "assignments where the caller is a reviewer or cohort mentor",
   "dashboard.viewer": "the signed-in account itself, or null (dashboard members.test.ts)",
 };
 
@@ -253,6 +258,10 @@ const ARGS: Record<string, () => Promise<object>> = {
   "assignments.update": async () => ({ id: await matrixTask(), revision: 0, values: taskValues }),
   "assignments.setStatus": async () => ({ id: await matrixTask(), revision: 0, status: "published" }),
   "assignments.remove": async () => ({ id: await matrixTask(), revision: 0 }),
+  "assignments.staffList": async () => ({ search: "", status: "all", page: 1, pageSize: 25 }),
+  "assignments.adminList": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
+  "assignments.setReviewer": async () => ({ id: await matrixTask(), ownerId: "rania", reviewer: true }),
+  "assignments.reviewerOptions": async () => ({ id: await matrixTask(), search: "Rania" }),
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
