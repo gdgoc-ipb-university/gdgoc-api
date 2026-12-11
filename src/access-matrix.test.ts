@@ -14,7 +14,8 @@ import { authSession, authUser } from "./db/schema/auth";
 import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema/members";
 import { emptyAppreciation } from "../packages/shared/src/lib/appreciation";
 import { toJakartaInput } from "../packages/shared/src/lib/assignment";
-import { appreciations, checkIns, gatherings, techSupportRequests } from "./db/schema/programs";
+import { catalystCohort } from "../packages/shared/src/lib/cohort";
+import { appreciations, checkIns, cohorts, gatherings, techSupportRequests } from "./db/schema/programs";
 import { isServedHandler } from "./routes";
 
 /** The key each staff route checks (#699), then any other key the narrowest working call needs. */
@@ -30,6 +31,9 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["queue", "search", "history", "review"].map((name) => [`appreciations.${name}`, ["appreciations.review"]])),
   ...Object.fromEntries(["list", "create", "update", "setStatus", "remove", "setHelper", "helperOptions"].map((name) => [`gatherings.${name}`, ["gatherings.manage"]])),
   ...Object.fromEntries(["get", "absent", "exportCheckIns", "checkIn", "removeCheckIn"].map((name) => [`gatherings.${name}`, ["gatherings.manage"]])),
+  "cohorts.list": ["programs.view"],
+  "cohorts.create": ["programs.manage"],
+  "cohorts.update": ["programs.manage"],
   "dashboard.members": ["members.view"],
   "dashboard.stats": ["members.view"],
   "dashboard.exportMembers": ["members.export"],
@@ -75,6 +79,8 @@ const OPEN: Record<string, string> = {
   "appreciations.submit": "the caller sends their draft for review",
   "appreciations.removeDraft": "the caller discards their unsent draft",
   "gatherings.mine": "the member's own check-ins",
+  "cohorts.claimMine": "claims unlinked enrolments for the caller's verified email",
+  "cohorts.myInvitation": "the invitation for the caller's verified email",
   "dashboard.viewer": "the signed-in account itself, or null (dashboard members.test.ts)",
 };
 
@@ -167,6 +173,13 @@ const ARGS: Record<string, () => Promise<object>> = {
       gatheringId: await gathering("open"), ownerId: "rania", checkedInAt: 1, checkedInBy: "test", method: "manual", outsideAudience: false,
     }).returning();
     return { id: row.id };
+  },
+  "cohorts.list": async () => ({}),
+  "cohorts.create": async () => ({ values: catalystCohort }),
+  "cohorts.update": async () => {
+    const values = { ...catalystCohort, slug: "catalyst-matrix" };
+    const [row] = await database.db.insert(cohorts).values({ ...values, status: "setup", createdBy: "test", createdAt: 1, updatedAt: 1 }).returning();
+    return { id: row.id, values, status: "active" };
   },
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
