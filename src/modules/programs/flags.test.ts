@@ -4,10 +4,10 @@ import { eq } from "drizzle-orm";
 import { account as add } from "../../../test/accounts";
 import { type ApiTest, apiTest } from "../../../test/api";
 import { memberProfiles } from "../../db/schema/members";
-import { assignmentFlags, assignments, flagAttempts, flagBoard, flagBoardRanks, flagBoardState, flagSolves } from "../../db/schema/programs";
+import { assignmentFlags, assignments, flagAttempts, flagBoard, flagBoardRanks, flagBoardState, flagSolves, flagTaskStats } from "../../db/schema/programs";
 import { deleteAccount } from "../dashboard/delete-account";
 import { setActive } from "../dashboard/manage";
-import { submitFlag } from "./assignments";
+import { get, list, submitFlag } from "./assignments";
 import { board, rebuildBoard, solves } from "./flags";
 
 const hour = 3_600_000;
@@ -198,6 +198,70 @@ describe("the Challenge board, staff solves and deletion", () => {
       await ctx.update(memberProfiles).set({ fullName: "Bima Sakti" }).where(eq(memberProfiles.ownerId, b.id));
     });
     expect(await owner.query(solves, { id, ...all, search: "bima" })).toMatchObject({ rows: [{ order: 2, name: "Bima Sakti" }], total: 1, solved: 2, wrong: 2 });
+  });
+
+  it("shows members the next solver's points, the solves, first blood and their own solve", async () => {
+    const { t, a, b, c, id } = await world();
+    const view = async (member: typeof a) => (await member.query(get, { id }))!.challenge;
+    expect(await view(a)).toMatchObject({ pointsNow: 100, solves: 0, firstBlood: null, mine: null, nextTryAt: null });
+    await solve(b, id);
+    await solve(a, id);
+    expect(await view(a)).toMatchObject({ pointsNow: 80, solves: 2, firstBlood: { name: "Nama B.", you: false }, mine: { points: 90, order: 2 } });
+    expect((await view(b))?.firstBlood).toEqual({ name: "Nama B.", you: true });
+    // A deactivated first solver is not shown; their solve still counts toward the points.
+    await t.run((tx) => tx.update(memberProfiles).set({ deactivatedAt: Date.now() }).where(eq(memberProfiles.ownerId, b.id)));
+    expect(await view(c)).toMatchObject({ pointsNow: 80, solves: 2, firstBlood: { name: "Nama A.", you: false } });
+    // Out of tries: when the next one opens, from the stored bucket alone.
+    setSystemTime(new Date());
+    for (let i = 0; i < 5; i++) await solve(c, id, "salah");
+    expect((await view(c))?.nextTryAt).toBe(Date.now() + 60000);
+    const [listed] = await a.query(list, {});
+    expect(listed).toMatchObject({ kind: "flag", points: 90, submittedAt: expect.any(Number), score: null });
+  });
+
+  it("reads the task's stored row once built: the count and first blood follow the rebuild, a member's own solve shows at once (#626)", async () => {
+    const { t, a, b, c, d, id } = await world();
+    const view = async (member: typeof a) => (await member.query(get, { id }))!.challenge;
+    setSystemTime(new Date());
+    await solve(b, id); setSystemTime(Date.now() + 1000); await solve(a, id); setSystemTime(Date.now() + 1000);
+    await t.mutation(rebuildBoard, {});
+    expect(await t.run((ctx) => ctx.select().from(flagTaskStats))).toMatchObject([{ assignmentId: id, solves: 2, firstBlood: { ownerId: b.id, name: "Nama B." } }]);
+    expect(await view(c)).toMatchObject({ pointsNow: 80, solves: 2, firstBlood: { name: "Nama B.", you: false }, mine: null });
+    expect(await view(a)).toMatchObject({ mine: { points: 90, order: 2 } });
+    // A solve the rebuild hasn't seen yet: others still see the stored count, the solver sees their own solve and order.
+    await t.run((ctx) => ctx.insert(flagSolves).values({ assignmentId: id, ownerId: d.id, points: 80, place: 3, solvedAt: Date.now() }));
+    expect(await view(c)).toMatchObject({ solves: 2, pointsNow: 80 });
+    expect(await view(d)).toMatchObject({ solves: 3, pointsNow: 70, mine: { points: 80, order: 3 } });
+    await t.mutation(rebuildBoard, {});
+    expect(await view(c)).toMatchObject({ solves: 3, pointsNow: 70 });
+    // A deactivated first solver: first blood passes to the next one shown at the next rebuild; their solve still counts.
+    await t.run((tx) => tx.update(memberProfiles).set({ deactivatedAt: Date.now() }).where(eq(memberProfiles.ownerId, b.id)));
+    await t.mutation(rebuildBoard, {});
+    expect(await view(c)).toMatchObject({ solves: 3, firstBlood: { name: "Nama A.", you: false } });
+    // With no solves left, the row goes and the page counts live again.
+    await t.run((tx) => tx.delete(flagSolves));
+    await t.mutation(rebuildBoard, {});
+    expect(await t.run((ctx) => ctx.select().from(flagTaskStats))).toEqual([]);
+    expect(await view(c)).toMatchObject({ solves: 0, pointsNow: 100, firstBlood: null });
+  });
+
+  it("removes a deleted member's solves and tries: first blood passes on and others keep their points", async () => {
+    const { t, owner, a, b, c, id } = await world();
+    await solve(a, id, "salah"); await solve(a, id); await solve(b, id); await solve(c, id, "salah");
+    const counts = await owner.mutation(deleteAccount, { ownerId: a.id, confirmName: "Nama a" });
+    expect(counts).toMatchObject({ flagSolves: 1, flagAttempts: 1 });
+    const view = (await b.query(get, { id }))!.challenge;
+    expect(view).toMatchObject({ firstBlood: { name: "Nama B.", you: true }, solves: 1, pointsNow: 90, mine: { points: 90, order: 1 } });
+    expect((await c.query(board, {})).entries.map((row) => [row.name, row.points, row.firstBloods])).toEqual([["Nama B.", 90, 1]]);
+    expect(await t.run(async (ctx) => (await ctx.select().from(flagAttempts)).map((row) => row.ownerId))).toEqual([c.id]);
+  });
+
+  it("never returns the expected flag in a member response", async () => {
+    const { a, id } = await world();
+    expect(JSON.stringify(await a.query(get, { id }))).not.toContain(FLAG);
+    expect(JSON.stringify(await a.query(list, {}))).not.toContain(FLAG);
+    expect(JSON.stringify(await solve(a, id, "salah"))).not.toContain(FLAG);
+    expect(JSON.stringify(await solve(a, id))).not.toContain(FLAG);
   });
 
   it("delivers task and board invalidations only after their transactions", async () => {
