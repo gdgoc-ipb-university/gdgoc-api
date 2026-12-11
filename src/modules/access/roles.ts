@@ -1,12 +1,14 @@
 import { and, count, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 import { divisions } from "../../../packages/shared/src/lib/onboarding";
-import { isPermission, normalizePermissions, type Permission, permissionCatalog, roleLimits } from "../../../packages/shared/src/lib/permissions";
+import { isPermission, normalizePermissions, roleLimits } from "../../../packages/shared/src/lib/permissions";
 import { memberProfiles as p, roleAssignments, roles } from "../../db/schema/members";
 import { ApiError, mutation, type MutationCtx, query } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
 import { logAccess } from "./access-log";
 import { requirePermission } from "./permissions";
+import { assign, unassign } from "./role-assignments";
+import { requireHolds, requireKeepsManaging, requireRole } from "./role-policy";
 
 /** The Peran page: hand-given roles count assignments; tag roles count eligible profiles instead. */
 export const list = query({
@@ -51,17 +53,9 @@ function cleanRole(args: typeof roleFields.static) {
   return { name, description, permissions: normalizePermissions(args.permissions), tagDivision: args.tagDivision };
 }
 
-function requireHolds(actor: { permissions: ReadonlySet<Permission> }, keys: readonly Permission[]) {
-  const missing = keys.filter((key) => !actor.permissions.has(key));
-  if (missing.length) {
-    const labels = missing.map((key) => `“${permissionCatalog[key].label}”`).join(", ");
-    throw new ApiError("FORBIDDEN", `Kamu tidak bisa memberi atau mencabut izin yang tidak kamu pegang: ${labels}.`, 403);
-  }
-}
-
 /** The serializable read covers concurrent inserts; use the same Indonesian name comparison for imported roles. */
-async function requireFreeName({ db }: MutationCtx, name: string) {
-  const names = await db.select({ name: roles.name }).from(roles);
+async function requireFreeName({ db }: MutationCtx, name: string, except?: string) {
+  const names = await db.select({ name: roles.name }).from(roles).where(except === undefined ? undefined : ne(roles.id, except));
   const key = nameKey(name);
   if (names.some((row) => nameKey(cleanName(row.name)) === key)) throw new ApiError("ROLE_NAME_TAKEN", `Sudah ada peran bernama “${name}”.`, 409);
   return names.length;
@@ -82,6 +76,50 @@ export const create = mutation({
   },
 });
 
+export const update = mutation({
+  args: t.Object({ id: t.String(), ...roleFields.properties }),
+  handler: async (ctx, { id, ...args }) => {
+    const actor = await requirePermission(ctx, "roles.manage");
+    const old = await requireRole(ctx, id);
+    const next = cleanRole(args);
+    const added = next.permissions.filter((key) => !old.permissions.includes(key));
+    const removed = old.permissions.filter(isPermission).filter((key) => !next.permissions.includes(key));
+    const retagged = old.tagDivision !== next.tagDivision;
+    requireHolds(actor, retagged ? [...old.permissions, ...next.permissions] : [...added, ...removed]);
+    if (retagged && next.tagDivision) {
+      const [direct] = await ctx.db.select({ id: roleAssignments.id }).from(roleAssignments).where(eq(roleAssignments.roleId, id)).limit(1);
+      if (direct) throw new ApiError("ROLE_ASSIGNED", "Peran ini sudah diberikan langsung ke anggota. Cabut dulu dari mereka, atau buat peran baru untuk tag.", 409);
+    }
+    await requireFreeName(ctx, next.name, id);
+    await ctx.db.update(roles).set({ ...next, updatedAt: Date.now(), updatedBy: actor.user.id }).where(eq(roles.id, id));
+    if (old.permissions.includes("roles.manage") && (retagged || removed.includes("roles.manage"))) await requireKeepsManaging(ctx, actor);
+    const detail = [...added.map((key) => `+${key}`), ...removed.map((key) => `-${key}`),
+      ...(old.description !== next.description ? ["description"] : []), ...(retagged ? [`tag:${next.tagDivision ?? ""}`] : [])].join(",");
+    await logAccess(ctx, { actorId: actor.user.id, targetId: "", change: "roleUpdated", from: old.name, to: next.name, roleId: id, detail });
+    return null;
+  },
+});
+
+export const remove = mutation({
+  args: t.Object({ id: t.String() }),
+  handler: async (ctx, { id }) => {
+    const actor = await requirePermission(ctx, "roles.manage");
+    const role = await requireRole(ctx, id);
+    if (role.system) throw new ApiError("SYSTEM_ROLE", "Peran bawaan tidak bisa dihapus. Ubah izinnya jika perlu.", 409);
+    requireHolds(actor, role.permissions);
+    const deleted = ctx.db.$with("deleted").as(ctx.db.delete(roleAssignments).where(eq(roleAssignments.roleId, id)).returning({ id: roleAssignments.id }));
+    const [{ n }] = await ctx.db.with(deleted).select({ n: count() }).from(deleted);
+    await ctx.db.delete(roles).where(eq(roles.id, id));
+    if (role.permissions.includes("roles.manage")) await requireKeepsManaging(ctx, actor);
+    await logAccess(ctx, { actorId: actor.user.id, targetId: "", change: "roleDeleted", from: role.name, to: String(n), roleId: id });
+    return null;
+  },
+});
+
 export const rolesRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/roles" })
   .post("/list", serve(deps, list), { body: list.args, detail: { tags: ["Roles"] } })
-  .post("/create", serve(deps, create), { body: create.args, detail: { tags: ["Roles"] } });
+  .post("/create", serve(deps, create), { body: create.args, detail: { tags: ["Roles"] } })
+  .post("/update", serve(deps, update), { body: update.args, detail: { tags: ["Roles"] } })
+  .post("/remove", serve(deps, remove), { body: remove.args, detail: { tags: ["Roles"] } })
+  .post("/assign", serve(deps, assign), { body: assign.args, detail: { tags: ["Roles"] } })
+  .post("/unassign", serve(deps, unassign), { body: unassign.args, detail: { tags: ["Roles"] } });

@@ -1,5 +1,6 @@
 import { eq, inArray, or } from "drizzle-orm";
 import { isPermission, permissionCatalog, permissions as catalog, type Permission } from "../../../packages/shared/src/lib/permissions";
+import type { Tx } from "../../db/client";
 import { isOwner } from "../../auth/accounts";
 import { authUser } from "../../db/schema/auth";
 import { memberProfiles, roleAssignments, roles } from "../../db/schema/members";
@@ -16,8 +17,15 @@ export type AccountAccess = {
   permissions: ReadonlySet<Permission>;
 };
 
-function confirmedDivision(profile: Profile) {
+export function confirmedDivision(profile: Profile) {
   return profile.tagConfirmedAt && (profile.memberType === "core" || profile.memberType === "bod") ? profile.division : null;
+}
+
+/** SQL membership predicate shared by access reads and the post-write self-lockout check. */
+export function roleMembership(db: Tx, ownerId: string, profile: Profile | null) {
+  const assigned = db.select({ id: roleAssignments.roleId }).from(roleAssignments).where(eq(roleAssignments.ownerId, ownerId));
+  const division = profile && confirmedDivision(profile);
+  return or(inArray(roles.id, assigned), division ? eq(roles.tagDivision, division) : undefined);
 }
 
 /** Read the account, not its cached claims: verification, role edits and deactivation take effect on the next read. */
@@ -30,11 +38,7 @@ async function accountAccess({ db, config }: QueryCtx, id: string): Promise<Acco
   const active = owner || !profile?.deactivatedAt;
   const permissions = new Set<Permission>(owner ? catalog : []);
   if (!owner && user.emailVerified && active && profile?.completedAt) {
-    const assigned = db.select({ id: roleAssignments.roleId }).from(roleAssignments).where(eq(roleAssignments.ownerId, id));
-    const division = confirmedDivision(profile);
-    // Select from roles, not assignments: a role held by both paths counts only once.
-    const held = await db.select({ keys: roles.permissions }).from(roles)
-      .where(or(inArray(roles.id, assigned), division ? eq(roles.tagDivision, division) : undefined));
+    const held = await db.select({ keys: roles.permissions }).from(roles).where(roleMembership(db, id, profile));
     for (const { keys } of held) for (const key of keys) if (isPermission(key)) permissions.add(key);
   }
   return { user, profile, role: owner ? "owner" : "member", active, permissions };
