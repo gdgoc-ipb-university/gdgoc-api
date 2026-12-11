@@ -71,6 +71,12 @@ onboarding. The internal `seedCatalyst` mutation creates the first Catalyst coho
 Roster reads require `programs.view`, changes and import planning require `programs.manage`, and
 the Bevy export of active participants requires `members.export`. Import preserves withdrawals.
 
+Cohort managers assign one team per active participant. The participant's `myTeams` view shares
+only teammate names and role labels and leaves withdrawn participants out.
+
+Only cohort managers grant mentoring per role. A mentor sees the names of active participants
+in those roles. Active participants cannot also become mentors of their own cohort.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.

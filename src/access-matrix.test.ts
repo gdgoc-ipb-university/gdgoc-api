@@ -15,7 +15,7 @@ import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema
 import { emptyAppreciation } from "../packages/shared/src/lib/appreciation";
 import { toJakartaInput } from "../packages/shared/src/lib/assignment";
 import { catalystCohort } from "../packages/shared/src/lib/cohort";
-import { appreciations, checkIns, cohorts, enrolments, gatherings, techSupportRequests } from "./db/schema/programs";
+import { appreciations, checkIns, cohorts, enrolments, gatherings, teams, techSupportRequests } from "./db/schema/programs";
 import { isServedHandler } from "./routes";
 
 /** The key each staff route checks (#699), then any other key the narrowest working call needs. */
@@ -38,6 +38,10 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "cohorts.participants": ["programs.view"],
   "cohorts.exportBevy": ["members.export"],
   ...Object.fromEntries(["importRoster", "importEnrolments", "setRole", "setStatus", "setEmail"].map((name) => [`cohorts.${name}`, ["programs.manage"]])),
+  "cohorts.teamList": ["programs.view"],
+  ...Object.fromEntries(["createTeam", "renameTeam", "deleteTeam", "setTeam"].map((name) => [`cohorts.${name}`, ["programs.manage"]])),
+  "cohorts.setMentor": ["programs.manage"],
+  "cohorts.mentorOptions": ["programs.manage"],
   "dashboard.members": ["members.view"],
   "dashboard.stats": ["members.view"],
   "dashboard.exportMembers": ["members.export"],
@@ -85,6 +89,8 @@ const OPEN: Record<string, string> = {
   "gatherings.mine": "the member's own check-ins",
   "cohorts.claimMine": "claims unlinked enrolments for the caller's verified email",
   "cohorts.myInvitation": "the invitation for the caller's verified email",
+  "cohorts.myTeams": "the member's own active teams",
+  "cohorts.mentoring": "the member's own mentor grants and names of active participants in those roles",
   "dashboard.viewer": "the signed-in account itself, or null (dashboard members.test.ts)",
 };
 
@@ -123,6 +129,13 @@ async function matrixCohort() {
 async function participant() {
   const [row] = await database.db.insert(enrolments).values({
     cohortId: await matrixCohort(), name: "Uji", email: "uji@example.com", role: "hacker", status: "active", importedBy: "test", importedAt: 1,
+  }).returning();
+  return row.id;
+}
+
+async function matrixTeam() {
+  const [row] = await database.db.insert(teams).values({
+    cohortId: await matrixCohort(), name: "Tim Satu", createdBy: "test", createdAt: 1, updatedAt: 1,
   }).returning();
   return row.id;
 }
@@ -207,6 +220,13 @@ const ARGS: Record<string, () => Promise<object>> = {
   "cohorts.setStatus": async () => ({ id: await participant(), status: "withdrawn" }),
   "cohorts.setEmail": async () => ({ id: await participant(), email: "new@example.com" }),
   "cohorts.exportBevy": async () => ({ cohortId: await matrixCohort() }),
+  "cohorts.teamList": async () => ({ cohortId: await matrixCohort(), page: 1, pageSize: 25 }),
+  "cohorts.createTeam": async () => ({ cohortId: await matrixCohort(), name: "Tim Kopi" }),
+  "cohorts.renameTeam": async () => ({ id: await matrixTeam(), name: "Tim Kopi" }),
+  "cohorts.deleteTeam": async () => ({ id: await matrixTeam() }),
+  "cohorts.setTeam": async () => ({ id: await participant(), teamId: null }),
+  "cohorts.setMentor": async () => ({ cohortId: await matrixCohort(), role: "hacker", ownerId: "rania", mentor: true }),
+  "cohorts.mentorOptions": async () => ({ cohortId: await matrixCohort(), role: "hacker", search: "Rania" }),
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
