@@ -20,6 +20,9 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "memberOprec.set": ["members.oprec"],
   "photos.removeFor": ["members.manage"],
   ...Object.fromEntries(["setRevoked", "printSelection", "printCards", "issueFor"].map((name) => [`cards.${name}`, ["cards.manage"]])),
+  "dashboard.members": ["members.view"],
+  "dashboard.stats": ["members.view"],
+  "dashboard.exportMembers": ["members.export"],
 };
 
 /** Other keys that open the same route, left out of the role holding "every other key". None of the served routes has one yet. */
@@ -47,6 +50,7 @@ const OPEN: Record<string, string> = {
   "cards.ensure": "issues the caller's own card (cards.test.ts)",
   "cards.reissue": "replaces the caller's own QR (cards.test.ts)",
   "cards.verify": "public: what a scanned QR shows depends on who scans it (cards.test.ts)",
+  "dashboard.viewer": "the signed-in account itself, or null (dashboard members.test.ts)",
 };
 
 const config = testConfig();
@@ -92,6 +96,9 @@ const ARGS: Record<string, () => Promise<object>> = {
   "cards.printSelection": async () => ({ selection: { kind: "picked", ownerIds: ["rania"] }, paginationOpts: { numItems: 10, cursor: null } }),
   "cards.printCards": async () => ({ ownerIds: ["rania"] }),
   "cards.issueFor": async () => ({ ownerIds: ["rania"] }),
+  "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
+  "dashboard.stats": async () => ({}),
+  "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
 };
 
 async function account(id: string, name: string) {

@@ -8,6 +8,7 @@ import type { Config } from "./config";
 import type { Db } from "./db/client";
 import { rolesRoutes } from "./modules/access/roles";
 import { viewAsRoutes } from "./modules/access/view-routes";
+import { dashboardRoutes } from "./modules/dashboard/routes";
 import { downloadRoutes } from "./modules/league/download-routes";
 import { paymentRoutes } from "./modules/league/payments";
 import { cardPrintRoutes } from "./modules/members/card-print";
@@ -63,7 +64,8 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
     .use(memberOprecRoutes(deps))
     .use(photosRoutes(deps))
     .use(cardsRoutes(deps))
-    .use(cardPrintRoutes(deps));
+    .use(cardPrintRoutes(deps))
+    .use(dashboardRoutes(deps));
 }
 
 /**
