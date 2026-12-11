@@ -55,6 +55,8 @@ The API keeps the paths production's consumers call today, so the switch moves t
 
 Use `POST /bot/v1/gogo/facts` and `POST /bot/v1/gogo/teachers` to send changes (256 KiB maximum). Use the version from the last pull as the next cursor. A push can return per-change conflicts or refusals.
 
+The same sync key and size limit apply to `POST /bot/v1/gogo/channels` (public channel inventory), `activity` (daily counts) and `import` (one-time snapshot). A repeated import returns 409 with the known live references.
+
 Routes for the frontend are grouped by module under the names of today's Convex functions (`GET /league/mine` for `league.mine`) and called through Eden Treaty with the `App` type.
 
 ## Live updates
