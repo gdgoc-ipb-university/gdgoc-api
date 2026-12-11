@@ -1,4 +1,5 @@
 import { type DiscordSettings, discordSettings } from "../packages/shared/src/lib/discord";
+import { type DiscordRoleMap, discordRoleMap } from "../packages/shared/src/lib/discord-roles";
 import { bucketConfig, type BucketConfig } from "../packages/shared/src/lib/s3-sign";
 
 // Every environment variable the API reads, checked once at startup. A missing or malformed one stops the process with
@@ -27,6 +28,8 @@ export type Config = {
   authForwardKey?: string;
   /** Discord linking and the server join: all four DISCORD_ variables, or null and Discord stays off, as in Convex. */
   discord: DiscordSettings | null;
+  /** DISCORD_ROLE_IDS, the roles the site manages (#13): null and a problem while it is malformed, null alone while unset. */
+  discordRoles: { map: DiscordRoleMap | null; problem: string | null };
   leagueBucket: BucketConfig | null;
   /** Members' own photos (#7): the R2 credentials with MEMBER_PHOTOS_BUCKET, or null and uploads are off. */
   photoBucket: BucketConfig | null;
@@ -74,7 +77,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     port, databaseUrl: databaseUrl!, apiUrl, incidentWebhookUrl, siteUrl: siteUrl!, leagueUrl: url("LEAGUE_URL"),
     authCookieDomain: value("AUTH_COOKIE_DOMAIN"), betterAuthSecret: betterAuthSecret!,
     google: googleId && googleSecret ? { clientId: googleId, clientSecret: googleSecret } : undefined,
-    authForwardKey: value("AUTH_FORWARD_KEY"), discord: discordSettings(env),
+    authForwardKey: value("AUTH_FORWARD_KEY"), discord: discordSettings(env), discordRoles: discordRoleMap(env),
     leagueBucket: bucketConfig(env),
     photoBucket: bucketConfig({ ...env, LEAGUE_SUBMISSIONS_BUCKET: env.MEMBER_PHOTOS_BUCKET }),
     ownerEmails: (env.APPRECIATION_ADMIN_EMAILS ?? "").split(",").map((email) => email.trim().toLowerCase()).filter(Boolean),
