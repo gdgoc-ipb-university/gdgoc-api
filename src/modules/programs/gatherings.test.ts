@@ -5,10 +5,13 @@ import { toJakartaInput } from "../../../packages/shared/src/lib/assignment";
 import type { Permission } from "../../../packages/shared/src/lib/permissions";
 import { account as add, giveRole } from "../../../test/accounts";
 import { type ApiTest, apiTest } from "../../../test/api";
-import { memberProfiles, roleAssignments, roles } from "../../db/schema/members";
-import { gatherings } from "../../db/schema/programs";
+import { accessLog, memberProfiles, roleAssignments, roles } from "../../db/schema/members";
+import { checkIns, gatherings } from "../../db/schema/programs";
 import { seedRoles } from "../access/seed";
 import { setActive } from "../dashboard/manage";
+import { deleteAccount } from "../dashboard/delete-account";
+import { viewer } from "../dashboard/members";
+import { rebuild } from "../members/counts";
 import * as cards from "../members/cards";
 import * as events from "./gatherings";
 
@@ -135,5 +138,188 @@ describe("gatherings", () => {
     await expect(sekben.query(events.list, allGatherings)).rejects.toThrow("penjaga pintu");
     await owner.mutation(events.remove, { id: hidden });
     expect((await owner.query(events.list, allGatherings)).rows).toHaveLength(1);
+  });
+});
+
+const firstPage = { search: "", page: 1, pageSize: 25 };
+
+describe("the gathering door", () => {
+  it("records a simultaneous scan and manual check-in only once", async () => {
+    const { owner, core, gathering } = await world();
+    const token = await tokenOf(core);
+    await owner.mutation(events.setStatus, { id: gathering, status: "open" });
+    const attempts = await Promise.all([
+      owner.mutation(events.checkIn, { id: gathering, token }),
+      owner.mutation(events.checkIn, { id: gathering, ownerId: core.id }),
+    ]);
+    expect(attempts.map(({ result }) => result).sort()).toEqual(["already", "checkedIn"]);
+    expect((await core.query(events.mine, { page: 1, pageSize: 25 })).total).toBe(1);
+  });
+
+  it("checks a member in by their scanned card while open, and reports a repeat scan with the first time", async () => {
+    const { t, owner, core, gathering } = await world();
+    const token = await tokenOf(core);
+    await expect(owner.mutation(events.checkIn, { id: gathering, token })).rejects.toThrow(/belum dibuka/);
+    await owner.mutation(events.setStatus, { id: gathering, status: "open" });
+    const first = await owner.mutation(events.checkIn, { id: gathering, token });
+    expect(first).toMatchObject({ result: "checkedIn", name: "Citra Core" });
+    expect(await owner.mutation(events.checkIn, { id: gathering, token })).toEqual({ result: "already", name: "Citra Core", checkedInAt: (first as { checkedInAt: number }).checkedInAt });
+    const detail = (await owner.query(events.get, { id: gathering, ...firstPage }))!;
+    expect(detail.checkIns.rows).toEqual([expect.objectContaining({ name: "Citra Core", method: "scan", by: "Pemilik", outsideAudience: false })]);
+    expect(detail).toMatchObject({ came: 1, absent: 0 });
+    expect(await t.run((ctx) => ctx.select().from(checkIns))).toHaveLength(1);
+  });
+
+  it("warns before checking in someone outside the audience, then marks them", async () => {
+    const { owner, member, gathering } = await world();
+    await owner.mutation(events.setStatus, { id: gathering, status: "open" });
+    const token = await tokenOf(member);
+    expect(await owner.mutation(events.checkIn, { id: gathering, token })).toEqual({ result: "outside", name: "Rania Member", memberType: "member", division: null });
+    expect(await owner.mutation(events.checkIn, { id: gathering, token, allowOutside: true })).toMatchObject({ result: "checkedIn" });
+    expect((await owner.query(events.get, { id: gathering, ...firstPage }))!.checkIns.rows[0]).toMatchObject({ name: "Rania Member", outsideAudience: true });
+  });
+
+  it("refuses cards that are not valid", async () => {
+    const { owner, core, gathering } = await world();
+    await owner.mutation(events.setStatus, { id: gathering, status: "open" });
+    const token = await tokenOf(core);
+    await core.mutation(cards.reissue, {});
+    for (const bad of [token, "not-a-token"]) await expect(owner.mutation(events.checkIn, { id: gathering, token: bad })).rejects.toThrow(/tidak berlaku/);
+  });
+
+  it("lets a door helper who is not staff check people in by scanning, and nothing more", async () => {
+    const { t, owner, core, member, sekben, gathering } = await world();
+    const token = await tokenOf(core);
+    await owner.mutation(events.setStatus, { id: gathering, status: "open" });
+    // Before being added, the scan shows Sari the guest view and the door refuses her.
+    expect((await sekben.query(cards.verify, { token })).viewer).toBe("guest");
+    await expect(sekben.mutation(events.checkIn, { id: gathering, token })).rejects.toThrow(/hanya untuk/);
+    await owner.mutation(events.setHelper, { id: gathering, ownerId: sekben.id, helper: true });
+    expect(await sekben.query(viewer, {})).toMatchObject({ role: "member", doorHelper: true });
+    const scan = await sekben.query(cards.verify, { token });
+    expect(scan).toMatchObject({ viewer: "helper", status: "valid", card: { name: "Citra Core", number: expect.any(String) }, gatherings: [{ id: gathering, title: "Rapat Core Team", checkedInAt: null, inAudience: true }] });
+    expect(await sekben.mutation(events.checkIn, { id: gathering, token })).toMatchObject({ result: "checkedIn" });
+    expect((await sekben.query(cards.verify, { token })).gatherings).toEqual([expect.objectContaining({ checkedInAt: expect.any(Number) })]);
+    // The door's list, without the helpers' names, and manual check-in for someone without their phone.
+    const door = (await sekben.query(events.get, { id: gathering, ...firstPage }))!;
+    expect(door).toMatchObject({ staff: false, helpers: [] });
+    await sekben.mutation(events.checkIn, { id: gathering, ownerId: member.id, allowOutside: true });
+    expect((await sekben.query(events.list, allGatherings)).rows.map((row) => row.checkIns)).toEqual([2]);
+    expect((await sekben.query(events.absent, { id: gathering, search: "Citra" })).rows).toEqual([]);
+    await expect(sekben.query(events.exportCheckIns, { id: gathering })).rejects.toThrow();
+    // Managing stays with staff.
+    await expect(sekben.mutation(events.setStatus, { id: gathering, status: "closed" })).rejects.toThrow(/hanya untuk/);
+    await expect(sekben.mutation(events.update, { id: gathering, values: values("Lain") })).rejects.toThrow(/hanya untuk/);
+    await expect(sekben.mutation(events.setHelper, { id: gathering, ownerId: member.id, helper: true })).rejects.toThrow(/hanya untuk/);
+    // A helper of one gathering is not a helper of another.
+    const other = await owner.mutation(events.create, { values: values("Kumpul member", ["member"]) });
+    await owner.mutation(events.setStatus, { id: other, status: "open" });
+    await expect(sekben.mutation(events.checkIn, { id: other, token })).rejects.toThrow(/hanya untuk/);
+    const log = await t.run((ctx) => ctx.select().from(accessLog));
+    expect(log.map(({ change, targetId, from, to, gatheringId }) => ({ change, targetId, from, to, gatheringId }))).toEqual([{ change: "gatheringHelper", targetId: sekben.id, from: "off", to: "on", gatheringId: gathering }]);
+  });
+
+  it("freezes the list once closed, and keeps a gathering with check-ins out of draft", async () => {
+    const { owner, core, member, gathering } = await world();
+    await owner.mutation(events.setStatus, { id: gathering, status: "open" });
+    await owner.mutation(events.checkIn, { id: gathering, ownerId: core.id });
+    await owner.mutation(events.setStatus, { id: gathering, status: "closed" });
+    await expect(owner.mutation(events.checkIn, { id: gathering, ownerId: member.id, allowOutside: true })).rejects.toThrow(/ditutup/);
+    const [row] = (await owner.query(events.get, { id: gathering, ...firstPage }))!.checkIns.rows;
+    await expect(owner.mutation(events.removeCheckIn, { id: row.id })).rejects.toThrow(/ditutup/);
+    await expect(owner.mutation(events.setStatus, { id: gathering, status: "draft" })).rejects.toThrow(/draft/);
+    await expect(owner.mutation(events.remove, { id: gathering })).rejects.toThrow(/Hanya draft/);
+    await owner.mutation(events.setStatus, { id: gathering, status: "open" });
+    await owner.mutation(events.removeCheckIn, { id: row.id });
+    expect((await owner.query(events.get, { id: gathering, ...firstPage }))!.checkIns.rows).toEqual([]);
+  });
+
+  it("lists a member's own check-ins", async () => {
+    const { owner, core, gathering } = await world();
+    await owner.mutation(events.setStatus, { id: gathering, status: "open" });
+    await owner.mutation(events.checkIn, { id: gathering, ownerId: core.id });
+    expect(await core.query(events.mine, { page: 1, pageSize: 25 })).toEqual({ rows: [expect.objectContaining({ title: "Rapat Core Team", venue: "Javano Coffee, Private Room 2" })], total: 1, page: 1, pageSize: 25, pageCount: 1 });
+  });
+
+  it("pages a member's own check-ins newest first, past the newest 50, to them alone (#787)", async () => {
+    const { t, owner, core, member, gathering } = await world();
+    const start = Date.now();
+    await t.run(async (ctx) => {
+      const [base] = await ctx.select().from(gatherings).where(eq(gatherings.id, gathering));
+      for (let index = 1; index <= 60; index++) {
+        const [{ id }] = await ctx.insert(gatherings).values({ ...base, id: crypto.randomUUID(), title: `Kumpul ${index}`, status: "closed" }).returning();
+        await ctx.insert(checkIns).values({ gatheringId: id, ownerId: core.id, checkedInAt: start + index * 60_000, checkedInBy: owner.id, method: "scan", outsideAudience: false });
+      }
+    });
+    const read = (page: number, pageSize = 25) => core.query(events.mine, { page, pageSize });
+    const first = await read(1);
+    expect(first).toMatchObject({ total: 60, page: 1, pageCount: 3 });
+    expect(first.rows.slice(0, 2).map((row) => row.title)).toEqual(["Kumpul 60", "Kumpul 59"]);
+    // The oldest, past the 50 the card page used to stop at, and a page past the end comes back to the last.
+    const last = await read(9);
+    expect(last).toMatchObject({ page: 3, pageCount: 3 });
+    expect(last.rows.map((row) => row.title)).toEqual(Array.from({ length: 10 }, (_, index) => `Kumpul ${10 - index}`));
+    expect((await read(1, 500)).pageSize).toBe(100);
+    expect(await member.query(events.mine, { page: 1, pageSize: 25 })).toMatchObject({ rows: [], total: 0 });
+    await expect(t.query(events.mine, { page: 1, pageSize: 25 })).rejects.toThrow();
+  });
+
+  it("deletes check-ins and helper grants with the account", async () => {
+    const { t, owner, core, sekben, gathering } = await world();
+    await owner.mutation(events.setStatus, { id: gathering, status: "open" });
+    await owner.mutation(events.checkIn, { id: gathering, ownerId: core.id });
+    await owner.mutation(events.setHelper, { id: gathering, ownerId: sekben.id, helper: true });
+    expect(await owner.mutation(deleteAccount, { ownerId: core.id, confirmName: "Citra Core" })).toMatchObject({ checkIns: 1, helperGrants: 0 });
+    expect(await owner.mutation(deleteAccount, { ownerId: sekben.id, confirmName: "Sari Sekben" })).toMatchObject({ checkIns: 0, helperGrants: 1 });
+    expect(await t.run((ctx) => ctx.select().from(checkIns))).toEqual([]);
+    expect((await t.run((ctx) => ctx.select().from(gatherings).where(eq(gatherings.id, gathering))))[0].helpers).toEqual([]);
+  });
+
+  it("pages who came, finds a name among them, and counts the audience still to come (#685)", async () => {
+    const { t, owner, member, sekben } = await world();
+    const meetup = await owner.mutation(events.create, { values: values("Kumpul member", ["member", "core"]) });
+    await owner.mutation(events.setStatus, { id: meetup, status: "open" });
+    const extra = await Promise.all(["Dewi Anggota", "Eko Anggota"].map((name, index) => account(t, `x${index}@example.com`, name)));
+    for (const who of [member, sekben, ...extra]) await owner.mutation(events.checkIn, { id: meetup, ownerId: who.id });
+    const first = (await owner.query(events.get, { id: meetup, search: "", page: 1, pageSize: 3 }))!;
+    expect(first).toMatchObject({ came: 4, absent: 1, checkIns: { total: 4, page: 1, pageCount: 2 } });
+    expect(first.checkIns.rows).toHaveLength(3);
+    expect(first.checkIns.rows[0]).not.toHaveProperty("campus");
+    const second = (await owner.query(events.get, { id: meetup, search: "", page: 2, pageSize: 3 }))!;
+    expect([...first.checkIns.rows, ...second.checkIns.rows].map((row) => row.name).sort()).toEqual(["Dewi Anggota", "Eko Anggota", "Rania Member", "Sari Sekben"]);
+    expect(await owner.query(events.get, { id: meetup, search: "dewi", page: 1, pageSize: 3 })).toMatchObject({ came: 4, checkIns: { total: 1, rows: [{ name: "Dewi Anggota" }] } });
+    // The stored counts give the same audience once rebuilt.
+    await t.mutation(rebuild, {});
+    expect((await owner.query(events.get, { id: meetup, ...firstPage }))!.absent).toBe(1);
+  });
+
+  it("finds members still to come by name, for checking in by hand (#685)", async () => {
+    const { t, owner, member } = await world();
+    const meetup = await owner.mutation(events.create, { values: values("Kumpul member", ["member"]) });
+    await owner.mutation(events.setStatus, { id: meetup, status: "open" });
+    const [rina, rini] = await Promise.all(["Rina Anggota", "Rini Anggota"].map((name, index) => account(t, `r${index}@example.com`, name)));
+    await owner.mutation(setActive, { ownerId: rini.id, active: false });
+    await owner.mutation(events.checkIn, { id: meetup, ownerId: member.id });
+    expect(await owner.query(events.absent, { id: meetup, search: "r" })).toEqual({ rows: [], more: false });
+    expect(await owner.query(events.absent, { id: meetup, search: "anggota" })).toEqual({
+      rows: [{ ownerId: rina.id, name: "Rina Anggota", campus: "IPB University", memberType: "member", division: null }], more: false,
+    });
+    // Neither someone who came nor someone outside the audience.
+    for (const search of ["rania", "citra"]) expect((await owner.query(events.absent, { id: meetup, search })).rows).toEqual([]);
+    await expect(member.query(events.absent, { id: meetup, search: "rina" })).rejects.toThrow(/hanya untuk/);
+  });
+
+  it("exports every check-in for staff, oldest first, with campus and study programme (#685)", async () => {
+    const { t, owner, core, member, gathering } = await world();
+    await owner.mutation(events.setStatus, { id: gathering, status: "open" });
+    await owner.mutation(events.checkIn, { id: gathering, ownerId: member.id, allowOutside: true });
+    await owner.mutation(events.checkIn, { id: gathering, ownerId: core.id });
+    // Rania came first.
+    await t.run(async (ctx) => {
+      for (const row of await ctx.select().from(checkIns)) await ctx.update(checkIns).set({ checkedInAt: row.ownerId === member.id ? 1000 : 2000 }).where(eq(checkIns.id, row.id));
+    });
+    const rows = await owner.query(events.exportCheckIns, { id: gathering });
+    expect(rows.map((row) => row.name)).toEqual(["Rania Member", "Citra Core"]);
+    expect(rows[1]).toMatchObject({ campus: "IPB University", studyProgram: "Ilmu Komputer", memberType: "core", division: "Technical", method: "manual", by: "Pemilik", outsideAudience: false });
   });
 });

@@ -61,6 +61,9 @@ Verified accounts manage their own drafts under `/appreciations`. Each write che
 Under `/gatherings`, staff with `gatherings.manage` manage the schedule and door helper grants.
 Helpers see only the gatherings they help with. Status counts and audience sizes follow the visible list.
 
+At an open door, staff and assigned helpers can scan a current member card or check someone in by
+hand. Only staff can export the attendance list or undo check-ins. Members see their own history.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.
