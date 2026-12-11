@@ -49,5 +49,5 @@ resuming the timer. A `failed` marker holds that commit until the branch advance
 cause and removes the marker. Preserve the active build and recent healthy builds when pruning older directories.
 
 Rollback switches code only. Keep schema changes compatible with the prior version. Rehearse restoration
-from a separate backup before any destructive migration. Host validation, backup rehearsal and the public
+from a separate backup before any destructive migration. See [backup templates](BACKUPS.md). Host validation, backup rehearsal and the public
 traffic switch remain operator work.

@@ -101,6 +101,9 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `LEAGUE_TEAMS_OPEN` | API | `true` opens Tech League's team registration and the member oprec's league path early. Staging only; production never sets it |
 | `API_URL` | API | Its public origin, as incident alerts name it (`https://api.gdgocipb.com`) |
 | `INCIDENT_WEBHOOK_URL` | API, worker, deployment | Discord webhook of the incident channel; unset turns alerts off. A secret |
+| `GDGOC_BACKUP_REMOTE`, `RCLONE_CONFIG` | Backups, PostgreSQL archive | Scoped R2 remote and absolute private config path in archive.env |
+| `PGHOST`, `PGUSER`, `PGDATABASE`, `PGPASSFILE` | Backups | Local PostgreSQL connection and absolute password file path, separately for dump and base |
+| `KUMA_PUSH_URL` | Backups | Secret HTTPS heartbeat URL, separate monitors for nightly dumps and weekly base backups |
 | `PORT` | API, deployment | Port on 127.0.0.1, default 3340 |
 | `DEPLOY_TARGET` | Deployment | Required host choice in the deployment unit's target.env, either `staging` or `production` |
 | `NOTIFY_SOCKET` | Worker | Supplied by systemd for the worker's readiness notification |
@@ -114,6 +117,10 @@ Production tracks `release` and staging tracks `main`.
 
 - **Production:** `aws-dev`, the VM that runs production's Convex backend today, reached at `api.gdgocipb.com` (and at `convex-site.gdgocipb.com` from the switch on).
 - **Staging:** Evergarden OCI, called by the staging frontend at `www.gdgocipb.space`.
+
+[PostgreSQL backup and restore templates](deploy/BACKUPS.md) cover local PostgreSQL 17, nightly
+dumps, physical base backups, WAL archiving to R2 and Kuma heartbeats. The R2 restore rehearsal
+remains a cutover prerequisite.
 
 Releasing is a `main` → `release` pull request merged with a merge commit, only when the maintainer asks.
 
