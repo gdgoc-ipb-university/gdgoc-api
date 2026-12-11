@@ -1,0 +1,130 @@
+// Port of convex/access.test.ts "access matrix" (coverage) and "permission keys (#699)", over signed HTTP: every served
+// route is either keyed here or on the open list, and each keyed route answers a custom role holding only its keys and
+// refuses one holding every other catalog key.
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { serializeSignedCookie } from "better-call";
+import { normalizePermissions, permissions, type Permission } from "../packages/shared/src/lib/permissions";
+import { testConfig } from "../test/config";
+import { type TestDatabase, testDatabase } from "../test/db";
+import { type App, createApp } from "./app";
+import { authSession, authUser } from "./db/schema/auth";
+import { memberProfiles, roleAssignments, roles } from "./db/schema/members";
+import { isServedHandler } from "./routes";
+
+/** The key each staff route checks (#699), then any other key the narrowest working call needs. */
+const KEYS: Record<string, [Permission, ...Permission[]]> = {
+  ...Object.fromEntries(["list", "get", "candidates", "memberRoles", "create", "update", "remove", "assign", "unassign"].map((name) => [`roles.${name}`, ["roles.manage"]])),
+  ...Object.fromEntries(["start", "targets", "target", "roles"].map((name) => [`viewAs.${name}`, ["impersonate.view"]])),
+};
+
+/** Other keys that open the same route, left out of the role holding "every other key". None of the served routes has one yet. */
+const ALSO: Record<string, Permission[]> = {};
+
+/** Served routes outside the matrix: open to anyone, or acting only on the caller's own data (covered in their own tests). */
+const OPEN: Record<string, string> = {
+  "auth.configuration": "public: whether Google sign-in is configured",
+  "auth.viewer": "the signed-in account itself, or null",
+  "viewAs.current": "the caller's own session's view, or null (view-lifecycle.test.ts)",
+  "viewAs.stop": "ends the caller's own session's view (view-lifecycle.test.ts)",
+  "leaguePayments.clock": "public: the server's time, for the payment step's countdown (payments.test.ts)",
+  "leagueUploads.download": "the file's own team, or a holder of league.view with a log line; during a view, as the viewed account, logged under the staff account (work-file.test.ts, view-downloads.test.ts)",
+  "leagueDocuments.download": "the document's member, their captain, or a holder of league.documents.review with a log line; during a view, as the viewed account, logged under the staff account (document-file.test.ts, view-downloads.test.ts)",
+  "leagueWithdrawals.download": "the one who asked, or a holder of league.withdrawals.review with a log line; during a view, as the viewed account, logged under the staff account (withdrawal-file.test.ts, view-downloads.test.ts)",
+};
+
+const config = testConfig();
+let database: TestDatabase;
+let app: App;
+const at = new Date();
+const roleFields = { description: "", updatedAt: 1, updatedBy: "test" };
+
+/** A keyless role, so holding the route's key alone is enough to change, give or remove it (#701). */
+async function throwaway(id: string) {
+  await database.db.insert(roles).values({ ...roleFields, id, name: `Sementara ${id}`, permissions: [] });
+  return id;
+}
+
+/** Arguments the narrowest allowed call succeeds with; a mutation's fixture is seeded once per row. */
+const ARGS: Record<string, () => Promise<object>> = {
+  "roles.list": async () => ({}),
+  "roles.get": async () => ({ id: "humas" }),
+  "roles.candidates": async () => ({ roleId: "humas", search: "Rania" }),
+  "roles.memberRoles": async () => ({ ownerId: "rania" }),
+  "roles.create": async () => ({ name: "Relawan", description: "", permissions: [], tagDivision: null }),
+  "roles.update": async () => ({ id: await throwaway("update"), name: "Relawan acara", description: "", permissions: [], tagDivision: null }),
+  "roles.remove": async () => ({ id: await throwaway("remove") }),
+  "roles.assign": async () => ({ roleId: await throwaway("assign"), ownerId: "rania" }),
+  "roles.unassign": async () => {
+    const roleId = await throwaway("unassign");
+    await database.db.insert(roleAssignments).values({ ownerId: "rania", roleId, assignedBy: "test", assignedAt: 1 });
+    return { roleId, ownerId: "rania" };
+  },
+  "viewAs.targets": async () => ({ search: "Rania" }),
+  "viewAs.target": async () => ({ ownerId: "rania" }),
+  "viewAs.roles": async () => ({}),
+  // The keyless member, whom a holder of impersonate.view alone may view; each row signs in with a session of its own.
+  "viewAs.start": async () => ({ target: { kind: "user", ownerId: "rania" }, reason: "Tiket uji: halaman lambat" }),
+};
+
+async function account(id: string, name: string) {
+  await database.db.insert(authUser).values({ id, email: `${id}@example.com`, name, emailVerified: true, createdAt: at, updatedAt: at });
+  await database.db.insert(memberProfiles).values({
+    ownerId: id, fullName: name, campus: "IPB University", studyProgram: "Ilmu Komputer", nextStep: 4, revision: 1, updatedAt: 1, completedAt: 1,
+  });
+}
+
+/** A signed-in account holding one custom role with exactly these keys, stored as given; returns its session cookie. */
+async function customRole(id: string, keys: string[]) {
+  await account(id, id);
+  await database.db.insert(authSession).values({ id, userId: id, token: id, createdAt: at, updatedAt: at, expiresAt: new Date(at.getTime() + 86_400_000) });
+  await database.db.insert(roles).values({ ...roleFields, id, name: id, permissions: keys });
+  await database.db.insert(roleAssignments).values({ ownerId: id, roleId: id, assignedBy: "test", assignedAt: 1 });
+  return (await serializeSignedCookie("better-auth.session_token", id, config.betterAuthSecret)).split(";")[0]!;
+}
+
+function post(route: string, body: object, cookie?: string) {
+  const headers = new Headers({ "content-type": "application/json", origin: config.siteUrl });
+  if (cookie) headers.set("cookie", cookie);
+  return app.handle(new Request(`${config.siteUrl}/${route.replace(".", "/")}`, { method: "POST", headers, body: JSON.stringify(body) }));
+}
+
+beforeAll(async () => {
+  database = await testDatabase();
+  app = createApp({ db: database.db, config });
+  await app.modules;
+  await account("rania", "Rania Putri");
+  await database.db.insert(roles).values({ ...roleFields, id: "humas", name: "Humas", permissions: [] });
+});
+afterAll(async () => { await database?.drop(); });
+
+describe("access matrix", () => {
+  it("covers every served route, so a new one has to be placed in the matrix or on the open list", () => {
+    const served = app.routes.filter(({ handler }) => isServedHandler(handler)).map(({ path }) => path.slice(1).replace("/", "."));
+    const placed = [...Object.keys(KEYS), ...Object.keys(OPEN)];
+    expect(served.filter((name) => !placed.includes(name))).toEqual([]);
+    expect(placed.filter((name) => !served.includes(name))).toEqual([]);
+    expect(Object.keys(KEYS).filter((name) => name in OPEN)).toEqual([]);
+    expect(Object.keys(ARGS).sort()).toEqual(Object.keys(KEYS).sort());
+    expect(Object.keys(ALSO).filter((name) => !(name in KEYS))).toEqual([]);
+  });
+});
+
+describe("permission keys (#699)", () => {
+  it.each(Object.keys(KEYS))("%s accepts a custom role with only its keys, and refuses one with every other key", async (name) => {
+    const [key, ...extra] = KEYS[name]!;
+    const id = name.replace(".", "-");
+    const only = await customRole(`only-${id}`, normalizePermissions([key, ...extra]));
+    const allBut = await customRole(`allbut-${id}`, permissions.filter((permission) => permission !== key && !ALSO[name]?.includes(permission)));
+    const args = await ARGS[name]!();
+
+    const signedOut = await post(name, args);
+    expect(signedOut.status).toBe(401);
+    expect(await signedOut.json()).toMatchObject({ code: "UNAUTHENTICATED" });
+    // Refused first, so a mutation's arguments are still valid for the allowed call.
+    const refused = await post(name, args, allBut);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ code: "FORBIDDEN" });
+    const allowed = await post(name, args, only);
+    expect({ status: allowed.status, body: await allowed.json() }).toMatchObject({ status: 200 });
+  });
+});
