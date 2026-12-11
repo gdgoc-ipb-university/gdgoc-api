@@ -1,8 +1,10 @@
 import type { Static, TSchema } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
+import type { PgBoss } from "pg-boss";
 import type { Config } from "./config";
 import type { Db, Tx } from "./db/client";
 import { write } from "./db/write";
+import { type Scheduler, schedulerFor } from "./jobs/scheduler";
 import { activeSessionView } from "./modules/access/session-view";
 import { stopSessionView } from "./modules/access/view-end";
 import { isFileDownload } from "./modules/league/downloads";
@@ -21,11 +23,14 @@ export type Identity = { subject: string; sessionId?: string; email?: string; em
 type BaseCtx = { db: Tx; identity: Identity | null; config: Config };
 /** A query reads one consistent snapshot, as a Convex query did; `db` refuses writes. */
 export type QueryCtx = BaseCtx;
-/** A mutation runs inside `write()`: serializable, retried on conflict, so it may run more than once. */
-export type MutationCtx = BaseCtx;
+/**
+ * A mutation runs inside `write()`: serializable, retried on conflict, so it may run more than once. `scheduler` sends
+ * jobs in the same transaction (src/jobs/scheduler.ts).
+ */
+export type MutationCtx = BaseCtx & { scheduler: Scheduler };
 
-/** What running a function needs. */
-export type FunctionDeps = { db: Db; config: Config };
+/** What running a function needs; `boss` is the job queue, without which `ctx.scheduler` refuses. */
+export type FunctionDeps = { db: Db; config: Config; boss?: PgBoss };
 
 /** `internal` functions are for jobs and other functions only; no route serves them, like Convex's internal ones. */
 type Visibility = "public" | "internal";
@@ -78,7 +83,7 @@ export async function runQuery<Args extends TSchema, Result>(
 export const viewReadOnly = () => new ApiError("VIEW_AS_READ_ONLY", "Hanya baca: kamu sedang melihat situs sebagai orang lain. Tekan “Selesai” di atas untuk kembali ke akunmu.", 403);
 
 export async function runMutation<Args extends TSchema, Result>(
-  { db, config }: FunctionDeps, identity: Identity | null, fn: Mutation<Args, Result>, args: unknown,
+  { db, config, boss }: FunctionDeps, identity: Identity | null, fn: Mutation<Args, Result>, args: unknown,
 ): Promise<Result> {
   const checked = checkArgs(fn.args, args);
   return write(db, async (tx) => {
@@ -86,6 +91,6 @@ export async function runMutation<Args extends TSchema, Result>(
     if (identity?.sessionId && !Object.is(fn.handler, stopSessionView) && !isFileDownload(fn) && await activeSessionView(tx, identity.sessionId)) {
       throw viewReadOnly();
     }
-    return fn.handler({ db: tx, identity, config }, checked);
+    return fn.handler({ db: tx, identity, config, scheduler: schedulerFor(boss, tx) }, checked);
   });
 }
