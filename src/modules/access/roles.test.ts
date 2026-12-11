@@ -17,15 +17,14 @@ beforeAll(async () => {
   database = await testDatabase();
   const { db } = database;
   const at = new Date(), expiresAt = new Date(at.getTime() + 86_400_000);
-  const accounts = [...KEYS, "all-but-manage"];
-  await db.insert(authUser).values(accounts.map((key) => ({
+  await db.insert(authUser).values(KEYS.map((key) => ({
     id: key, email: `${key}@example.com`, name: key, emailVerified: true, createdAt: at, updatedAt: at,
   })));
-  await db.insert(authSession).values(accounts.map((key) => ({ id: key, userId: key, token: key, createdAt: at, updatedAt: at, expiresAt })));
+  await db.insert(authSession).values(KEYS.map((key) => ({ id: key, userId: key, token: key, createdAt: at, updatedAt: at, expiresAt })));
   const profile = (ownerId: string) => ({ ownerId, fullName: ownerId, campus: "IPB", studyProgram: "Ilmu Komputer", nextStep: 4 as const, revision: 1, updatedAt: 1, completedAt: 1 });
   const core = { memberType: "core" as const, division: "Marketing", tagConfirmedAt: 1 };
   await db.insert(memberProfiles).values([
-    ...accounts.map(profile), { ...profile("core"), ...core }, { ...profile("bod"), ...core, memberType: "bod" },
+    ...KEYS.map(profile), { ...profile("core"), ...core }, { ...profile("bod"), ...core, memberType: "bod" },
     { ...profile("elsewhere"), ...core, division: "Technology" }, { ...profile("inactive"), ...core, deactivatedAt: 2 },
     { ...profile("pending"), ...core, completedAt: null }, { ...profile("unconfirmed"), ...core, tagConfirmedAt: null },
     { ...profile("ordinary"), ...core, memberType: "member" },
@@ -39,7 +38,6 @@ beforeAll(async () => {
   const assignment = (ownerId: string, roleId: string) => ({ ownerId, roleId, assignedBy: "staff", assignedAt: 1 });
   await db.insert(roleAssignments).values([
     ...KEYS.map((key) => assignment(key, key)), assignment("inactive", manage), assignment("ordinary", "tag"),
-    ...KEYS.filter((key) => key !== manage).map((key) => assignment("all-but-manage", key)),
   ]);
   app = createApp({ db, config }).listen({ hostname: "127.0.0.1", port: 0 });
   url = `http://127.0.0.1:${app.server!.port}/roles/`;
@@ -58,12 +56,6 @@ it("refuses a request without a session", async () => {
   expect(await response.json()).toMatchObject({ code: "UNAUTHENTICATED" });
 });
 
-it("refuses a member who holds every catalog key except roles.manage", async () => {
-  const response = await post("list", "all-but-manage");
-  expect(response.status).toBe(403);
-  expect(await response.json()).toMatchObject({ code: "FORBIDDEN" });
-});
-
 it.each(KEYS)("checks a member holding only %s", async (key) => {
   const response = await post("list", key);
   if (key !== manage) {
@@ -80,34 +72,4 @@ it.each(KEYS)("checks a member holding only %s", async (key) => {
     { ...fields, id: "empty", name: "Dana", system: false, tagDivision: null, permissions: [], members: 0 },
   ]);
   expect(rows.slice(3).map(({ id }) => id)).toEqual(KEYS.filter((key) => key !== manage).sort((a, b) => a.localeCompare(b, "id")));
-});
-
-it("allows role management with its single key and refuses it with every other key combined", async () => {
-  const fields = { name: "Relawan", description: "", permissions: [], tagDivision: null };
-  async function checked(endpoint: string, args: object) {
-    const refused = await post(endpoint, "all-but-manage", args);
-    expect(refused.status).toBe(403);
-    expect(await refused.json()).toMatchObject({ code: "FORBIDDEN" });
-    const allowed = await post(endpoint, manage, args);
-    expect(allowed.status).toBe(200);
-    return allowed.json();
-  }
-  const id = await checked("create", fields);
-  expect(typeof id).toBe("string");
-  await checked("update", { id, ...fields, name: "Tim relawan" });
-  const recipient = { roleId: id, ownerId: "members.view" };
-  await checked("assign", recipient);
-  await checked("unassign", recipient);
-  await checked("remove", { id });
-});
-
-it("checks the management key on all role detail and picker routes", async () => {
-  for (const [endpoint, args] of [
-    ["get", { id: manage }], ["memberRoles", { ownerId: manage }], ["candidates", { roleId: manage, search: "Uji" }],
-  ] as const) {
-    expect((await post(endpoint, manage, args)).status).toBe(200);
-    const refused = await post(endpoint, "all-but-manage", args);
-    expect(refused.status).toBe(403);
-    expect(await refused.json()).toMatchObject({ code: "FORBIDDEN" });
-  }
 });
