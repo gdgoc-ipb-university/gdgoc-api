@@ -1,5 +1,6 @@
 import type { Static, TSchema } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
+import type { Config } from "./config";
 import type { Db, Tx } from "./db/client";
 import { write } from "./db/write";
 
@@ -8,12 +9,20 @@ import { write } from "./db/write";
 // exactly what a request does.
 
 /** Who is calling, from the Better Auth session (#3). Null when signed out, and for the system (jobs, webhooks). */
-export type Identity = { subject: string; sessionId?: string; email?: string; name?: string };
+export type Identity = { subject: string; sessionId?: string; email?: string; emailVerified?: boolean; name?: string };
 
+/**
+ * What every function sees. `config` stands in for Convex's `process.env`: every variable is checked at startup
+ * (src/config.ts), so a handler never reads one that might be missing.
+ */
+type BaseCtx = { db: Tx; identity: Identity | null; config: Config };
 /** A query reads one consistent snapshot, as a Convex query did; `db` refuses writes. */
-export type QueryCtx = { db: Tx; identity: Identity | null };
+export type QueryCtx = BaseCtx;
 /** A mutation runs inside `write()`: serializable, retried on conflict, so it may run more than once. */
-export type MutationCtx = { db: Tx; identity: Identity | null };
+export type MutationCtx = BaseCtx;
+
+/** What running a function needs. */
+export type FunctionDeps = { db: Db; config: Config };
 
 /** `internal` functions are for jobs and other functions only; no route serves them, like Convex's internal ones. */
 type Visibility = "public" | "internal";
@@ -40,6 +49,16 @@ export function mutation<Args extends TSchema, Result>(definition: Definition<Mu
 /** Arguments that don't match the function's validator; routes answer 400 with the message. */
 export class ArgumentError extends Error {}
 
+/**
+ * A refusal the member should read, as Convex's `ConvexError({ code, message })` was: routes answer `status` with the
+ * code and the Indonesian message. Any other error is a 500 and its message stays in the log.
+ */
+export class ApiError extends Error {
+  constructor(readonly code: string, message: string, readonly status = 400) {
+    super(message);
+  }
+}
+
 function checkArgs<Args extends TSchema>(schema: Args, args: unknown): Static<Args> {
   if (Value.Check(schema, args)) return args;
   const first = Value.Errors(schema, args).First();
@@ -47,15 +66,15 @@ function checkArgs<Args extends TSchema>(schema: Args, args: unknown): Static<Ar
 }
 
 export async function runQuery<Args extends TSchema, Result>(
-  db: Db, identity: Identity | null, fn: Query<Args, Result>, args: unknown,
+  { db, config }: FunctionDeps, identity: Identity | null, fn: Query<Args, Result>, args: unknown,
 ): Promise<Result> {
   const checked = checkArgs(fn.args, args);
-  return db.transaction((tx) => fn.handler({ db: tx, identity }, checked), { isolationLevel: "repeatable read", accessMode: "read only" });
+  return db.transaction((tx) => fn.handler({ db: tx, identity, config }, checked), { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
 export async function runMutation<Args extends TSchema, Result>(
-  db: Db, identity: Identity | null, fn: Mutation<Args, Result>, args: unknown,
+  { db, config }: FunctionDeps, identity: Identity | null, fn: Mutation<Args, Result>, args: unknown,
 ): Promise<Result> {
   const checked = checkArgs(fn.args, args);
-  return write(db, (tx) => fn.handler({ db: tx, identity }, checked));
+  return write(db, (tx) => fn.handler({ db: tx, identity, config }, checked));
 }
