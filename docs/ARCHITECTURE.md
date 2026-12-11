@@ -58,6 +58,9 @@ Submissions and status changes publish `staff:support` on the Postgres channel `
 Verified accounts manage their own drafts under `/appreciations`. Each write checks the revision. Only
 `appreciations.review` holders see submitted records in the queue, search and history or add a review.
 
+Under `/gatherings`, staff with `gatherings.manage` manage the schedule and door helper grants.
+Helpers see only the gatherings they help with. Status counts and audience sizes follow the visible list.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.
