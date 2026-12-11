@@ -1,4 +1,4 @@
-import { between, desc, eq, inArray, sql } from "drizzle-orm";
+import { between, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 import { shortName } from "../../../packages/shared/src/lib/bogor-run/leaderboard";
 import { DEFAULT_PAGE_SIZE, pageSizes, pageSlice } from "../../../packages/shared/src/lib/member-table";
@@ -9,33 +9,48 @@ import { unique } from "../../db/unique";
 import { mutation, query, type QueryCtx } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
 import { requireMember, requirePermission } from "../access/permissions";
-import { notifyChallenge, solvesOf } from "./challenge";
+import { challengeNotice, solvesOf } from "./challenge";
 
 const BOARD_PAGE = 500;
 
-type BoardSolve = Pick<typeof flagSolves.$inferSelect, "assignmentId" | "ownerId" | "points" | "solvedAt">;
-export type RankedPlayer = { ownerId: string; rank: number; name: string; points: number; tasks: number; firstBloods: number; reachedAt: number };
+type RankedPlayer = Pick<typeof flagBoardRanks.$inferSelect, "ownerId" | "rank" | "name" | "points" | "tasks" | "firstBloods" | "reachedAt">;
+type TaskStats = Pick<typeof flagTaskStats.$inferSelect, "assignmentId" | "solves" | "firstBlood">;
+type BoardInput = Pick<typeof flagSolves.$inferSelect, "assignmentId" | "ownerId" | "points" | "solvedAt"> & { fullName: string | null };
 
-/**
- * The Challenge board's ranking (#240): members by their total locked points from flag tasks. A tie goes to whoever reached
- * the total first, the time of their last solve that added points. A solver without a name (deactivated or gone) is left
- * off, and first blood passes to the next solver still shown.
- */
-export function rankSolves(solves: readonly BoardSolve[], names: ReadonlyMap<string, string | null>) {
-  const sorted = [...solves].sort((a, b) => a.solvedAt - b.solvedAt);
-  const totals = new Map<string, { points: number; tasks: number; firstBloods: number; reachedAt: number }>();
-  const blooded = new Set<string>();
-  for (const solve of sorted) {
-    if (!names.get(solve.ownerId)) continue;
-    const row = totals.get(solve.ownerId) ?? { points: 0, tasks: 0, firstBloods: 0, reachedAt: solve.solvedAt };
-    row.points += solve.points; row.tasks++;
-    if (solve.points > 0) row.reachedAt = solve.solvedAt;
-    if (!blooded.has(solve.assignmentId)) { blooded.add(solve.assignmentId); row.firstBloods++; }
-    totals.set(solve.ownerId, row);
+/** Read one ordered snapshot, retaining totals per player and task rather than the full solve history. */
+async function boardTotals({ db }: QueryCtx) {
+  const players = new Map<string, RankedPlayer>(), tasks = new Map<string, TaskStats>();
+  let solves = 0;
+  await db.execute(sql`declare board_inputs no scroll cursor for
+    select s.assignment_id as "assignmentId", s.owner_id as "ownerId", s.points, s.solved_at as "solvedAt", p.full_name as "fullName"
+    from ${flagSolves} s left join ${memberProfiles} p on p.owner_id = s.owner_id and p.deactivated_at is null
+    order by s.solved_at, s.place, s.id`);
+  for (;;) {
+    const page = await db.execute<BoardInput>(sql`fetch forward ${sql.raw(String(BOARD_PAGE))} from board_inputs`);
+    for (const row of page) {
+      let task = tasks.get(row.assignmentId);
+      if (!task) tasks.set(row.assignmentId, task = { assignmentId: row.assignmentId, solves: 0, firstBlood: null });
+      task.solves++;
+      if (row.fullName === null) continue;
+      let player = players.get(row.ownerId);
+      if (!player) players.set(row.ownerId, player = {
+        ownerId: row.ownerId, rank: 0, name: shortName(row.fullName), points: 0, tasks: 0, firstBloods: 0, reachedAt: row.solvedAt,
+      });
+      player.points += row.points;
+      player.tasks++;
+      solves++;
+      if (row.points > 0) player.reachedAt = row.solvedAt;
+      if (!task.firstBlood) {
+        task.firstBlood = { ownerId: row.ownerId, name: player.name };
+        player.firstBloods++;
+      }
+    }
+    if (page.length < BOARD_PAGE) break;
   }
-  const ranked: RankedPlayer[] = [...totals].sort(([, a], [, b]) => b.points - a.points || a.reachedAt - b.reachedAt)
-    .map(([ownerId, row], index) => ({ ownerId, rank: index + 1, name: names.get(ownerId)!, ...row }));
-  return { ranked, solves: ranked.reduce((sum, row) => sum + row.tasks, 0) };
+  await db.execute(sql`close board_inputs`);
+  const ranked = Array.from(players.values()).sort((a, b) => b.points - a.points || a.reachedAt - b.reachedAt);
+  ranked.forEach((player, i) => { player.rank = i + 1; });
+  return { ranked, tasks, solves };
 }
 
 /** A page size the board accepts: one the shared pager offers, else its default. */
@@ -68,56 +83,94 @@ export const board = query({
       const mine = unique(await ctx.db.select().from(flagBoardRanks).where(eq(flagBoardRanks.ownerId, user.id)).limit(2), "board rank for owner");
       return boardView(rows, page, pageSize, stored.players, stored.solves, mine && { rank: mine.rank, points: mine.points, tasks: mine.tasks }, user.id);
     }
-    const { rows, names } = await boardInputs(ctx);
-    const { ranked, solves: count } = rankSolves(rows, names);
+    const { ranked, solves: count } = await boardTotals(ctx);
     const you = ranked.find((row) => row.ownerId === user.id);
     return boardView(ranked.slice(first - 1, last), page, pageSize, ranked.length, count, you ? { rank: you.rank, points: you.points, tasks: you.tasks } : null, user.id);
   },
 });
 
-async function boardInputs({ db }: QueryCtx) {
-  const rows = await db.select({
-    assignmentId: flagSolves.assignmentId, ownerId: flagSolves.ownerId, points: flagSolves.points, solvedAt: flagSolves.solvedAt,
-    name: memberProfiles.fullName, disabled: memberProfiles.deactivatedAt,
-  }).from(flagSolves).leftJoin(memberProfiles, eq(memberProfiles.ownerId, flagSolves.ownerId))
-    .orderBy(flagSolves.solvedAt, flagSolves.place, flagSolves.id);
-  const names = new Map(rows.map((row) => [row.ownerId, row.name && !row.disabled ? shortName(row.name) : null]));
-  return { rows, names };
-}
-
-/** Each task's solve count and first blood, the earliest solver with a name, from every solve (#626). */
-export function taskStats(solves: readonly BoardSolve[], names: ReadonlyMap<string, string | null>) {
-  const tasks = new Map<string, { solves: number; firstBlood: { ownerId: string; name: string } | null }>();
-  for (const solve of [...solves].sort((a, b) => a.solvedAt - b.solvedAt)) {
-    const row = tasks.get(solve.assignmentId) ?? { solves: 0, firstBlood: null };
-    row.solves++;
-    const name = names.get(solve.ownerId);
-    if (!row.firstBlood && name) row.firstBlood = { ownerId: solve.ownerId, name };
-    tasks.set(solve.assignmentId, row);
+function* pages<T>(rows: Iterable<T>) {
+  let page: T[] = [];
+  for (const row of rows) {
+    page.push(row);
+    if (page.length === BOARD_PAGE) { yield page; page = []; }
   }
-  return tasks;
+  if (page.length) yield page;
 }
 
-// Each read sees a single snapshot. Replace the derived rows and release the next scheduled
+/** Keep imported row IDs and avoid changing or invalidating an unchanged board. */
+async function saveRanks({ db }: QueryCtx, ranked: RankedPlayer[]) {
+  const [{ removed }] = await db.execute<{ removed: boolean }>(sql`with gone as (
+    delete from ${flagBoardRanks} r where not exists (
+      select 1 from ${flagSolves} s join ${memberProfiles} p on p.owner_id = s.owner_id and p.deactivated_at is null
+      where s.owner_id = r.owner_id) returning 1
+  ) select exists(select from gone) as removed`);
+  let changed = removed;
+  for (const page of pages(ranked)) {
+    const old = new Map((await db.select().from(flagBoardRanks).where(inArray(flagBoardRanks.ownerId, page.map((r) => r.ownerId))))
+      .map((r) => [r.ownerId, r]));
+    const updates: (typeof flagBoardRanks.$inferInsert)[] = [];
+    for (const row of page) {
+      const prev = old.get(row.ownerId);
+      if (!prev || prev.rank !== row.rank || prev.name !== row.name || prev.points !== row.points || prev.tasks !== row.tasks
+        || prev.firstBloods !== row.firstBloods || prev.reachedAt !== row.reachedAt) updates.push({ ...row, id: prev?.id });
+    }
+    if (!updates.length) continue;
+    await db.insert(flagBoardRanks).values(updates).onConflictDoUpdate({
+      target: flagBoardRanks.id, set: {
+        rank: sql`excluded.rank`, name: sql`excluded.name`, points: sql`excluded.points`, tasks: sql`excluded.tasks`,
+        firstBloods: sql`excluded.first_bloods`, reachedAt: sql`excluded.reached_at`,
+      },
+    });
+    changed = true;
+  }
+  return changed;
+}
+
+async function saveTaskStats({ db }: QueryCtx, tasks: Iterable<TaskStats>) {
+  // NOTIFY is part of the same transaction, including for a task whose last solve disappeared.
+  await db.execute(sql`with gone as (
+    delete from ${flagTaskStats} t where not exists (select 1 from ${flagSolves} s where s.assignment_id = t.assignment_id)
+    returning assignment_id
+  ) select ${challengeNotice(sql`assignment_id`)} from gone`);
+  for (const page of pages(tasks)) {
+    const old = new Map((await db.select().from(flagTaskStats).where(inArray(flagTaskStats.assignmentId, page.map((r) => r.assignmentId))))
+      .map((r) => [r.assignmentId, r]));
+    const updates: (typeof flagTaskStats.$inferInsert)[] = [];
+    for (const row of page) {
+      const prev = old.get(row.assignmentId);
+      if (!prev || prev.solves !== row.solves || prev.firstBlood?.ownerId !== row.firstBlood?.ownerId
+        || prev.firstBlood?.name !== row.firstBlood?.name) updates.push({ ...row, id: prev?.id });
+    }
+    if (!updates.length) continue;
+    await db.insert(flagTaskStats).values(updates).onConflictDoUpdate({
+      target: flagTaskStats.id, set: { solves: sql`excluded.solves`, firstBlood: sql`excluded.first_blood` },
+    }).returning({ notified: challengeNotice(sql`assignment_id`) });
+  }
+}
+
+// Each read sees a single snapshot. Save the derived changes and release the next scheduled
 // rebuild together, so a failed job never exposes half a board or forgets its pending request.
 export const rebuildBoard = mutation({
   internal: true,
   args: t.Object({}),
   handler: async (ctx) => {
     const { db } = ctx;
-    const { rows, names } = await boardInputs(ctx);
-    const { ranked, solves } = rankSolves(rows, names);
-    const tasks = Array.from(taskStats(rows, names), ([assignmentId, stats]) => ({ assignmentId, ...stats }));
-    const old = await db.delete(flagTaskStats).returning({ id: flagTaskStats.assignmentId });
-    await db.delete(flagBoardRanks);
-    await db.delete(flagBoard);
-    for (let i = 0; i < ranked.length; i += BOARD_PAGE) await db.insert(flagBoardRanks).values(ranked.slice(i, i + BOARD_PAGE));
-    for (let i = 0; i < tasks.length; i += BOARD_PAGE) await db.insert(flagTaskStats).values(tasks.slice(i, i + BOARD_PAGE));
-    await db.insert(flagBoard).values({ players: ranked.length, solves, builtAt: Date.now() });
-    await db.update(flagBoardState).set({ pendingAt: null });
-    const notice = JSON.stringify({ topic: "board:challenge", queries: ["flags.board"] });
-    await db.execute(sql`select pg_notify('live', ${notice})`);
-    for (const id of new Set([...old.map((row) => row.id), ...tasks.map((row) => row.assignmentId)])) await notifyChallenge(ctx, id);
+    const { ranked, tasks, solves } = await boardTotals(ctx);
+    const rankChanged = await saveRanks(ctx, ranked);
+    const [stored] = await db.select().from(flagBoard).limit(1);
+    const countsChanged = !stored || stored.players !== ranked.length || stored.solves !== solves;
+    if (countsChanged) {
+      const counts = { players: ranked.length, solves, builtAt: Date.now() };
+      if (stored) await db.update(flagBoard).set(counts).where(eq(flagBoard.id, stored.id));
+      else await db.insert(flagBoard).values(counts);
+    }
+    if (countsChanged || rankChanged) {
+      const notice = JSON.stringify({ topic: "board:challenge", queries: ["flags.board"] });
+      await db.execute(sql`select pg_notify('live', ${notice})`);
+    }
+    await saveTaskStats(ctx, tasks.values());
+    await db.update(flagBoardState).set({ pendingAt: null }).where(isNotNull(flagBoardState.pendingAt));
     return null;
   },
 });
