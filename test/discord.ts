@@ -41,6 +41,7 @@ export function discord() {
     return held.get(userId)!;
   };
   const calls: string[] = [];
+  const beforeGive: (() => Promise<void>)[] = [];
   const responses: (Response | null)[] = [];
   spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, { method }: RequestInit = {}) => {
     const [userId, , roleId] = String(input).split("/members/")[1]!.split("/");
@@ -48,9 +49,9 @@ export function discord() {
     const override = responses.shift();
     if (override) return override;
     if (method === "GET") return Response.json({ roles: [...roles(userId)] });
-    if (method === "PUT") roles(userId).add(roleId!);
+    if (method === "PUT") { await beforeGive.shift()?.(); roles(userId).add(roleId!); }
     else roles(userId).delete(roleId!);
     return new Response(null, { status: 204 });
   }) as typeof fetch);
-  return { calls, roles, responses };
+  return { calls, roles, responses, beforeGive };
 }
