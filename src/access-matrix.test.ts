@@ -11,7 +11,7 @@ import { type TestDatabase, testDatabase } from "../test/db";
 import { type App, createApp } from "./app";
 import { createBoss, createQueues } from "./jobs/worker";
 import { authSession, authUser } from "./db/schema/auth";
-import { gogoFacts } from "./db/schema/gogo";
+import { gogoChannels, gogoFacts } from "./db/schema/gogo";
 import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema/members";
 import { isServedHandler } from "./routes";
 
@@ -19,7 +19,7 @@ import { isServedHandler } from "./routes";
 const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["list", "get", "candidates", "memberRoles", "create", "update", "remove", "assign", "unassign"].map((name) => [`roles.${name}`, ["roles.manage"]])),
   ...Object.fromEntries(["start", "targets", "target", "roles"].map((name) => [`viewAs.${name}`, ["impersonate.view"]])),
-  ...Object.fromEntries(["overview", "facts", "addFact", "editFact", "pinFact", "removeFact"].map((name) => [`gogo.${name}`, ["gogo.manage"]])),
+  ...Object.fromEntries(["overview", "facts", "addFact", "editFact", "pinFact", "removeFact", "channels", "saveChannel", "resetChannels", "activity"].map((name) => [`gogo.${name}`, ["gogo.manage"]])),
   "memberOprec.panel": ["members.oprec"],
   "memberOprec.set": ["members.oprec"],
   "photos.removeFor": ["members.manage"],
@@ -105,6 +105,14 @@ const ARGS: Record<string, () => Promise<object>> = {
   "viewAs.roles": async () => ({}),
   // The keyless member, whom a holder of impersonate.view alone may view; each row signs in with a session of its own.
   "viewAs.start": async () => ({ target: { kind: "user", ownerId: "rania" }, reason: "Tiket uji: halaman lambat" }),
+  "gogo.channels": async () => ({ search: "", show: "all", keep: [], now: Date.now(), page: 1, pageSize: 10 }),
+  "gogo.activity": async () => ({ days: 7 }),
+  "gogo.resetChannels": async () => ({}),
+  "gogo.saveChannel": async () => {
+    const settings = { channelId: "1571107405788618853", reads: true, chimes: true, liveliness: "normal" as const, paused: false, pausedUntil: null };
+    await database.db.insert(gogoChannels).values({ ...settings, name: "ngobrol", position: 1, envChat: true, gone: false, version: 0, updatedAt: 1 });
+    return settings;
+  },
   "gogo.overview": async () => ({}),
   "gogo.facts": async () => ({ search: "", filter: "all", page: 1, pageSize: 10 }),
   "gogo.addFact": async () => ({ ...fact, pinned: false }),
