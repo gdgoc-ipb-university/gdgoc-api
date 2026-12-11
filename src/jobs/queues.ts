@@ -15,6 +15,7 @@ export type JobSpec = {
 };
 
 export const jobs = [
+  { name: "gogoMemory.embedMissing", what: "embed new or edited Gogo facts", owner: "#14", retryLimit: 3 },
   // Sent when a change gives a member other Discord roles (finishing onboarding, #7), in place of Convex's
   // `syncRolesOf`: the handler runs `requestRoleSync` for the member's link, if any. Waits in its queue until #13.
   { name: "discordRoles.syncOwner", what: "request a Discord role sync for one member", owner: "#13", retryLimit: 3 },

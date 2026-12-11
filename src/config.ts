@@ -10,6 +10,7 @@ export type Config = {
   /** The port the API listens on, on 127.0.0.1; its tunnel publishes it. */
   port: number;
   databaseUrl: string;
+  voyageApiKey?: string;
   /** The API's public origin, as alerts name it (`https://api.gdgocipb.com` in production). */
   apiUrl: string;
   /** The incident channel's Discord webhook; unset, alerts are off (a developer's machine). */
@@ -74,6 +75,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
 
   if (problems.length > 0) throw new Error(`Configuration: ${problems.join("; ")}`);
   return {
+    voyageApiKey: value("VOYAGE_API_KEY"),
     port, databaseUrl: databaseUrl!, apiUrl, incidentWebhookUrl, siteUrl: siteUrl!, leagueUrl: url("LEAGUE_URL"),
     authCookieDomain: value("AUTH_COOKIE_DOMAIN"), betterAuthSecret: betterAuthSecret!,
     google: googleId && googleSecret ? { clientId: googleId, clientSecret: googleSecret } : undefined,
