@@ -1,7 +1,7 @@
 import { eq, inArray, lte, type SQL } from "drizzle-orm";
 import { t } from "elysia";
 import { accessLog, viewAs } from "../../db/schema/members";
-import { mutation, type MutationCtx } from "../../functions";
+import { type FunctionDeps, mutation, type MutationCtx, runMutation } from "../../functions";
 import { sessionView } from "./session-view";
 import { permittedView, viewSubject } from "./view-subject";
 
@@ -53,3 +53,13 @@ export const expireDueViews = mutation({
     return endMatching(ctx, inArray(viewAs.id, due.map(({ id }) => id)), "expired");
   },
 });
+
+/** Every due view, one batch per transaction, until none is left: the worker's `viewAs.expireDue` and its manual run. */
+export async function expireAllDueViews(deps: FunctionDeps) {
+  let total = 0, count: number;
+  do {
+    count = await runMutation(deps, null, expireDueViews, {});
+    total += count;
+  } while (count > 0);
+  return total;
+}
