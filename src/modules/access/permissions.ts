@@ -1,6 +1,6 @@
 import { and, arrayOverlaps, eq, inArray, or } from "drizzle-orm";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
-import { isPermission, permissionCatalog, permissions as catalog, type Permission } from "../../../packages/shared/src/lib/permissions";
+import { isPermission, permissionCatalog, permissions as catalog, type Permission, protectedPermissions } from "../../../packages/shared/src/lib/permissions";
 import type { Tx } from "../../db/client";
 import { isOwner } from "../../auth/accounts";
 import { authUser } from "../../db/schema/auth";
@@ -104,7 +104,7 @@ export async function viewedAccess(ctx: QueryCtx, real: AccountAccess, view: typ
   return { ...real, role: "member", active: !real.profile?.deactivatedAt, permissions };
 }
 
-const unauthenticated = () => new ApiError("UNAUTHENTICATED", "Masuk kembali dengan akun Google untuk melanjutkan.", 401);
+export const unauthenticated = () => new ApiError("UNAUTHENTICATED", "Masuk kembali dengan akun Google untuk melanjutkan.", 401);
 const deactivated = () => new ApiError("DEACTIVATED", "Akun ini sedang dinonaktifkan. Hubungi admin GDGoC IPB.", 403);
 
 async function verifiedAccess(ctx: QueryCtx) {
@@ -124,6 +124,18 @@ export async function requirePermission(ctx: QueryCtx, key: Permission) {
   const access = await requireMember(ctx);
   if (!access.permissions.has(key)) throw new ApiError("FORBIDDEN", `Akses ini hanya untuk pemegang izin “${permissionCatalog[key].label}”.`, 403);
   return access;
+}
+
+export const protectedRefusal = "Hanya pemilik yang bisa mengelola akun yang mengatur akses anggota lain.";
+
+/**
+ * Refuses an actor who is not an owner managing an account that changes other people's access (a holder of a key in
+ * `protectedPermissions`): only owners deactivate, correct, block, clear or delete them.
+ */
+export async function requireNotProtected(ctx: QueryCtx, actor: Pick<AccountAccess, "role">, ownerId: string, profile: Profile | null) {
+  if (actor.role !== "owner" && (await holdersOf(ctx, protectedPermissions))(ownerId, profile)) {
+    throw new ApiError("FORBIDDEN", protectedRefusal, 403);
+  }
 }
 
 /** League entrants need not be members. A user view uses the target's registration, not the viewer's. */
