@@ -22,3 +22,15 @@ Each output line gives a route name and a JSON Pointer to a difference, without 
 Any other difference, failed request, invalid response, missing clock or expired signed-in session gives a nonzero exit. Review every difference before proceeding. Matching failures on both servers still fail. An equal result covers only the listed inputs and actor.
 
 `bun test tools/compare.test.ts` uses an in-memory request handler and needs no credentials.
+
+# Plan a delta
+
+`bun tools/delta.ts BASE.zip SOURCE.zip TARGET.zip NEW_PLAN.jsonl` reads three native Convex snapshots with storage and the Better Auth component. It needs Info-ZIP `unzip`. The synthetic fixture tests also need `zip`. Keep all archives and plans outside the checkout on the rehearsal host.
+
+Use the common baseline first, then the side whose writes should move, then the receiving side as it stands now. To simulate rollback, use the snapshot the two sides last shared at the switch, followed by the new writer and the restored destination. This step expects all three inputs in the native ZIP format. It plans changes only. It cannot export Postgres or write into Convex.
+
+For each table the planner keeps three sets of rows in memory, keyed by ID. It preserves target-only writes, recognizes identical changes on both sides, and marks different changes to the same row as conflicts. A missing table, damaged document or corrupt incoming file stops planning. The tool reads archive entries directly and verifies the size and SHA-256 of storage objects due to move.
+
+The terminal receives counts by table. The new owner-only JSONL file lists IDs, operations and changed field names. Use a new path for each run. Only plans ending in a complete record are valid. Exit 0 means no conflicts, exit 2 means a complete plan needs manual conflict review, and exit 1 means planning failed. No data is applied.
+
+Run `bun test tools/delta.test.ts` for synthetic forward and reverse snapshots, conflicts and invalid inputs.
