@@ -165,3 +165,97 @@ describe("Bogor Run standings", () => {
     for (const secret of [owner.id, rania.id, owner.email, rania.email, "ownerId", "@", "Putri"]) expect(text).not.toContain(secret);
   });
 });
+
+describe("Bogor Run moderation", () => {
+  it("lists hidden players for staff apart from the top 100, so they can always be restored", async () => {
+    const owner = await account(t, "owner@example.com", { name: "Pemilik Situs" }), cici = await account(t, "cici@example.com", { name: "Cici Lestari" });
+    const run = play(51);
+    await submit(cici, await tokenFor(51, Date.now()), run);
+    const [entry] = (await owner.query(board, { period: "all" })).entries;
+    await owner.mutation(setHidden, { entryId: entry.id, hidden: true });
+    await t.run((db) => db.insert(gameBests).values(Array.from({ length: BOARD_SIZE + 5 }, (_, i) => ({
+      ownerId: `atas-${i}`, period: "all", score: run.score + 100 + i, name: "Atas", achievedAt: T0, hidden: false,
+    }))));
+    const staff = await owner.query(board, { period: "all" });
+    expect(staff.entries).toHaveLength(BOARD_SIZE);
+    expect(staff.entries.every((row) => !row.hidden && row.rank !== null)).toBe(true);
+    expect(staff.hiddenEntries).toMatchObject([{ id: entry.id, name: "Cici L.", score: run.score, canRestore: true }]);
+    expect((await cici.query(board, { period: "all" })).hiddenEntries).toEqual([]);
+    await owner.mutation(setHidden, { entryId: staff.hiddenEntries[0].id, hidden: false });
+    expect((await owner.query(board, { period: "all" })).hiddenEntries).toEqual([]);
+    expect((await cici.query(leaderboard, { period: "all" })).you).toEqual({ rank: BOARD_SIZE + 6, score: run.score, endTick: run.endTick, hidden: false });
+  });
+
+  it("follows the dashboard hierarchy: admins moderate members only, never themselves, and cannot undo an owner", async () => {
+    const owner = await account(t, "owner@example.com", { name: "Pemilik Situs" }), owner2 = await account(t, "owner2@example.com", { name: "Pemilik Kedua" });
+    const admin = await account(t, "admin@example.com", { name: "Admin Satu" }), admin2 = await account(t, "admin2@example.com", { name: "Admin Dua" });
+    const m1 = await account(t, "m1@example.com", { name: "Anggota Satu" }), m2 = await account(t, "m2@example.com", { name: "Anggota Dua" });
+    await giveRole(t, owner, admin.id, "admin"); await giveRole(t, owner, admin2.id, "admin");
+    const people = [owner, owner2, admin, admin2, m1, m2];
+    for (const [i, person] of people.entries()) await submit(person, await tokenFor(60 + i, Date.now()), play(60 + i, i));
+    const ids = new Map((await owner.query(board, { period: "all" })).entries.map((row) => [row.name, row.id]));
+    const entry = (name: string) => ids.get(name)!;
+    const hide = (who: typeof owner, name: string, hidden = true) => who.mutation(setHidden, { entryId: entry(name), hidden });
+
+    // What each staff view offers matches what setHidden allows.
+    const flags = async (who: typeof owner) => Object.fromEntries((await who.query(board, { period: "all" })).entries.map((row) => [row.name, row.canHide]));
+    expect(await flags(owner)).toEqual({ "Pemilik S.": false, "Pemilik K.": true, "Admin S.": true, "Admin D.": true, "Anggota S.": true, "Anggota D.": true });
+    expect(await flags(admin)).toEqual({ "Pemilik S.": false, "Pemilik K.": false, "Admin S.": false, "Admin D.": false, "Anggota S.": true, "Anggota D.": true });
+    await expect(hide(admin, "Pemilik S.")).rejects.toThrow("Hanya pemilik");
+    await expect(hide(admin, "Admin D.")).rejects.toThrow("Hanya pemilik");
+    await expect(hide(admin, "Admin S.")).rejects.toThrow("skormu sendiri");
+    await expect(hide(owner, "Pemilik S.")).rejects.toThrow("skormu sendiri");
+    await expect(hide(m1, "Anggota D.")).rejects.toThrow("hanya untuk pemegang izin");
+    await hide(owner, "Pemilik K."); await hide(owner, "Admin D.");
+    expect((await t.query(leaderboard, { period: "all" })).entries.map(({ name }) => name).sort()).toEqual(["Admin S.", "Anggota D.", "Anggota S.", "Pemilik S."]);
+
+    // An owner's hide stays an owner's: an admin can neither undo it nor take it over by hiding again.
+    await hide(owner, "Anggota D.");
+    await expect(hide(admin, "Anggota D.", false)).rejects.toThrow("hanya pemilik");
+    await hide(admin, "Anggota D.");
+    expect((await players()).find((row) => row.ownerId === m2.id)).toMatchObject({ hiddenBy: owner.id, hiddenByRole: "owner" });
+    // An admin's hide can be undone by any staff; the record keeps both sides.
+    await hide(admin, "Anggota S.");
+    const adminView = await admin.query(board, { period: "all" });
+    expect(Object.fromEntries(adminView.hiddenEntries.map((row) => [row.name, [row.hiddenBy, row.hiddenByRole, row.canRestore]]))).toEqual({
+      "Pemilik K.": ["Pemilik S.", "owner", false], "Admin D.": ["Pemilik S.", "owner", false], "Anggota D.": ["Pemilik S.", "owner", false], "Anggota S.": ["Admin S.", "admin", true],
+    });
+    expect((await owner.query(board, { period: "all" })).hiddenEntries.every((row) => row.canRestore)).toBe(true);
+    await hide(owner, "Anggota S.", false);
+    await hide(owner, "Anggota D.", false);
+    expect((await players()).find((row) => row.ownerId === m1.id)).toMatchObject({ hiddenBy: admin.id, hiddenByRole: "admin", restoredBy: owner.id, restoredAt: expect.any(Number) });
+    expect((await t.query(leaderboard, { period: "all" })).entries.map(({ name }) => name)).toContain("Anggota D.");
+    const text = JSON.stringify(await admin.query(board, { period: "all" }));
+    for (const secret of people.flatMap((person) => [person.id, person.email])) expect(text).not.toContain(secret);
+  });
+
+  it("hides deactivated members and brings them back on reactivation unless staff hid them too", async () => {
+    const owner = await account(t, "owner@example.com", { name: "Pemilik Situs" }), admin = await account(t, "admin@example.com", { name: "Admin Satu" });
+    const gone = await account(t, "gone@example.com", { name: "Pergi Jauh" }), stay = await account(t, "stay@example.com", { name: "Tetap Ada" });
+    await giveRole(t, owner, admin.id, "admin");
+    await submit(gone, await tokenFor(71, Date.now()), play(71, 10));
+    await submit(stay, await tokenFor(72, Date.now()), play(72));
+    const names = async () => (await t.query(leaderboard, { period: "all" })).entries.map(({ name }) => name);
+    const entryId = (await owner.query(board, { period: "all" })).entries.find((row) => row.name === "Pergi J.")!.id;
+    expect(await names()).toEqual(["Pergi J.", "Tetap A."]);
+
+    await setActive(gone.id, false);
+    expect(await names()).toEqual(["Tetap A."]);
+    expect((await admin.query(board, { period: "all" })).hiddenEntries).toMatchObject([{ id: entryId, inactive: true, hiddenAt: null, hiddenBy: null, canRestore: false }]);
+    await expect(owner.mutation(setHidden, { entryId, hidden: false })).rejects.toThrow("dinonaktifkan");
+    await setActive(gone.id, true);
+    expect(await names()).toEqual(["Pergi J.", "Tetap A."]);
+
+    // Hidden by staff and deactivated: reactivation keeps the staff hide, and restoring it while inactive keeps them hidden.
+    await owner.mutation(setHidden, { entryId, hidden: true });
+    await setActive(gone.id, false);
+    await setActive(gone.id, true);
+    expect(await names()).toEqual(["Tetap A."]);
+    await setActive(gone.id, false);
+    await owner.mutation(setHidden, { entryId, hidden: false });
+    expect(await names()).toEqual(["Tetap A."]);
+    expect((await owner.query(board, { period: "all" })).hiddenEntries).toMatchObject([{ inactive: true, hiddenAt: null, canRestore: false }]);
+    await setActive(gone.id, true);
+    expect(await names()).toEqual(["Pergi J.", "Tetap A."]);
+  });
+});
