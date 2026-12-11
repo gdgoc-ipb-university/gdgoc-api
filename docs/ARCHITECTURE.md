@@ -77,3 +77,5 @@ Routes for the frontend are grouped by module under the names of today's Convex 
 Staff with `gogo.manage` can inspect the sync status and manage facts and rules under `/gogo`. Editing requires the version the form opened with. A stale edit returns `CHANGED`.
 
 The first `/gogo/saveChannel` makes the dashboard settings authoritative. `/gogo/resetChannels` returns control to the bot environment. `/gogo/activity` reports counts for the last 7, 14 or 30 WIB days.
+
+Listing teachers and reading the Gogo audit log require `gogo.manage`. Only `gogo.teachers.manage` grants candidate search, approval and removal.
