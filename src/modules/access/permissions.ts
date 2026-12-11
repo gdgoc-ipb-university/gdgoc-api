@@ -71,14 +71,33 @@ export async function accountAccess({ db, config }: QueryCtx, id: string): Promi
   return { user, profile, role: owner ? "owner" : "member", active, permissions };
 }
 
-/** Effective account for reads. A view never confers permissions its actor no longer holds (ADR 0024). */
-export async function shownAccess(ctx: QueryCtx): Promise<AccountAccess | null> {
+/**
+ * The account requests act as, and the view it comes from while the session views as someone (ADR 0024). A view never
+ * confers permissions its actor no longer holds; one no longer authorized falls back to the actor, for reads.
+ */
+export async function shownAccount(ctx: QueryCtx): Promise<{ access: AccountAccess; view: typeof viewAs.$inferSelect | null } | null> {
   if (!ctx.identity) return null;
   const real = await accountAccess(ctx, ctx.identity.subject);
+  if (!real) return null;
   const session = ctx.identity.sessionId;
-  if (!session || !real?.permissions.has("impersonate.view")) return real;
-  const view = await activeSessionView(ctx.db, session);
-  return view ? (await viewedAccess(ctx, real, view)) ?? real : real;
+  const view = session && real.permissions.has("impersonate.view") ? await activeSessionView(ctx.db, session) : null;
+  const viewed = view && await viewedAccess(ctx, real, view);
+  return viewed ? { access: viewed, view } : { access: real, view: null };
+}
+
+/** Effective account for reads (`shownAccount` without the view). */
+export async function shownAccess(ctx: QueryCtx): Promise<AccountAccess | null> {
+  return (await shownAccount(ctx))?.access ?? null;
+}
+
+/**
+ * The roles behind the shown account's keys, for `dashboard.viewer`: a role view's one role, else the account's own by
+ * assignment and confirmed tag. None for owners, who hold every key without one, and for inactive or unfinished accounts.
+ */
+export async function heldRoles(ctx: QueryCtx, { access, view }: { access: AccountAccess; view: typeof viewAs.$inferSelect | null }) {
+  if (access.role === "owner" || !access.active || !access.profile?.completedAt) return [];
+  if (view?.mode === "role") return view.roleId ? ctx.db.select().from(roles).where(eq(roles.id, view.roleId)) : [];
+  return ctx.db.select().from(roles).where(roleMembership(ctx.db, access.user.id, access.profile));
 }
 
 /** Null means this view is no longer authorized. Reads may fall back to the actor; downloads must not. */
