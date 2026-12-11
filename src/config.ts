@@ -1,3 +1,5 @@
+import { type DiscordSettings, discordSettings } from "../packages/shared/src/lib/discord";
+
 // Every environment variable the API reads, checked once at startup. A missing or malformed one stops the process with
 // its name, instead of failing on the first request that needs it. Secrets are named, never shown. README's table
 // lists them all.
@@ -22,6 +24,8 @@ export type Config = {
   google?: { clientId: string; clientSecret: string };
   /** Shared with gdgoc-web's `/api/auth` forward, so the member's IP it sends is believed (src/auth/client-ip.ts). */
   authForwardKey?: string;
+  /** Discord linking and the server join: all four DISCORD_ variables, or null and Discord stays off, as in Convex. */
+  discord: DiscordSettings | null;
 };
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -59,6 +63,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     port, databaseUrl: databaseUrl!, apiUrl, incidentWebhookUrl, siteUrl: siteUrl!, leagueUrl: url("LEAGUE_URL"),
     authCookieDomain: value("AUTH_COOKIE_DOMAIN"), betterAuthSecret: betterAuthSecret!,
     google: googleId && googleSecret ? { clientId: googleId, clientSecret: googleSecret } : undefined,
-    authForwardKey: value("AUTH_FORWARD_KEY"),
+    authForwardKey: value("AUTH_FORWARD_KEY"), discord: discordSettings(env),
   };
 }
