@@ -3,16 +3,20 @@
 //   bun tools/crons.ts pause [reason]     scheduled runs do nothing until resumed; no restart needed
 //   bun tools/crons.ts resume
 //   bun tools/crons.ts run <name>         run one cron's handler now, here, paused or not
-//   bun tools/crons.ts check              exit 1 while a listed cron has no handler (the "Cron handlers" CI job)
+//   bun tools/crons.ts check              exit 1 while a listed cron or one-off job has no handler (the "Cron handlers" CI job)
 import { jobHandlers, missingHandlers } from "../src/jobs/handlers";
+import { jobs } from "../src/jobs/queues";
 import { crons } from "../src/jobs/schedule";
 
 const [command, ...rest] = process.argv.slice(2);
 
 if (command === "check") {
-  const missing = missingHandlers(crons);
-  for (const spec of missing) console.error(`${spec.name} (${spec.cron} UTC, ${spec.what}) has no handler yet: ${spec.owner}`);
-  console.log(missing.length ? `${missing.length} of ${crons.length} crons have no handler.` : `All ${crons.length} crons have a handler.`);
+  const missing = [...missingHandlers(crons), ...missingHandlers(jobs)];
+  for (const spec of missing) {
+    console.error(`${spec.name} (${"cron" in spec ? `${spec.cron} UTC` : "one-off job"}, ${spec.what}) has no handler yet: ${spec.owner}`);
+  }
+  const total = crons.length + jobs.length;
+  console.log(missing.length ? `${missing.length} of ${total} crons and jobs have no handler.` : `All ${total} crons and jobs have a handler.`);
   process.exit(missing.length ? 1 : 0);
 }
 
@@ -29,6 +33,7 @@ try {
   } else if (command === "status") {
     console.log(`Crons are ${await cronsPaused(db) ? "PAUSED" : "running"}.`);
     for (const spec of crons) console.log(`${spec.cron.padEnd(12)} ${spec.name.padEnd(28)} ${jobHandlers[spec.name] ? "handler" : `no handler (${spec.owner})`}`);
+    for (const spec of jobs) console.log(`${"one-off".padEnd(12)} ${spec.name.padEnd(28)} ${jobHandlers[spec.name] ? "handler" : `no handler (${spec.owner})`}`);
   } else if (command === "run") {
     const spec = crons.find((row) => row.name === rest[0]);
     const handler = spec && jobHandlers[spec.name];

@@ -41,9 +41,14 @@ export function serve<Args extends Query["args"], Result>(deps: RouteDeps, fn: Q
   return handler;
 }
 
-/** One shape for every error a route answers: `{ code, message }`, with the message in Indonesian when a member reads it. */
+/**
+ * One shape for every error a route answers: `{ code, message }`, with the message in Indonesian when a member reads it,
+ * and `fields` when a form's refusal names the fields at fault.
+ */
 export function errorAnswer(error: unknown, elysiaCode: string | number) {
-  if (error instanceof ApiError) return { status: error.status, body: { code: error.code, message: error.message } };
+  if (error instanceof ApiError) {
+    return { status: error.status, body: { code: error.code, message: error.message, ...(error.fields ? { fields: error.fields } : {}) } };
+  }
   if (error instanceof ArgumentError || elysiaCode === "VALIDATION" || elysiaCode === "PARSE") {
     return { status: 400, body: { code: "INVALID_ARGUMENT", message: "Data yang dikirim tidak sesuai." } };
   }

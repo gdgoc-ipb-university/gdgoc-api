@@ -45,7 +45,7 @@ const toRows = (counts: Map<string, number>) => [...counts].sort(([a], [b]) => a
 const tally = (rows: { key: string; count: number }[]) => new Map(rows.map(({ key, count }) => [key, count]));
 
 /** The one row, or none before the first rebuild. */
-async function statsRow(db: Tx) {
+async function statsRow(db: Tx): Promise<typeof memberStats.$inferSelect | null> {
   const [row] = await db.select().from(memberStats).orderBy(asc(memberStats.creationTime), asc(memberStats.id)).limit(1);
   return row ?? null;
 }

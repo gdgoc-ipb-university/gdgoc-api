@@ -30,6 +30,11 @@ export type Config = {
   leagueBucket: BucketConfig | null;
   /** Owners' verified emails, lower case (APPRECIATION_ADMIN_EMAILS); they hold every permission. */
   ownerEmails: string[];
+  /**
+   * `LEAGUE_TEAMS_OPEN=true`: Tech League's team registration, and the member oprec's league path, open early. For the
+   * development deployment behind staging only; production never sets it.
+   */
+  leagueTeamsOpen: boolean;
 };
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -70,5 +75,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     authForwardKey: value("AUTH_FORWARD_KEY"), discord: discordSettings(env),
     leagueBucket: bucketConfig(env),
     ownerEmails: (env.APPRECIATION_ADMIN_EMAILS ?? "").split(",").map((email) => email.trim().toLowerCase()).filter(Boolean),
+    leagueTeamsOpen: env.LEAGUE_TEAMS_OPEN === "true",
   };
 }
