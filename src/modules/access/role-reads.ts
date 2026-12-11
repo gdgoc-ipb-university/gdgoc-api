@@ -4,6 +4,7 @@ import { memberTagLabel } from "../../../packages/shared/src/lib/onboarding";
 import { isPermission } from "../../../packages/shared/src/lib/permissions";
 import { isOwner } from "../../auth/accounts";
 import { authUser } from "../../db/schema/auth";
+import { nameSearch } from "../../db/search";
 import { memberProfiles as p, roleAssignments as a, roles } from "../../db/schema/members";
 import { unique } from "../../db/unique";
 import { query } from "../../functions";
@@ -43,16 +44,15 @@ export const candidates = query({
     await requirePermission(ctx, "roles.manage");
     const term = search.trim();
     if (term.length < 2) return [];
-    const words = term.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu);
-    if (!words) return [];
+    const named = nameSearch(term);
+    if (!named) return [];
     const { db } = ctx;
-    const text = sql`to_tsvector('simple', ${p.fullName})`;
-    const prefix = sql`to_tsquery('simple', ${words.map(word => `${word}:*`).join(" & ")})`;
-    const rank = sql<number>`ts_rank_cd(${text}, ${prefix})`.as("rank");
+    const name = named(p.fullName);
+    const rank = name.rank.as("rank");
     // The 25-name search window comes before eligibility (including whether an account still exists).
     const found = db.select({ rank, id: p.id, creationTime: p.creationTime, ownerId: p.ownerId, name: p.fullName,
       memberType: p.memberType, division: p.division, completedAt: p.completedAt, deactivatedAt: p.deactivatedAt,
-    }).from(p).where(sql`${text} @@ ${prefix}`).orderBy(desc(rank), desc(p.creationTime), desc(p.id)).limit(25).as("found");
+    }).from(p).where(name.match).orderBy(desc(rank), desc(p.creationTime), desc(p.id)).limit(25).as("found");
     const rows = await db.select({ ownerId: found.ownerId, name: found.name, memberType: found.memberType,
       division: found.division, email: authUser.email, verified: authUser.emailVerified,
     }).from(found).innerJoin(authUser, eq(authUser.id, found.ownerId))

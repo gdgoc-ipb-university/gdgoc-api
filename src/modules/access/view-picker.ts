@@ -1,7 +1,8 @@
-import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, type SQL } from "drizzle-orm";
 import { t } from "elysia";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import { authUser } from "../../db/schema/auth";
+import { nameSearch } from "../../db/search";
 import { leagueParticipants } from "../../db/schema/league";
 import { memberProfiles, roles as roleTable } from "../../db/schema/members";
 import { query, type QueryCtx } from "../../functions";
@@ -32,13 +33,12 @@ export const targets = query({
       const row = user && await pickable(ctx, actor, user.id);
       return row ? [row] : [];
     }
-    const words = term.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu);
-    if (!words) return [];
-    const prefix = sql`to_tsquery('simple', ${words.map(word => `${word}:*`).join(" & ")})`;
+    const named = nameSearch(term);
+    if (!named) return [];
     const searchNames = (table: typeof memberProfiles | typeof leagueParticipants, scope?: SQL) => {
-      const text = sql`to_tsvector('simple', ${table.fullName})`;
-      return ctx.db.select({ ownerId: table.ownerId }).from(table).where(and(scope, sql`${text} @@ ${prefix}`))
-        .orderBy(desc(sql`ts_rank_cd(${text}, ${prefix})`), desc(table.creationTime), desc(table.id)).limit(maxTargets);
+      const { match, rank } = named(table.fullName);
+      return ctx.db.select({ ownerId: table.ownerId }).from(table).where(and(scope, match))
+        .orderBy(desc(rank), desc(table.creationTime), desc(table.id)).limit(maxTargets);
     };
     // Convex ranked the two indexes independently, then preferred member matches and deduplicated before loading accounts.
     const ids = new Set<string>();
