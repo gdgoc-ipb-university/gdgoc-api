@@ -1,15 +1,35 @@
+import { cors } from "@elysiajs/cors";
 import { openapi } from "@elysiajs/openapi";
 import { Elysia, t } from "elysia";
-import { authRoutes } from "./auth/server";
+import { authFunctionRoutes } from "./auth/functions";
+import { authServer } from "./auth/server";
 import type { Config } from "./config";
 import type { Db } from "./db/client";
+import { errorAnswer, type RouteDeps } from "./routes";
 
 /**
  * The whole API. Modules (src/modules/<name>) are added with `.use()`; their routes appear in the spec at /openapi
  * (the reader) and /openapi/json (the document), which is the API spec CONTRIBUTING.md points to.
  */
 export function createApp({ db, config }: { db: Db; config: Config }) {
+  const auth = authServer(db, config);
+  const deps: RouteDeps = { db, config, identityOf: auth.identityOf };
   return new Elysia()
+    // The site and the league call the API from the browser with the member's cookie (AUTH_COOKIE_DOMAIN).
+    .use(cors({ origin: [config.siteUrl, ...(config.leagueUrl ? [config.leagueUrl] : [])].map((url) => new URL(url).origin), credentials: true }))
+    // Every answer is JSON, as Convex's were: Elysia sends objects as JSON but null as an empty body and a string as
+    // text, so a signed-out `null` would reach gdgoc-web as "".
+    .mapResponse(({ responseValue, set }) => {
+      if (responseValue instanceof Response || (typeof responseValue === "object" && responseValue !== null)) return;
+      return new Response(JSON.stringify(responseValue ?? null), {
+        status: typeof set.status === "number" ? set.status : 200, headers: { "content-type": "application/json;charset=utf-8" },
+      });
+    })
+    .onError(({ error, code, set }) => {
+      const answer = errorAnswer(error, code);
+      set.status = answer.status;
+      return answer.body;
+    })
     .use(openapi({
       documentation: {
         info: {
@@ -23,7 +43,8 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
       response: t.Object({ ok: t.Literal(true) }),
       detail: { summary: "Whether the API process is up", tags: ["Health"] },
     })
-    .use(authRoutes(db, config));
+    .use(auth.routes)
+    .use(authFunctionRoutes(deps));
 }
 
 /**

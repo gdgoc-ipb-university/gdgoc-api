@@ -6,6 +6,7 @@ import type { Db } from "../db/client";
 import { newId } from "../db/id";
 import { authSchema } from "../db/schema/auth";
 import { authAlerts } from "../incidents";
+import type { Identity } from "../functions";
 import { withTrustedClientIp } from "./client-ip";
 import { type DiscordAccountHandlers, type DiscordLinkCheck, discordAccountHooks, discordAuthOptions } from "./discord";
 import { networkOptions, rateLimit, sessionCache } from "./options";
@@ -41,14 +42,24 @@ export function createAuth(db: Db, config: Config, discord?: DiscordLinking) {
 }
 
 /**
- * `/api/auth/*`, where gdgoc-web's `/api/auth` forward and Google's return arrive. Every request gets the member's IP
- * decided here (client-ip.ts), and failures post to the incident channel (incidents.ts), as Convex's did.
+ * Better Auth for the app, from one instance:
+ * - `routes`: `/api/auth/*`, where gdgoc-web's `/api/auth` forward and Google's return arrive. Every request gets the
+ *   member's IP decided here (client-ip.ts), and failures post to the incident channel (incidents.ts), as Convex's did;
+ * - `identityOf`: who a request comes from by its session cookie, null when signed out or the session ended.
  */
-export function authRoutes(db: Db, config: Config, discord?: DiscordLinking) {
+export function authServer(db: Db, config: Config, discord?: DiscordLinking) {
   const auth = createAuth(db, config, discord);
   const handler = authAlerts(db, config)((request) => auth.handler(request));
-  return new Elysia({ name: "auth" })
-    .all("/api/auth/*", ({ request }) => handler(withTrustedClientIp(request, config.authForwardKey)), {
-      detail: { hide: true },
-    });
+  return {
+    routes: new Elysia({ name: "auth" })
+      .all("/api/auth/*", ({ request }) => handler(withTrustedClientIp(request, config.authForwardKey)), {
+        detail: { hide: true },
+      }),
+    identityOf: async (request: Request): Promise<Identity | null> => {
+      const found = await auth.api.getSession({ headers: request.headers });
+      if (!found) return null;
+      const { user, session } = found;
+      return { subject: user.id, sessionId: session.id, email: user.email, emailVerified: user.emailVerified, name: user.name };
+    },
+  };
 }

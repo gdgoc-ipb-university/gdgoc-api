@@ -2,6 +2,7 @@ import type { Static, TSchema } from "@sinclair/typebox";
 import type { Tx } from "../src/db/client";
 import { write } from "../src/db/write";
 import { type Identity, type Mutation, type Query, runMutation, runQuery } from "../src/functions";
+import { testConfig } from "./config";
 import { type TestDatabase, testDatabase } from "./db";
 
 // The shape of convex-test, over the API's own functions, so a ported test keeps its structure: seed with `t.run`, call
@@ -21,12 +22,16 @@ export type ApiTest = Caller & {
   database: TestDatabase;
 };
 
-/** A fresh, migrated database and a caller over it; `await t.database.drop()` in `afterAll`. */
-export async function apiTest(): Promise<ApiTest> {
+/**
+ * A fresh, migrated database and a caller over it, with the test configuration plus `env` (as Convex tests stubbed
+ * environment variables); `await t.database.drop()` in `afterAll`.
+ */
+export async function apiTest(env: Record<string, string> = {}): Promise<ApiTest> {
   const database = await testDatabase();
+  const deps = { db: database.db, config: testConfig(env) };
   const as = (identity: Identity | null): Caller => ({
-    query: (fn, args) => runQuery(database.db, identity, fn, args),
-    mutation: (fn, args) => runMutation(database.db, identity, fn, args),
+    query: (fn, args) => runQuery(deps, identity, fn, args),
+    mutation: (fn, args) => runMutation(deps, identity, fn, args),
   });
   return {
     ...as(null),
