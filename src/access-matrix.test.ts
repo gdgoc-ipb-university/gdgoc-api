@@ -3,12 +3,13 @@
 // refuses one holding every other catalog key.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { serializeSignedCookie } from "better-call";
+import { chapterPeriod } from "../packages/shared/src/lib/chapter";
 import { normalizePermissions, permissions, type Permission } from "../packages/shared/src/lib/permissions";
 import { testConfig } from "../test/config";
 import { type TestDatabase, testDatabase } from "../test/db";
 import { type App, createApp } from "./app";
 import { authSession, authUser } from "./db/schema/auth";
-import { memberProfiles, roleAssignments, roles } from "./db/schema/members";
+import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema/members";
 import { isServedHandler } from "./routes";
 
 /** The key each staff route checks (#699), then any other key the narrowest working call needs. */
@@ -18,6 +19,7 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "memberOprec.panel": ["members.oprec"],
   "memberOprec.set": ["members.oprec"],
   "photos.removeFor": ["members.manage"],
+  "cards.setRevoked": ["cards.manage"],
 };
 
 /** Other keys that open the same route, left out of the role holding "every other key". None of the served routes has one yet. */
@@ -41,6 +43,10 @@ const OPEN: Record<string, string> = {
   "photos.uploadUrl": "an upload address for the caller's own photo (photos.test.ts)",
   "photos.set": "makes the caller's own upload their photo (photos.test.ts)",
   "photos.remove": "removes the caller's own photo (photos.test.ts)",
+  "cards.mine": "the caller's own card (cards.test.ts)",
+  "cards.ensure": "issues the caller's own card (cards.test.ts)",
+  "cards.reissue": "replaces the caller's own QR (cards.test.ts)",
+  "cards.verify": "public: what a scanned QR shows depends on who scans it (cards.test.ts)",
 };
 
 const config = testConfig();
@@ -78,6 +84,11 @@ const ARGS: Record<string, () => Promise<object>> = {
   "memberOprec.panel": async () => ({}),
   "memberOprec.set": async () => ({ open: true, message: "" }),
   "photos.removeFor": async () => ({ ownerId: "rania" }),
+  // A card to block, seeded once for this row.
+  "cards.setRevoked": async () => {
+    await database.db.insert(memberCards).values({ ownerId: "rania", period: chapterPeriod.year, number: "2627-0099", token: "matrix-card-token-00000", issuedAt: 1 });
+    return { ownerId: "rania", revoked: true };
+  },
 };
 
 async function account(id: string, name: string) {
