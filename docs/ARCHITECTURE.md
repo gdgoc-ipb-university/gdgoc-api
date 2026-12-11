@@ -77,6 +77,13 @@ only teammate names and role labels and leaves withdrawn participants out.
 Only cohort managers grant mentoring per role. A mentor sees the names of active participants
 in those roles. Active participants cannot also become mentors of their own cohort.
 
+The Challenge worker rebuilds `/flags/board` and per-task counts in one transaction. A burst
+of solves requests one refresh after ten seconds. `/flags/solves` is for assignment reviewers.
+
+`/assignments/submitFlag` checks the audience and deadline, then counts attempts and awards
+locked points in the same serializable write. Staff with the answer cannot compete. A committed
+attempt invalidates `challenge:<assignmentId>`; the worker publishes `board:challenge` after rebuilding.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.
