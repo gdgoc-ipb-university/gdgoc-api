@@ -55,6 +55,9 @@ The `/league` routes use a participant profile for the current season, independe
 Team changes enqueue Discord sync in the write transaction and publish a `team:<id>` invalidation on Postgres
 channel `live` for #4. The judging code stays on the staff side.
 
+Staff use `/leagueStaff` for the team list, totals and export. Only `league.manage` can import registrations
+through `/league/importRegistrations`, which looks up the current captains again.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.

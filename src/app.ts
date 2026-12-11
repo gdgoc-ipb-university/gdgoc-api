@@ -10,7 +10,7 @@ import { rolesRoutes } from "./modules/access/roles";
 import { viewAsRoutes } from "./modules/access/view-routes";
 import { dashboardRoutes } from "./modules/dashboard/routes";
 import { downloadRoutes } from "./modules/league/download-routes";
-import { leagueRoutes } from "./modules/league/routes";
+import { leagueRoutes, staffRoutes } from "./modules/league/routes";
 import { paymentRoutes } from "./modules/league/payments";
 import { cardPrintRoutes } from "./modules/members/card-print";
 import { cardsRoutes } from "./modules/members/cards";
@@ -61,6 +61,7 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
     .use(viewAsRoutes(deps))
     .use(downloadRoutes(deps))
     .use(leagueRoutes(deps))
+    .use(staffRoutes(deps))
     .use(paymentRoutes(deps))
     .use(membersRoutes(deps))
     .use(memberOprecRoutes(deps))
