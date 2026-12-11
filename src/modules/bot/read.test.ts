@@ -1,0 +1,135 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { testConfig } from "../../../test/config";
+import { testDatabase } from "../../../test/db";
+import { createApp } from "../../app";
+import { botEventVersions, botRequests } from "../../db/schema/discord";
+import { memberOprec } from "../../db/schema/members";
+import { assignmentFlags, assignments, assignmentSubmissions, cohorts, enrolments, flagSolves } from "../../db/schema/programs";
+
+const key = "bot-key-0123456789abcdef";
+const site = "https://staging.example";
+const paths = ["/bot/v1/programs", "/bot/v1/events", "/bot/v1/tasks", "/bot/v1/cohorts", "/bot/v1/member-oprec", "/bot/v1/changes?since=0", "/bot/v1/league", "/bot/v1/league/categories/ui-ux-design"];
+
+let database: Awaited<ReturnType<typeof testDatabase>>;
+beforeAll(async () => { database = await testDatabase(); });
+afterAll(async () => { await database.drop(); });
+afterEach(async () => {
+  for (const table of [botEventVersions, botRequests, memberOprec, assignmentFlags, assignments, assignmentSubmissions, cohorts, enrolments, flagSolves]) {
+    await database.db.delete(table);
+  }
+});
+function setup(leagueUrl?: string) {
+  const { db } = database;
+  const config = testConfig({ SITE_URL: site, BOT_READ_KEY: key, LEAGUE_URL: leagueUrl ?? "" });
+  return { config, db, app: createApp({ config, db }) };
+}
+type T = ReturnType<typeof setup>;
+
+function get(t: T, path: string, authorization: string | null = `Bearer ${key}`) {
+  return t.app.handle(new Request("http://localhost" + path, { headers: authorization === null ? {} : { Authorization: authorization } }));
+}
+const keys = (value: object) => Object.keys(value).sort();
+
+describe("the key", () => {
+  it("answers 503 on every route while BOT_READ_KEY is not set", async () => {
+    const t = setup();
+    for (const value of [undefined, "", "  "]) {
+      t.config.botReadKey = value?.trim() || undefined;
+      for (const path of [...paths, "/bot/v1/nope"]) {
+        const response = await get(t, path);
+        expect(response.status).toBe(503);
+        expect(JSON.parse(await response.text())).toEqual({ error: "unavailable" });
+      }
+    }
+  });
+
+  it("answers 401 the same way for a missing, wrong or malformed key, before looking at the path", async () => {
+    const t = setup();
+    for (const authorization of [null, "", `Bearer ${key}x`, `Bearer ${key.slice(1)}`, `Basic ${key}`, key, "Bearer"]) {
+      for (const path of [...paths, "/bot/v1/nope"]) {
+        const response = await get(t, path, authorization);
+        expect(response.status).toBe(401);
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        expect(await response.text()).toBe('{"error":"unauthorized"}');
+      }
+    }
+    // A wrong key takes nothing from the bucket.
+    expect((await t.db.select().from(botRequests))[0]).toBeUndefined();
+  });
+
+  it("answers 404 for an unknown path with the key", async () => {
+    const response = await get(setup(), "/bot/v1/members");
+    expect(response.status).toBe(404);
+    expect(JSON.parse(await response.text())).toEqual({ error: "not_found" });
+  });
+});
+
+describe("the rate limit", () => {
+  it("answers 429 with Retry-After once the bucket is empty, and lets requests through as it refills", async () => {
+    const t = setup();
+    await t.db.insert(botRequests).values({ tokens: 0.2, tokensAt: Date.now() });
+    const limited = await get(t, "/bot/v1/programs");
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("Retry-After")).toBe("1");
+    expect(JSON.parse(await limited.text())).toEqual({ error: "rate_limited" });
+
+    await t.db.update(botRequests).set({ tokens: 0, tokensAt: Date.now() - 1_500 });
+    expect((await get(t, "/bot/v1/programs")).status).toBe(200);
+    expect((await get(t, "/bot/v1/programs")).status).toBe(429);
+  });
+
+  it("takes one request per call from a full bucket", async () => {
+    const t = setup();
+    for (let i = 0; i < 3; i++) expect((await get(t, "/bot/v1/programs")).status).toBe(200);
+    const bucket = (await t.db.select().from(botRequests))[0];
+    expect(bucket!.tokens).toBeGreaterThan(56.9);
+    expect(bucket!.tokens).toBeLessThan(58);
+  });
+});
+
+describe("the allowlist", () => {
+  it("sends only these fields from /programs, cached for a minute", async () => {
+    const response = await get(setup("https://league.staging.example"), "/bot/v1/programs");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, max-age=60");
+    expect(response.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
+    const body = JSON.parse(await response.text());
+    expect(keys(body)).toEqual(["programs", "serverTime"]);
+    for (const program of body.programs) expect(keys(program)).toEqual(["description", "id", "name", "schedule", "scheduleUrl", "url"]);
+    expect(body.programs.find((program: { id: string }) => program.id === "tech-league")).toMatchObject({ url: "https://league.staging.example/", scheduleUrl: "https://league.staging.example/jadwal" });
+  });
+
+  it("sends only these fields from /events", async () => {
+    const body = JSON.parse(await (await get(setup(), "/bot/v1/events")).text());
+    expect(keys(body)).toEqual(["events", "serverTime"]);
+    expect(body.events).toHaveLength(programEvents().length);
+    for (const event of body.events) {
+      expect(keys(event)).toEqual(["end", "endsAt", "id", "kind", "note", "phase", "program", "start", "startsAt", "title", "updatedAt", "url"]);
+    }
+    // Events already there when the API first runs count as old.
+    expect(body.events.filter((event: { updatedAt: number | null }) => event.updatedAt !== null)).toHaveLength(0);
+  });
+
+  it("sends only these fields from /cohorts, and nothing about who made them or who is in them", async () => {
+    const t = setup();
+    await t.db.transaction(async (db) => {
+      const cohortId = await db.insert(cohorts).values({
+        slug: "catalyst-2026", name: "GDGoC Catalyst 2026/27", status: "active", attendanceTarget: 0.7,
+        roles: [{ key: "hacker", name: "Hacker" }, { key: "hipster", name: "Hipster" }], createdBy: "staff-account-id", createdAt: 1, updatedAt: 2,
+      }).returning().then(([row]) => row.id);
+      await db.insert(enrolments).values({
+        cohortId, email: "peserta@example.com", name: "Peserta Uji", role: "hacker", status: "active", importedAt: 1, importedBy: "staff-account-id",
+      });
+    });
+    const response = await get(t, "/bot/v1/cohorts");
+    const text = await response.clone().text();
+    const body = JSON.parse(await response.text());
+    expect(keys(body)).toEqual(["cohorts", "serverTime"]);
+    expect(body.cohorts).toHaveLength(1);
+    expect(keys(body.cohorts[0])).toEqual(["discordChannelId", "id", "name", "roles", "slug", "status"]);
+    expect(body.cohorts[0]).toMatchObject({ slug: "catalyst-2026", name: "GDGoC Catalyst 2026/27", status: "active", discordChannelId: null });
+    expect(body.cohorts[0].roles).toEqual([{ key: "hacker", name: "Hacker" }, { key: "hipster", name: "Hipster" }]);
+    for (const secret of ["staff-account-id", "peserta@example.com", "Peserta Uji", "0.7"]) expect(text).not.toContain(secret);
+  });
+});
+
