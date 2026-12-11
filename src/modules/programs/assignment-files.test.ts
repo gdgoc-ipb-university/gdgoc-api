@@ -5,7 +5,8 @@ import { toJakartaInput } from "../../../packages/shared/src/lib/assignment";
 import { type SubmissionFilter } from "../../../packages/shared/src/lib/assignment";
 import { seedRoles } from "../access/seed";
 import { setActive } from "../dashboard/manage";
-import { submissionReviews } from "../../db/schema/programs";
+import { memberProfiles } from "../../db/schema/members";
+import { assignments, submissionReviews } from "../../db/schema/programs";
 import { giveRole, account, type Account } from "../../../test/accounts";
 import { type ApiTest, apiTest } from "../../../test/api";
 import { testConfig } from "../../../test/config";
@@ -422,5 +423,139 @@ describe("a task's submissions a page at a time (#685)", () => {
     expect(await list({ pageSize: 1, page: 2 })).toMatchObject({ total: 3, page: 2, pageCount: 3, rows: [expect.anything()] });
     expect(await list({ pageSize: 1, page: 9 })).toMatchObject({ page: 3 });
     await expect(member.query(tasks.submissions, { id, ...everySubmission })).rejects.toThrow("hanya untuk pemegang izin");
+  });
+});
+
+const everyMissing = { page: 1, pageSize: 100 };
+describe("assignment audience", () => {
+  async function tag(t: ApiTest, user: Account, memberType: "core" | "bod") {
+    await t.run((tx) => tx.update(memberProfiles).set({ memberType }).where(eq(memberProfiles.ownerId, user.id)));
+  }
+  async function groups() {
+    const { t, owner, member, other } = await world();
+    const core = await account(t, "core@example.com");
+    await tag(t, core, "core");
+    await tag(t, other, "bod");
+    return { t, owner, member, core, bod: other };
+  }
+
+  it("gives new assignments to Members by default and refuses an empty audience", async () => {
+    const { t, owner, member, core } = await groups();
+    const id = await owner.mutation(tasks.create, { values: values(), publish: true });
+    expect((await t.run(async (tx) => (await tx.select().from(assignments).where(eq(assignments.id, id)))[0]))?.audience).toEqual(["member"]);
+    expect(await member.query(tasks.list, {})).toHaveLength(1);
+    expect(await core.query(tasks.list, {})).toEqual([]);
+    await expect(owner.mutation(tasks.create, { values: { ...values(), audience: [] }, publish: true })).rejects.toThrow("Lengkapi");
+  });
+
+  it("shows and accepts a Core Team assignment for the core team only", async () => {
+    const { owner, member, core, bod } = await groups();
+    const id = await owner.mutation(tasks.create, { values: { ...values(), audience: ["core"] }, publish: true });
+    for (const outsider of [member, bod]) {
+      expect(await outsider.query(tasks.list, {})).toEqual([]);
+      expect(await outsider.query(tasks.get, { id })).toBeNull();
+      await expect(outsider.mutation(tasks.generateUploadUrl, { assignmentId: id, size: 512, contentType: "application/pdf" })).rejects.toThrow("tidak ditemukan");
+      await expect(outsider.mutation(tasks.submit, { assignmentId: id, revision: 0, answer: "Coba", fileIds: [] })).rejects.toThrow("tidak ditemukan");
+      const open = await owner.mutation(tasks.create, { values: { ...values(), audience: ["member", "bod"] }, publish: true });
+      const storageId = await upload(outsider, open);
+      await owner.mutation(tasks.remove, { id: open, revision: 0 });
+      expect(await outsider.action(tasks.attachFile, { assignmentId: id, storageId, name: "a.pdf" })).toEqual({ error: expect.stringContaining("tidak ditemukan") });
+    }
+    expect(await core.query(tasks.list, {})).toHaveLength(1);
+    expect((await core.query(tasks.get, { id }))?.assignment.id).toBe(id);
+    await attach(core, id);
+    await core.mutation(tasks.submit, { assignmentId: id, revision: 0, answer: "Selesai", fileIds: [] });
+    // Staff see every assignment whatever its audience.
+    expect((await owner.query(tasks.get, { id }))?.canManage).toBe(true);
+    expect(await owner.query(tasks.missing, { id, ...everyMissing })).toMatchObject({ active: 1, submitted: 1, rows: [] });
+  });
+
+  it("treats BoD as its own group and all three groups as everyone", async () => {
+    const { owner, member, core, bod } = await groups();
+    const coreOnly = await owner.mutation(tasks.create, { values: { ...values(), audience: ["core"] }, publish: true });
+    const board = await owner.mutation(tasks.create, { values: { ...values(), title: "Rapat BoD", audience: ["bod"] }, publish: true });
+    const everyone = await owner.mutation(tasks.create, { values: { ...values(), title: "Semua", audience: ["bod", "member", "core"] }, publish: true });
+    expect((await bod.query(tasks.list, {})).map((item) => item.id).sort()).toEqual([board, everyone].sort());
+    expect((await core.query(tasks.list, {})).map((item) => item.id).sort()).toEqual([coreOnly, everyone].sort());
+    expect((await member.query(tasks.list, {})).map((item) => item.id)).toEqual([everyone]);
+    const all = await owner.query(tasks.missing, { id: everyone, ...everyMissing });
+    expect(all.active).toBe(3);
+    expect((await owner.query(tasks.get, { id: everyone }))?.assignment.audience).toEqual(["member", "core", "bod"]);
+  });
+
+  it("reads assignments from before audiences as Core Team only, and old tabs keep that on edit", async () => {
+    const { t, owner, member, core } = await groups();
+    const id = await owner.mutation(tasks.create, { values: values(), publish: true });
+    await t.run((tx) => tx.update(assignments).set({ audience: null }).where(eq(assignments.id, id)));
+    expect(await member.query(tasks.get, { id })).toBeNull();
+    expect(await core.query(tasks.list, {})).toHaveLength(1);
+    expect(await owner.query(tasks.missing, { id, ...everyMissing })).toMatchObject({ active: 1, rows: [{ name: "core" }] });
+    await owner.mutation(tasks.update, { id, revision: 0, values: values() });
+    expect((await t.run(async (tx) => (await tx.select().from(assignments).where(eq(assignments.id, id)))[0]))?.audience).toEqual(["core"]);
+    expect(await member.query(tasks.list, {})).toEqual([]);
+  });
+
+  it("hides an assignment from members dropped from its audience and keeps their submission for staff", async () => {
+    const { owner, member, core } = await groups();
+    const id = await owner.mutation(tasks.create, { values: { ...values(), audience: ["member", "core"] }, publish: true });
+    await member.mutation(tasks.submit, { assignmentId: id, revision: 0, answer: "Sudah", fileIds: [] });
+    await owner.mutation(tasks.update, { id, revision: 0, values: { ...values(), audience: ["core"] } });
+    expect(await member.query(tasks.list, {})).toEqual([]);
+    expect(await member.query(tasks.get, { id })).toBeNull();
+    await expect(member.mutation(tasks.submit, { assignmentId: id, revision: 1, answer: "Lagi", fileIds: [] })).rejects.toThrow("tidak ditemukan");
+    expect((await owner.query(tasks.submissions, { id, ...everySubmission })).rows.map((row) => row.answer)).toEqual(["Sudah"]);
+    expect(await owner.query(tasks.missing, { id, ...everyMissing })).toMatchObject({ active: 1, submitted: 0, rows: [{ name: "core" }] });
+    expect(await core.query(tasks.list, {})).toHaveLength(1);
+  });
+});
+
+describe("who has not submitted, a page at a time (#685)", () => {
+  it("lists active members who have not submitted, leaving out staff and deactivated accounts", async () => {
+    const { t, owner, member } = await world(); // `other` from world() is the one who never submits
+    const idle = await account(t, "idle@example.com");
+    const admin = await account(t, "admin@example.com");
+    await giveRole(t, owner, admin.id, "admin");
+    await owner.mutation(setActive, { ownerId: idle.id, active: false });
+    const id = await owner.mutation(tasks.create, { values: values(), publish: true });
+    await expect(member.query(tasks.missing, { id, ...everyMissing })).rejects.toThrow("hanya untuk pemegang izin");
+    expect(await owner.query(tasks.missing, { id, ...everyMissing })).toMatchObject({ active: 2, submitted: 0 });
+    await member.mutation(tasks.submit, { assignmentId: id, revision: 0, answer: "Selesai", fileIds: [] });
+    const result = await admin.query(tasks.missing, { id, ...everyMissing });
+    expect(result).toMatchObject({ active: 2, submitted: 1 });
+    expect(result.rows.map((row) => [row.name, row.email, row.campus])).toEqual([["other", "other@example.com", "IPB University"]]);
+  });
+
+  it("pages the list by name with the page's emails, and gives the whole list to copy", async () => {
+    const { t, owner, member, other } = await world();
+    const third = await account(t, "third@example.com");
+    const reviewer = await account(t, "reviewer@example.com");
+    const id = await owner.mutation(tasks.create, { values: values(), publish: true });
+    await owner.mutation(tasks.setReviewer, { id, ownerId: reviewer.id, reviewer: true });
+    // The owner and the task's reviewer are not expected to submit; the rest come by name.
+    expect(await owner.query(tasks.missing, { id, page: 2, pageSize: 2 })).toMatchObject({
+      active: 3, submitted: 0, total: 3, page: 2, pageCount: 2, rows: [{ key: third.id, name: "third", email: "third@example.com", unclaimed: false }],
+    });
+    expect(await owner.query(tasks.missing, { id, page: 9, pageSize: 2 })).toMatchObject({ page: 2 });
+    await member.mutation(tasks.submit, { assignmentId: id, revision: 0, answer: "Selesai", fileIds: [] });
+    expect(await owner.query(tasks.missingContacts, { id })).toEqual([{ name: "other", email: "other@example.com" }, { name: "third", email: "third@example.com" }]);
+    // A reviewer gets names only.
+    expect((await reviewer.query(tasks.missing, { id, ...everyMissing })).rows.map((row) => [row.name, row.email])).toEqual([["other", ""], ["third", ""]]);
+    expect(await reviewer.query(tasks.missingContacts, { id })).toEqual([{ name: "other", email: "" }, { name: "third", email: "" }]);
+    await expect(other.query(tasks.missingContacts, { id })).rejects.toThrow("hanya untuk pemegang izin");
+  });
+
+  it("keeps flag tasks out of hand grading, review queues and the missing list", async () => {
+    const { t, owner, member, other } = await world();
+    const open = await owner.mutation(tasks.create, { values: values(), publish: true });
+    const id = await owner.mutation(tasks.create, { values: { ...values(), flag: { flag: "GDGOC{flag}", maxPoints: "100", minPoints: "20", decrement: "10" } }, publish: true });
+    await expect(member.mutation(tasks.submit, { assignmentId: id, revision: 0, answer: "flag", fileIds: [] })).rejects.toThrow("dijawab dengan flag");
+    await expect(upload(member, id)).rejects.toThrow("dijawab dengan flag");
+    const storageId = await upload(member, open);
+    expect(await member.action(tasks.attachFile, { assignmentId: id, storageId, name: "flag.pdf" })).toEqual({ error: expect.stringContaining("dijawab dengan flag") });
+    await expect(owner.mutation(tasks.setReviewer, { id, ownerId: other.id, reviewer: true })).rejects.toThrow("tidak memakai penilai");
+    await t.run((tx) => tx.update(assignments).set({ reviewers: [other.id] }).where(eq(assignments.id, id)));
+    expect(await other.query(tasks.reviewing, {})).toEqual([]);
+    await expect(other.query(tasks.submissions, { id, ...everySubmission })).rejects.toThrow("hanya untuk pemegang izin");
+    expect(await owner.query(tasks.missing, { id, ...everyMissing })).toMatchObject({ active: 0, submitted: 0, total: 0, rows: [] });
   });
 });
