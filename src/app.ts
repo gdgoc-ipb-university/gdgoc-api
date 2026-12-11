@@ -8,6 +8,7 @@ import type { Config } from "./config";
 import type { Db } from "./db/client";
 import { rolesRoutes } from "./modules/access/roles";
 import { viewAsRoutes } from "./modules/access/view-routes";
+import { botRoutes } from "./modules/bot/read";
 import { dashboardRoutes } from "./modules/dashboard/routes";
 import { syncRoutes } from "./modules/gogo/sync";
 import { memoryRoutes } from "./modules/gogo/search";
@@ -58,6 +59,7 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
     })
     .use(auth.routes)
     .use(syncRoutes(deps))
+    .use(botRoutes(deps))
     .use(memoryRoutes(deps))
     .use(authFunctionRoutes(deps))
     .use(rolesRoutes(deps))
