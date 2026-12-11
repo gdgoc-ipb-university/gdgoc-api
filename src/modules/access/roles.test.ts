@@ -42,30 +42,30 @@ beforeAll(async () => {
     ...KEYS.filter((key) => key !== manage).map((key) => assignment("all-but-manage", key)),
   ]);
   app = createApp({ db, config }).listen({ hostname: "127.0.0.1", port: 0 });
-  url = `http://127.0.0.1:${app.server!.port}/roles/list`;
+  url = `http://127.0.0.1:${app.server!.port}/roles/`;
 });
 afterAll(async () => { await app?.stop(); await database?.drop(); });
 
-async function list(key?: string) {
-  const headers = new Headers({ "content-type": "application/json" });
+async function post(endpoint: string, key?: string, body: object = {}) {
+  const headers = new Headers({ "content-type": "application/json", origin: config.siteUrl });
   if (key) headers.set("cookie", (await serializeSignedCookie("better-auth.session_token", key, config.betterAuthSecret)).split(";")[0]!);
-  return fetch(url, { method: "POST", headers, body: "{}" });
+  return fetch(url + endpoint, { method: "POST", headers, body: JSON.stringify(body) });
 }
 
 it("refuses a request without a session", async () => {
-  const response = await list();
+  const response = await post("list");
   expect(response.status).toBe(401);
   expect(await response.json()).toMatchObject({ code: "UNAUTHENTICATED" });
 });
 
 it("refuses a member who holds every catalog key except roles.manage", async () => {
-  const response = await list("all-but-manage");
+  const response = await post("list", "all-but-manage");
   expect(response.status).toBe(403);
   expect(await response.json()).toMatchObject({ code: "FORBIDDEN" });
 });
 
 it.each(KEYS)("checks a member holding only %s", async (key) => {
-  const response = await list(key);
+  const response = await post("list", key);
   if (key !== manage) {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ code: "FORBIDDEN" });
@@ -80,4 +80,23 @@ it.each(KEYS)("checks a member holding only %s", async (key) => {
     { ...fields, id: "empty", name: "Dana", system: false, tagDivision: null, permissions: [], members: 0 },
   ]);
   expect(rows.slice(3).map(({ id }) => id)).toEqual(KEYS.filter((key) => key !== manage).sort((a, b) => a.localeCompare(b, "id")));
+});
+
+it("allows role management with its single key and refuses it with every other key combined", async () => {
+  const fields = { name: "Relawan", description: "", permissions: [], tagDivision: null };
+  async function checked(endpoint: string, args: object) {
+    const refused = await post(endpoint, "all-but-manage", args);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ code: "FORBIDDEN" });
+    const allowed = await post(endpoint, manage, args);
+    expect(allowed.status).toBe(200);
+    return allowed.json();
+  }
+  const id = await checked("create", fields);
+  expect(typeof id).toBe("string");
+  await checked("update", { id, ...fields, name: "Tim relawan" });
+  const recipient = { roleId: id, ownerId: "members.view" };
+  await checked("assign", recipient);
+  await checked("unassign", recipient);
+  await checked("remove", { id });
 });
