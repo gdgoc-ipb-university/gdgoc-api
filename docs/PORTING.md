@@ -31,9 +31,11 @@ Each Convex `query`, `mutation`, `internalQuery` and `internalMutation` becomes 
   if the target is gone or the caller lost permission to view it. Queries stay readable. Register module routes with
   `serve`; the route coverage test rejects raw handlers that bypass the function runner.
 - **Actions** become plain async functions that call outside services and run `write()` steps.
-- `ctx.scheduler.runAfter` becomes a pg-boss job (#5). A cron keeps its row in `src/jobs/schedule.ts`; the module
-  registers its handler in `src/jobs/handlers.ts` (a `JobHandler` that runs the module's functions with
-  `runMutation`), and the "Cron handlers" CI check turns green once every row has one.
+- `ctx.scheduler` stays in mutations (`src/jobs/scheduler.ts`): `runAfter(delayMs, name, data)`, `runAt`, `state` and
+  `cancel` run in the mutation's transaction, so a job exists only if the mutation commits. A job id is a pg-boss id;
+  store its queue name with it. A one-off job gets a row in `src/jobs/queues.ts`, a cron keeps its row in
+  `src/jobs/schedule.ts`, and either registers its handler in `src/jobs/handlers.ts` (a `JobHandler` that runs the
+  module's functions with `runMutation`). The "Cron handlers" CI check turns green once every cron has one.
 - `Date.now()` inside a mutation is fine: Convex fixed it per run, and a retry here simply reads the clock again.
 
 ## Routes

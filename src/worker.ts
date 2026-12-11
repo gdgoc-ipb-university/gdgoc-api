@@ -13,7 +13,7 @@ const queueClient = new SQL({ url: config.databaseUrl, max: 4 });
 const boss = createBoss(queueClient);
 boss.on("error", (error) => console.error("pg-boss:", error));
 await boss.start();
-const left = await startWorker(boss, { deps: { db, config }, alert: jobAlerts(db, config) });
+const left = await startWorker(boss, { deps: { db, config, boss }, alert: jobAlerts(db, config) });
 for (const spec of left) console.warn(`Cron ${spec.name} is not scheduled: no handler yet (${spec.owner})`);
 console.log("gdgoc-api worker started");
 
