@@ -11,7 +11,7 @@ import { type TestDatabase, testDatabase } from "../test/db";
 import { type App, createApp } from "./app";
 import { createBoss, createQueues } from "./jobs/worker";
 import { authSession, authUser } from "./db/schema/auth";
-import { gogoChannels, gogoFacts } from "./db/schema/gogo";
+import { gogoChannels, gogoFacts, gogoTeachers } from "./db/schema/gogo";
 import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema/members";
 import { isServedHandler } from "./routes";
 
@@ -19,7 +19,8 @@ import { isServedHandler } from "./routes";
 const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["list", "get", "candidates", "memberRoles", "create", "update", "remove", "assign", "unassign"].map((name) => [`roles.${name}`, ["roles.manage"]])),
   ...Object.fromEntries(["start", "targets", "target", "roles"].map((name) => [`viewAs.${name}`, ["impersonate.view"]])),
-  ...Object.fromEntries(["overview", "facts", "addFact", "editFact", "pinFact", "removeFact", "channels", "saveChannel", "resetChannels", "activity"].map((name) => [`gogo.${name}`, ["gogo.manage"]])),
+  ...Object.fromEntries(["overview", "facts", "addFact", "editFact", "pinFact", "removeFact", "channels", "saveChannel", "resetChannels", "activity", "teachers", "auditLog"].map((name) => [`gogo.${name}`, ["gogo.manage"]])),
+  ...Object.fromEntries(["teacherCandidates", "allowTeacher", "removeTeacher"].map((name) => [`gogo.${name}`, ["gogo.teachers.manage"]])),
   "memberOprec.panel": ["members.oprec"],
   "memberOprec.set": ["members.oprec"],
   "photos.removeFor": ["members.manage"],
@@ -112,6 +113,15 @@ const ARGS: Record<string, () => Promise<object>> = {
     const settings = { channelId: "1571107405788618853", reads: true, chimes: true, liveliness: "normal" as const, paused: false, pausedUntil: null };
     await database.db.insert(gogoChannels).values({ ...settings, name: "ngobrol", position: 1, envChat: true, gone: false, version: 0, updatedAt: 1 });
     return settings;
+  },
+  "gogo.auditLog": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
+  "gogo.teachers": async () => ({ search: "", page: 1, pageSize: 10 }),
+  "gogo.teacherCandidates": async () => ({ search: "an" }),
+  "gogo.allowTeacher": async () => ({ discordId: "123456789012345678" }),
+  "gogo.removeTeacher": async () => {
+    const discordId = "223456789012345678";
+    await database.db.insert(gogoTeachers).values({ discordId, allowedAt: 1, allowedBy: "staff", version: 1 });
+    return { discordId };
   },
   "gogo.overview": async () => ({}),
   "gogo.facts": async () => ({ search: "", filter: "all", page: 1, pageSize: 10 }),
