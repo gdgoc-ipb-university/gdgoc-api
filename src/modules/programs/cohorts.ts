@@ -7,7 +7,8 @@ import { authUser } from "../../db/schema/auth";
 import { memberProfiles } from "../../db/schema/members";
 import { nameSearch } from "../../db/search";
 import { logAccess } from "../access/access-log";
-import { assignments, cohortMentors, cohorts, enrolments, teams } from "../../db/schema/programs";
+import { isLate } from "../../../packages/shared/src/lib/assignment";
+import { assignments, assignmentSubmissions, flagSolves, cohortMentors, cohorts, enrolments, teams } from "../../db/schema/programs";
 import { ApiError, mutation, query, type QueryCtx } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
 import { memberOptions } from "../members/options";
@@ -601,8 +602,41 @@ export const mentoring = query({
   },
 });
 
+/** Open tasks for the caller's role and their own work. No roster emails or other participants' results. */
+export const mine = query({
+  args: t.Object({}),
+  handler: async (ctx) => {
+    const { user } = await requireMember(ctx);
+    const rows = await ctx.db.select({ row: enrolments, cohort: cohorts, team: teams }).from(enrolments)
+      .innerJoin(cohorts, eq(cohorts.id, enrolments.cohortId)).leftJoin(teams, eq(teams.id, enrolments.teamId))
+      .where(and(eq(enrolments.ownerId, user.id), eq(enrolments.status, "active")))
+      .orderBy(enrolments.creationTime, enrolments.id);
+    return Promise.all(rows.filter(({ cohort }) => cohort.status !== "ended").map(async ({ row, cohort, team }) => {
+      const open = await ctx.db.select({
+        id: assignments.id, slug: assignments.slug, title: assignments.title, dueAt: assignments.dueAt, kind: assignments.kind,
+        cohortRoles: assignments.cohortRoles, points: flagSolves.points, solvedAt: flagSolves.solvedAt,
+        submittedAt: assignmentSubmissions.submittedAt, revisionRequestedAt: assignmentSubmissions.revisionRequestedAt,
+      }).from(assignments)
+        .leftJoin(assignmentSubmissions, and(eq(assignmentSubmissions.assignmentId, assignments.id), eq(assignmentSubmissions.ownerId, user.id)))
+        .leftJoin(flagSolves, and(eq(flagSolves.assignmentId, assignments.id), eq(flagSolves.ownerId, user.id)))
+        .where(and(eq(assignments.cohortId, cohort.id), eq(assignments.status, "published")))
+        .orderBy(assignments.dueAt, assignments.creationTime, assignments.id);
+      const tasks = open.filter(({ cohortRoles }) => inCohortRoles({ cohortRoles: cohortRoles ?? undefined }, row.role))
+        .map(({ id, slug, title, dueAt, kind, points, solvedAt, submittedAt, revisionRequestedAt }) => ({
+          id, slug, title, dueAt, kind, points, submittedAt: submittedAt ?? solvedAt, revisionRequestedAt,
+          late: submittedAt !== null && isLate(submittedAt, dueAt),
+        }));
+      return {
+        id: row.id, cohort: { name: cohort.name, slug: cohort.slug }, role: { key: row.role, name: roleName(cohort, row.role) },
+        team: team && { name: team.name, teammates: await teammatesOf(ctx, row, team.id, cohort) }, tasks,
+      };
+    }));
+  },
+});
+
 const detail = { tags: ["Cohorts"] };
 export const cohortsRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/cohorts" })
+  .post("/mine", serve(deps, mine), { body: mine.args, detail })
   .post("/setMentor", serve(deps, setMentor), { body: setMentor.args, detail })
   .post("/mentorOptions", serve(deps, mentorOptions), { body: mentorOptions.args, detail })
   .post("/mentoring", serve(deps, mentoring), { body: mentoring.args, detail })
