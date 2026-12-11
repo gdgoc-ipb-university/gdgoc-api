@@ -29,8 +29,12 @@ export function requireTeamRegistration(ctx: QueryCtx) {
   if (state !== "open") throw new ApiError("CLOSED", teamRegistrationClosed[state], 409);
 }
 
-export async function notifyTeam({ db }: QueryCtx, teamId: string, also: string[] = []) {
-  const payload = JSON.stringify({ topic: `team:${teamId}`, queries: ["league.mine", ...also] });
+export function notifyTeam(ctx: QueryCtx, teamId: string, also: string[] = []) {
+  return notify(ctx, `team:${teamId}`, ["league.mine", ...also]);
+}
+
+export async function notify({ db }: QueryCtx, topic: string, queries: string[]) {
+  const payload = JSON.stringify({ topic, queries });
   await db.execute(sql`select pg_notify('live', ${payload})`);
 }
 
