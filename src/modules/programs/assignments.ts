@@ -1,18 +1,21 @@
-import { eq } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 import { isDeepStrictEqual } from "node:util";
-import { assignmentAudience, assignmentMaxScore, fromJakartaInput, inAudience, maxSlugLength, normalizeAssignment, parseRubric, reservedSlugs, slugify, validateAssignment } from "../../../packages/shared/src/lib/assignment";
+import { assignmentAudience, assignmentMaxScore, fromJakartaInput, inAudience, isLate, isStaleReview, maxSlugLength, normalizeAssignment, parseRubric, reservedSlugs, slugify, validateAssignment } from "../../../packages/shared/src/lib/assignment";
+import { pageSlice } from "../../../packages/shared/src/lib/member-table";
+import { attachment, presign } from "../../../packages/shared/src/lib/s3-sign";
+import { authUser } from "../../db/schema/auth";
 import { inCohortRoles } from "../../../packages/shared/src/lib/cohort";
 import type { Permission } from "../../../packages/shared/src/lib/permissions";
-import type { memberProfiles } from "../../db/schema/members";
+import { memberProfiles } from "../../db/schema/members";
 import { normalizeFlag, parseFlagPoints, validateFlag, type FlagInput } from "../../../packages/shared/src/lib/flag-task";
 import { unique } from "../../db/unique";
-import { assignments, assignmentSlugs, assignmentSubmissions, cohorts, submissionFiles } from "../../db/schema/programs";
+import { assignments, assignmentSlugs, assignmentSubmissions, cohorts, flagSolves, submissionFiles } from "../../db/schema/programs";
 import { ApiError, mutation, query, type MutationCtx, type QueryCtx } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
 import { requireMember, requirePermission } from "../access/permissions";
-import { checkFlag, flagOf, type FlagResult, notifyChallenge, pointsOf, removeFlagRows, setFlag, solveOf, solvesOf } from "./challenge";
-import { enrolledRoles } from "./cohorts";
+import { checkFlag, flagOf, type FlagResult, flagSummary, notifyChallenge, pointsOf, removeFlagRows, setFlag, solveOf, solvesOf } from "./challenge";
+import { enrolledRoles, mentoredRoles, mentors } from "./cohorts";
 
 function notFound(): never { throw new ApiError("NOT_FOUND", "Tugas tidak ditemukan.", 404); }
 function closed(): never { throw new ApiError("CLOSED", "Pengumpulan tugas ini sudah ditutup.", 409); }
@@ -231,8 +234,152 @@ export const remove = mutation({
   },
 });
 
+async function findAssignment(ctx: QueryCtx, slugOrId: string) {
+  const id = (await slugOwner(ctx, slugOrId))?.assignmentId ?? slugOrId;
+  const [task] = await ctx.db.select().from(assignments).where(eq(assignments.id, id));
+  return task;
+}
+
+async function cohortOf(ctx: QueryCtx, assignment: typeof assignments.$inferSelect) {
+  if (!assignment.cohortId) return null;
+  const [cohort] = await ctx.db.select({ name: cohorts.name, slug: cohorts.slug, roles: cohorts.roles }).from(cohorts).where(eq(cohorts.id, assignment.cohortId));
+  return cohort ?? null;
+}
+
+async function nameOf({ db }: QueryCtx, id: string) {
+  const [row] = await db.select({ email: authUser.email, name: authUser.name, fullName: memberProfiles.fullName, campus: memberProfiles.campus })
+    .from(authUser).leftJoin(memberProfiles, eq(memberProfiles.ownerId, authUser.id)).where(eq(authUser.id, id));
+  return { name: row?.fullName || row?.name || "Member", email: row?.email ?? "", campus: row?.campus ?? "" };
+}
+
+async function fileView({ config }: QueryCtx, file: typeof submissionFiles.$inferSelect) {
+  const bucket = config.assignmentBucket;
+  const url = bucket ? await presign(bucket, {
+    method: "GET", key: file.storageId, expiresIn: 900, now: Date.now(), query: { "response-content-disposition": attachment(file.name) },
+  }) : null;
+  return { id: file.id, name: file.name, contentType: file.contentType, size: file.size, attached: Boolean(file.submissionId), url };
+}
+
+async function submissionOf({ db }: QueryCtx, id: string, ownerId: string) {
+  return unique(await db.select().from(assignmentSubmissions).where(and(
+    eq(assignmentSubmissions.assignmentId, id), eq(assignmentSubmissions.ownerId, ownerId),
+  )).limit(2), "member submission");
+}
+
+export function byStatusDue({ db }: QueryCtx, status: "published" | "closed", order: "asc" | "desc", limit?: number) {
+  const direction = order === "asc" ? asc : desc;
+  const rows = db.select().from(assignments).where(eq(assignments.status, status))
+    .orderBy(sql`${direction(assignments.dueAt)} nulls last`, direction(assignments.creationTime), direction(assignments.id));
+  return limit ? rows.limit(limit) : rows;
+}
+
+async function canReview(ctx: QueryCtx, assignment: typeof assignments.$inferSelect, access: Held & { user: { id: string } }) {
+  if (access.permissions.has("assignments.review")) return true;
+  if (assignment.kind === "flag") return false;
+  if ((assignment.reviewers ?? []).includes(access.user.id)) return true;
+  return Boolean(assignment.cohortId) && mentors(assignment, await mentoredRoles(ctx, access.user.id));
+}
+
+/** Display name for an account: the onboarding name, else the Google name. */
+async function reviewView(ctx: QueryCtx, submission: typeof assignmentSubmissions.$inferSelect) {
+  return {
+    score: submission.score ?? null, breakdown: submission.breakdown ?? null, feedback: submission.feedback ?? null, feedbackDoc: submission.feedbackDoc ?? null, reviewedAt: submission.reviewedAt ?? null,
+    reviewerName: submission.reviewedBy ? (await nameOf(ctx, submission.reviewedBy)).name : null,
+    stale: isStaleReview(submission), revisionRequestedAt: submission.revisionRequestedAt ?? null,
+  };
+}
+
+async function workOf({ db }: QueryCtx, ownerId: string) {
+  const submissions = await db.select().from(assignmentSubmissions).where(eq(assignmentSubmissions.ownerId, ownerId));
+  const solves = await db.select().from(flagSolves).where(eq(flagSolves.ownerId, ownerId));
+  return {
+    submitted: new Map(submissions.map((row) => [row.assignmentId, row])),
+    solved: new Map(solves.map((row) => [row.assignmentId, row])),
+  };
+}
+
+function memberView(assignment: typeof assignments.$inferSelect, mine: typeof assignmentSubmissions.$inferSelect | null, solve: typeof flagSolves.$inferSelect | null) {
+  return {
+    id: assignment.id, slug: assignment.slug, title: assignment.title, summary: assignment.description.slice(0, 220), dueAt: assignment.dueAt ?? null, status: assignment.status,
+    // A solved flag task counts as handed in, at its solve time, with its locked points.
+    kind: assignment.kind ?? null, points: solve?.points ?? null,
+    submittedAt: mine?.submittedAt ?? solve?.solvedAt ?? null, late: mine ? isLate(mine.submittedAt, assignment.dueAt) : false,
+    maxScore: assignmentMaxScore({ maxScore: assignment.maxScore ?? undefined }), score: mine?.score ?? null, reviewedAt: mine?.reviewedAt ?? null, stale: mine ? isStaleReview(mine) : false,
+    revisionRequestedAt: mine?.revisionRequestedAt ?? null,
+  };
+}
+
+/** The member's nearest tasks for the overview and the profile's counts: up to 100 open and 50 closed of each kind of deadline. */
+export const list = query({
+  args: t.Object({}),
+  handler: async (ctx) => {
+    const access = await reachOf(ctx, await requireMember(ctx));
+    const { user } = access;
+    // Open tasks soonest deadline first, closed ones latest first; those without a deadline after each.
+    const [open, ended] = await Promise.all([byStatusDue(ctx, "published", "asc", 100), byStatusDue(ctx, "closed", "desc", 50)]);
+    const { submitted, solved } = await workOf(ctx, user.id);
+    return [...open, ...ended].filter((assignment) => reaches(assignment, access)).map((assignment) =>
+      memberView(assignment, submitted.get(assignment.id) ?? null, assignment.kind === "flag" ? solved.get(assignment.id) ?? null : null));
+  },
+});
+
+/**
+ * One page of the member's Tugas tab (#787): the tasks open now, soonest deadline first, or those closed, latest first;
+ * tasks without a deadline come after each. `counts` gives both tabs. It reads both statuses' tasks in their
+ * `by_status_due` ranges and the member's own submissions and solves in one `by_owner` range each, so nothing is read
+ * per task, and every closed task can be reached.
+ */
+export const mine = query({
+  args: t.Object({ status: t.Union([t.Literal("published"), t.Literal("closed")]), page: t.Number(), pageSize: t.Number() }),
+  handler: async (ctx, { status, page, pageSize }) => {
+    const access = await reachOf(ctx, await requireMember(ctx));
+    const [open, ended, { submitted, solved }] = await Promise.all([
+      byStatusDue(ctx, "published", "asc"), byStatusDue(ctx, "closed", "desc"), workOf(ctx, access.user.id),
+    ]);
+    const tabs = { published: open.filter((assignment) => reaches(assignment, access)), closed: ended.filter((assignment) => reaches(assignment, access)) };
+    const shown = tabs[status];
+    const slice = pageSlice(shown.length, page, pageSize);
+    return {
+      rows: shown.slice(slice.start, slice.end).map((assignment) => memberView(assignment, submitted.get(assignment.id) ?? null, assignment.kind === "flag" ? solved.get(assignment.id) ?? null : null)),
+      counts: { published: tabs.published.length, closed: tabs.closed.length },
+      total: shown.length, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount,
+    };
+  },
+});
+
+export const get = query({
+  // A slug (current or previous) or, for older links, the assignment ID.
+  args: t.Object({ id: t.String() }),
+  handler: async (ctx, args) => {
+    const access = await reachOf(ctx, await requireMember(ctx));
+    const { user } = access;
+    const assignment = await findAssignment(ctx, args.id);
+    const canManage = access.permissions.has("assignments.manage");
+    const reviews = Boolean(assignment) && await canReview(ctx, assignment!, access);
+    // Outside the audience the assignment does not exist for this member, even if they submitted before it was narrowed.
+    if (!assignment || (!reviews && (assignment.status === "draft" || !reaches(assignment, access)))) return null;
+    const submission = await submissionOf(ctx, assignment.id, user.id);
+    const files = await ctx.db.select().from(submissionFiles)
+      .where(and(eq(submissionFiles.ownerId, user.id), eq(submissionFiles.assignmentId, assignment.id)))
+      .orderBy(submissionFiles.createdAt, submissionFiles.id);
+    return {
+      assignment, canManage, canReview: reviews, cohort: reviews ? await cohortOf(ctx, assignment) : null,
+      // Staff see who reviews this assignment; reviewers do not need the list.
+      reviewers: canManage ? await Promise.all((assignment.reviewers ?? []).map(async (ownerId) => ({ ownerId, name: (await nameOf(ctx, ownerId)).name }))) : [],
+      // A flag task's flag, for staff only (#240); members never get it from any query. Everyone gets its points and solves.
+      flag: canManage && assignment.kind === "flag" ? (await flagOf(ctx, assignment.id))?.flag ?? "" : null,
+      challenge: assignment.kind === "flag" ? await flagSummary(ctx, assignment, user.id) : null,
+      submission: submission && { id: submission.id, answer: submission.answer, answerDoc: submission.answerDoc ?? null, revision: submission.revision, submittedAt: submission.submittedAt, late: isLate(submission.submittedAt, assignment.dueAt), ...(await reviewView(ctx, submission)) },
+      files: await Promise.all(files.map((file) => fileView(ctx, file))),
+    };
+  },
+});
+
 const detail = { tags: ["Assignments"] };
 export const assignmentsRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/assignments" })
+  .post("/list", serve(deps, list), { body: list.args, detail })
+  .post("/mine", serve(deps, mine), { body: mine.args, detail })
+  .post("/get", serve(deps, get), { body: get.args, detail })
   .post("/slugPreview", serve(deps, slugPreview), { body: slugPreview.args, detail })
   .post("/create", serve(deps, create), { body: create.args, detail })
   .post("/update", serve(deps, update), { body: update.args, detail })
