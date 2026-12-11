@@ -170,3 +170,59 @@ describe("Discord in Better Auth", () => {
       .toHaveProperty("discord");
   });
 });
+
+describe("the account hooks that replace Convex's triggers", () => {
+  it("stops a link the Discord module refuses, sends the member back to the page, and leaves no account", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const handlers = { ...noHandlers, refusal: mock(async () => "Akunmu sudah terhubung ke akun Discord lain.") };
+    const auth = setup(async () => null, handlers);
+    const link = await startLink(auth, await member(auth, "ganda@example.com"));
+    discordAnswers("444");
+    const response = await callback(auth, link.url, link.cookie);
+    expect(response.headers.get("location")).toBe("/dashboard/profil?discord=gagal&error=unable_to_link_account");
+    expect(handlers.refusal).toHaveBeenCalledWith(expect.objectContaining({ accountId: "444" }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("Akunmu sudah terhubung ke akun Discord lain."));
+    expect(await discordAccounts()).toEqual([]);
+  });
+
+  it("tells the Discord module once the link has committed, and once its removal has", async () => {
+    const seen: string[] = [];
+    const handlers: DiscordAccountHandlers = {
+      refusal: async () => null,
+      linked: async ({ accountId }) => {
+        // Committed already: the account is in the table, read outside Better Auth's write.
+        seen.push(`linked ${accountId}, rows ${(await discordAccounts()).length}`);
+      },
+      unlinked: async ({ accountId }) => {
+        seen.push(`unlinked ${accountId}, rows ${(await discordAccounts()).length}`);
+      },
+    };
+    const auth = setup(async () => null, handlers);
+    const link = await startLink(auth, await member(auth, "rania@example.com"));
+    discordAnswers("555");
+    await callback(auth, link.url, link.cookie);
+    const [account] = await discordAccounts();
+    await (await auth.$context).internalAdapter.deleteAccount(account!.id);
+    expect(seen).toEqual(["linked 555, rows 1", "unlinked 555, rows 0"]);
+  });
+
+  it("keeps one account when two members link the same Discord account at once", async () => {
+    const auth = setup();
+    const context = await auth.$context;
+    const users = await Promise.all(["a@example.com", "b@example.com"].map((email) => auth.api.signUpEmail({ body: { email, password: "kata-sandi-uji-123", name: "Uji" } })));
+    const results = await Promise.allSettled(users.map(({ user }) => context.internalAdapter.linkAccount({ userId: user.id, providerId: "discord", accountId: "666" })));
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(await discordAccounts()).toHaveLength(1);
+  });
+
+  it("logs a failure after the commit instead of breaking the member's response", async () => {
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    const auth = setup(async () => null, { ...noHandlers, linked: async () => { throw new Error("Discord is down"); } });
+    const link = await startLink(auth, await member(auth, "tenang@example.com"));
+    discordAnswers("777");
+    const response = await callback(auth, link.url, link.cookie);
+    expect(response.headers.get("location")).toBe("/dashboard/profil?discord=terhubung");
+    expect(await discordAccounts()).toHaveLength(1);
+    expect(error).toHaveBeenCalled();
+  });
+});
