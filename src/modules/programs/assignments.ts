@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 import { isDeepStrictEqual } from "node:util";
 import { submissionFilters, type SubmissionFilter, type RubricScore, assignmentListFilters, type AssignmentListFilter, matchesAssignment, submissionState, assignmentLimits, cleanFileName, fileProblem, maxFileBytes, maxSubmissionFiles, pendingFileLifetime, assignmentAudience, assignmentMaxScore, fromJakartaInput, inAudience, isLate, isStaleReview, maxSlugLength, normalizeAssignment, parseRubric, reservedSlugs, slugify, validateAssignment } from "../../../packages/shared/src/lib/assignment";
@@ -15,10 +15,10 @@ import { logAccess } from "../access/access-log";
 import { memberOptions } from "../members/options";
 import { nameSearch } from "../../db/search";
 import { unique } from "../../db/unique";
-import { assignments, assignmentSlugs, assignmentSubmissions, cohorts, flagSolves, submissionFiles, submissionReviews } from "../../db/schema/programs";
+import { assignments, assignmentSlugs, assignmentSubmissions, cohorts, enrolments, flagSolves, submissionFiles, submissionReviews } from "../../db/schema/programs";
 import { action, ApiError, mutation, query, type MutationCtx, type QueryCtx } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
-import { accountAccess, requireMember, requirePermission, unauthenticated } from "../access/permissions";
+import { accountAccess, holdersOf, ownerIds, requireMember, requirePermission, unauthenticated } from "../access/permissions";
 import { checkFlag, flagOf, type FlagResult, flagSummary, notifyChallenge, pointsOf, removeFlagRows, setFlag, solveOf, solvesOf } from "./challenge";
 import { enrolledRoles, mentoredRoles, mentors } from "./cohorts";
 
@@ -826,8 +826,87 @@ export const cancelRevision = mutation({
   },
 });
 
+type Missing = { key: string; ownerId: string | null; name: string; email: string; campus: string; unclaimed: boolean };
+
+/**
+ * Who is expected to submit and has not, by name. A community task expects active, onboarded members of its audience. A
+ * cohort task counts from the roster: its roles' active participants, including those who have not signed in yet
+ * (`unclaimed`, shown as "Belum masuk"), with the roster's email. Owners, accounts whose roles set or review every task, and
+ * this assignment's reviewers are not expected to submit, so they are left out of both counts. Owners come from the
+ * allowlist (`ownerIds`), so no member's sign-in account is read here; a community member's email is left for the caller.
+ */
+async function missingOf(ctx: QueryCtx, assignment: typeof assignments.$inferSelect) {
+  // A flag task is solved, not submitted; staff see its solves instead (#240).
+  if (assignment.kind === "flag") return { active: 0, missing: [] as Missing[] };
+  // Those who set or review every task are not expected to hand one in.
+  const [aboveTasks, owners, submissions] = await Promise.all([holdersOf(ctx, everyTask), ownerIds(ctx), submissionsOf(ctx, assignment.id)]);
+  // This assignment's reviewers judge it rather than submit to it.
+  const reviewers = new Set(assignment.reviewers ?? []);
+  const submitted = new Set(submissions.map((item) => item.ownerId));
+  const missing: Missing[] = [];
+  let active = 0;
+  const cohortId = assignment.cohortId;
+  if (cohortId) {
+    const rows = await ctx.db.select({ row: enrolments, profile: memberProfiles }).from(enrolments)
+      .leftJoin(memberProfiles, eq(memberProfiles.ownerId, enrolments.ownerId))
+      .where(and(eq(enrolments.cohortId, cohortId), eq(enrolments.status, "active"))).orderBy(enrolments.email);
+    for (const { row, profile } of rows) {
+      if (!inCohortRoles({ cohortRoles: assignment.cohortRoles ?? undefined }, row.role) || (row.ownerId && reviewers.has(row.ownerId))) continue;
+      if (profile?.deactivatedAt) continue;
+      active++;
+      if (row.ownerId && submitted.has(row.ownerId)) continue;
+      missing.push({ key: row.id, ownerId: row.ownerId ?? null, name: profile?.fullName || row.name, email: row.email, campus: profile?.campus ?? "", unclaimed: !row.ownerId });
+    }
+  } else {
+    const profiles = await ctx.db.select().from(memberProfiles).where(gt(memberProfiles.completedAt, 0));
+    for (const profile of profiles) {
+      if (profile.deactivatedAt || owners.has(profile.ownerId) || aboveTasks(profile.ownerId, profile) || reviewers.has(profile.ownerId) || !inAudience({ audience: assignment.audience ?? undefined }, profile.memberType ?? undefined)) continue;
+      active++;
+      if (!submitted.has(profile.ownerId)) missing.push({ key: profile.ownerId, ownerId: profile.ownerId, name: profile.fullName, email: "", campus: profile.campus, unclaimed: false });
+    }
+  }
+  missing.sort((a, b) => a.name.localeCompare(b.name, "id"));
+  return { active, missing };
+}
+
+/** These rows' emails for `assignments.review`, from the roster or in one call to the auth component; none for others. */
+async function withEmails(ctx: QueryCtx, rows: Missing[], staff: boolean) {
+  const ids = staff ? rows.flatMap((row) => !row.email && row.ownerId ? [row.ownerId] : []) : [];
+  const users = ids.length ? await ctx.db.select({ id: authUser.id, email: authUser.email }).from(authUser).where(inArray(authUser.id, ids)) : [];
+  const emails = new Map(users.map(({ id, email }) => [id, email]));
+  return rows.map(({ ownerId, ...row }) => ({ ...row, email: staff ? row.email || emails.get(ownerId ?? "") || "" : "" }));
+}
+
+/**
+ * Who has not submitted (`missingOf`), a page at a time (#685), with each row's email for `assignments.review` only, read
+ * for the page's rows.
+ */
+export const missing = query({
+  args: t.Object({ id: t.String(), page: t.Number(), pageSize: t.Number() }),
+  handler: async (ctx, { id, page, pageSize }) => {
+    const { staff, assignment } = await requireReviewer(ctx, id);
+    const { active, missing } = await missingOf(ctx, assignment);
+    const slice = pageSlice(missing.length, page, pageSize);
+    return {
+      active, submitted: active - missing.length, total: missing.length, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount,
+      rows: await withEmails(ctx, missing.slice(slice.start, slice.end), staff),
+    };
+  },
+});
+
+/** Everyone who has not submitted, by name, as "Salin daftar" copies them: with emails for `assignments.review` only. */
+export const missingContacts = query({
+  args: t.Object({ id: t.String() }),
+  handler: async (ctx, { id }) => {
+    const { staff, assignment } = await requireReviewer(ctx, id);
+    return (await withEmails(ctx, (await missingOf(ctx, assignment)).missing, staff)).map(({ name, email }) => ({ name, email }));
+  },
+});
+
 const detail = { tags: ["Assignments"] };
 export const assignmentsRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/assignments" })
+  .post("/missing", serve(deps, missing), { body: missing.args, detail })
+  .post("/missingContacts", serve(deps, missingContacts), { body: missingContacts.args, detail })
   .post("/submissions", serve(deps, submissions), { body: submissions.args, detail })
   .post("/exportPage", serve(deps, exportPage), { body: exportPage.args, detail })
   .post("/review", serve(deps, review), { body: review.args, detail })

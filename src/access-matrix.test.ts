@@ -46,6 +46,8 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["slugPreview", "create", "update", "setStatus", "remove"].map((name) => [`assignments.${name}`, ["assignments.manage"]])),
   ...Object.fromEntries(["staffList", "adminList", "setReviewer", "reviewerOptions"].map((name) => [`assignments.${name}`, ["assignments.manage"]])),
   ...Object.fromEntries(["submissions", "exportPage", "review", "requestRevision", "cancelRevision"].map((name) => [`assignments.${name}`, ["assignments.review"]])),
+  "assignments.missing": ["assignments.review"],
+  "assignments.missingContacts": ["assignments.review"],
   "dashboard.members": ["members.view"],
   "dashboard.stats": ["members.view"],
   "dashboard.exportMembers": ["members.export"],
@@ -109,6 +111,7 @@ const OPEN: Record<string, string> = {
   "flags.board": "the Challenge board for active members",
   "assignments.reviewing": "assignments where the caller is a reviewer or cohort mentor",
 
+  "cohorts.mine": "the caller’s active enrolments and open tasks for their role",
   "dashboard.viewer": "the signed-in account itself, or null (dashboard members.test.ts)",
 };
 
@@ -276,6 +279,8 @@ const ARGS: Record<string, () => Promise<object>> = {
   "assignments.review": async () => ({ submissionId: await matrixSubmission(), submissionRevision: 1, score: 75, feedback: "" }),
   "assignments.requestRevision": async () => ({ submissionId: await matrixSubmission(), submissionRevision: 1, note: "Tolong revisi." }),
   "assignments.cancelRevision": async () => ({ submissionId: await matrixSubmission() }),
+  "assignments.missing": async () => ({ id: await matrixTask(), page: 1, pageSize: 25 }),
+  "assignments.missingContacts": async () => ({ id: await matrixTask() }),
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),

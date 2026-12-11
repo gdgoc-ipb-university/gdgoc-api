@@ -5,7 +5,8 @@ import { catalystCohort } from "../../../packages/shared/src/lib/cohort";
 import { type ApiTest, apiTest } from "../../../test/api";
 import { authUser } from "../../db/schema/auth";
 import { accessLog as audit, memberProfiles, roleAssignments, roles } from "../../db/schema/members";
-import { cohortMentors, cohorts, enrolments, teams as cohortTeams } from "../../db/schema/programs";
+import * as tasks from "./assignments";
+import { assignments, cohortMentors, cohorts, enrolments, teams as cohortTeams } from "../../db/schema/programs";
 import { giveRole } from "../../../test/accounts";
 import { seedRoles } from "../access/seed";
 import { accessLog } from "../dashboard/access-log";
@@ -284,7 +285,9 @@ async function world() {
   await enrol(t, cohort, "hustler@example.com", "hustler");
   await t.run((tx) => tx.insert(cohortMentors).values({ cohortId: cohort, ownerId: hackerMentor.id, role: "hacker", addedBy: "test", addedAt: Date.now() }));
   for (const caller of [hacker, hustler]) await caller.mutation(programs.claimMine, {});
-  return { t, owner, hacker, hustler, outsider, hackerMentor, cohort };
+  const hackerTask = await cohortTask(owner, cohort, "Tugas Hacker", ["hacker"]);
+  const allTask = await cohortTask(owner, cohort, "Tugas semua peran");
+  return { t, owner, hacker, hustler, outsider, hackerMentor, cohort, hackerTask, allTask };
 }
 
 describe("teams (#107)", () => {
@@ -406,6 +409,7 @@ describe("cohort mentors", () => {
     await set(outsider.id, "hustler");
     await set(outsider.id, "hustler"); // again: nothing changes
     expect((await owner.query(programs.roster, { slug: "catalyst-2026" }))!.mentors.map((row) => [row.name, row.role]).sort()).toEqual([["Nama member", "hustler"], ["Nama mentor-hacker", "hacker"]]);
+    expect((await outsider.query(tasks.reviewing, {})).map((task) => task.title)).toEqual(["Tugas semua peran"]);
     expect((await outsider.query(programs.mentoring, {}))[0].roles.map((role) => role.key)).toEqual(["hustler"]);
 
     await expect(set(outsider.id, "designer")).rejects.toThrow("tidak ada di");
@@ -417,6 +421,7 @@ describe("cohort mentors", () => {
 
     await set(outsider.id, "hustler", false);
     expect((await outsider.query(programs.mentoring, {}))).toEqual([]);
+    expect(await outsider.query(tasks.reviewing, {})).toEqual([]);
     const log = await t.run((ctx) => ctx.select().from(audit).orderBy(audit.creationTime, audit.id));
     expect(log.filter((row) => row.change === "cohortMentor").map((row) => [row.targetId, row.from, row.to, row.cohortId])).toEqual([[outsider.id, "off", "hustler", cohort], [outsider.id, "hustler", "off", cohort]]);
   });
@@ -461,5 +466,210 @@ describe("cohort mentors", () => {
     expect(names(await manager.query(programs.mentorOptions, { cohortId, role: "hipster", search: "Rania" }))).toEqual(["Rania Keluar", "Rania Mentor", "Rania Putri"]);
     expect(await admin.query(programs.mentorOptions, { cohortId, role: "hacker", search: "Putri" })).toEqual([{ ownerId: free.id, name: "Rania Putri", campus: "Kampus Rania Putri" }]);
     await expect(manager.query(programs.mentorOptions, { cohortId, role: "designer", search: "Rania" })).rejects.toThrow("tidak ada");
+  });
+});
+
+const hour = 3600000;
+const everySubmission = { search: "", review: "all", page: 1, pageSize: 100 } as const;
+const everyMissing = { page: 1, pageSize: 100 };
+const mentor = (t: ApiTest, cohortId: string, ownerId: string, role: string) =>
+  t.run((tx) => tx.insert(cohortMentors).values({ cohortId, ownerId, role, addedBy: "test", addedAt: Date.now() }));
+const titles = async (caller: Caller) => (await caller.query(tasks.list, {})).map((task) => task.title).sort();
+const taskOf = (t: ApiTest, id: string) => t.run(async (tx) => (await tx.select().from(assignments).where(eq(assignments.id, id)))[0]);
+const dueAt = () => new Date(Date.now() + 48 * hour).toISOString().slice(0, 16);
+/** A published assignment for one cohort, from the editor's "Untuk" (every role when none are given). */
+async function cohortTask(owner: Awaited<ReturnType<typeof account>>, cohortId: string, title: string, cohortRoles = ["hacker", "hipster", "hustler"]) {
+  return owner.mutation(tasks.create, { values: { title, description: "Kerjakan.", dueAt: dueAt(), cohortId, cohortRoles }, publish: true });
+}
+
+describe("cohort assignments", () => {
+  it("gives cohort assignments only to claimed, active participants in their roles", async () => {
+    const { t, owner, hacker, hustler, outsider, cohort, hackerTask } = await world();
+    expect(await titles(hacker)).toEqual(["Tugas Hacker", "Tugas semua peran"]);
+    expect(await titles(hustler)).toEqual(["Tugas semua peran"]);
+    expect(await titles(outsider)).toEqual([]);
+    expect(await titles(owner)).toEqual(["Tugas Hacker", "Tugas semua peran"]);
+    expect(await hustler.query(tasks.get, { id: hackerTask })).toBeNull();
+    await expect(hustler.mutation(tasks.submit, { assignmentId: hackerTask, revision: 0, answer: "Halo", fileIds: [] })).rejects.toThrow("tidak ditemukan");
+    await hacker.mutation(tasks.submit, { assignmentId: hackerTask, revision: 0, answer: "Selesai", fileIds: [] });
+
+    // Imported but never signed in: nothing reaches the account that later uses another email.
+    await enrol(t, cohort, "belum@example.com", "hacker");
+    const other = await account(t, "lain@example.com");
+    await other.mutation(programs.claimMine, {});
+    expect(await titles(other)).toEqual([]);
+
+    // Withdrawn: the row and submission stay, the assignments go.
+    await t.run((tx) => tx.update(enrolments).set({ status: "withdrawn", withdrawnAt: Date.now(), withdrawnBy: "test" }).where(eq(enrolments.ownerId, hacker.id)));
+    expect(await titles(hacker)).toEqual([]);
+    expect(await hacker.query(tasks.get, { id: hackerTask })).toBeNull();
+    expect((await owner.query(tasks.submissions, { id: hackerTask, ...everySubmission })).rows).toHaveLength(1);
+  });
+
+  it("lets a role's mentors review that role's assignments, without emails or management", async () => {
+    const { t, hacker, hackerMentor, cohort, hackerTask, allTask } = await world();
+    await hacker.mutation(tasks.submit, { assignmentId: hackerTask, revision: 0, answer: "Selesai", fileIds: [] });
+    const submissions = await hackerMentor.query(tasks.submissions, { id: hackerTask, ...everySubmission });
+    expect(submissions.rows).toHaveLength(1);
+    expect(submissions.rows[0].email).toBe("");
+    const submission = submissions.rows[0];
+    await hackerMentor.mutation(tasks.review, { submissionId: submission.id, submissionRevision: submission.revision, score: 90, feedback: "Rapi." });
+    expect((await hackerMentor.query(tasks.reviewing, {})).map((item) => item.title).sort()).toEqual(["Tugas Hacker", "Tugas semua peran"]);
+    // Mentors are not participants: they review but do not get the tasks to submit.
+    expect(await titles(hackerMentor)).toEqual([]);
+    await expect(hackerMentor.mutation(tasks.update, { id: hackerTask, revision: 0, values: { title: "Ubah", description: "x", dueAt: new Date(Date.now() + 9 * hour).toISOString().slice(0, 16) } })).rejects.toThrow("hanya untuk pemegang izin");
+
+    // A Hustler mentor gets the all-roles task but not the Hacker one.
+    const hustlerMentor = await account(t, "mentor-hustler@example.com");
+    await mentor(t, cohort, hustlerMentor.id, "hustler");
+    expect((await hustlerMentor.query(tasks.reviewing, {})).map((item) => item.title)).toEqual(["Tugas semua peran"]);
+    await expect(hustlerMentor.query(tasks.submissions, { id: hackerTask, ...everySubmission })).rejects.toThrow("penilai tugas ini");
+    expect((await hustlerMentor.query(tasks.submissions, { id: allTask, ...everySubmission })).rows).toHaveLength(0);
+  });
+
+  it("counts a cohort assignment's missing submissions from its participants, not community tags", async () => {
+    const { owner, hacker, allTask } = await world();
+    await hacker.mutation(tasks.submit, { assignmentId: allTask, revision: 0, answer: "Selesai", fileIds: [] });
+    const all = await owner.query(tasks.missing, { id: allTask, ...everyMissing });
+    expect(all).toMatchObject({ active: 2, submitted: 1 });
+    expect(all.rows.map((row) => row.name)).toEqual(["Nama hustler"]);
+  });
+
+  it("counts participants who have not signed in as missing, with their email for staff only", async () => {
+    const { t, owner, hackerMentor, cohort, hackerTask } = await world();
+    await enrol(t, cohort, "belum@example.com", "hacker");
+    await enrol(t, cohort, "keluar@example.com", "hacker", { status: "withdrawn" });
+    const staff = await owner.query(tasks.missing, { id: hackerTask, ...everyMissing });
+    expect(staff).toMatchObject({ active: 2, submitted: 0 });
+    expect(staff.rows.map((row) => [row.name, row.email, row.unclaimed])).toEqual([["belum", "belum@example.com", true], ["Nama hacker", "hacker@example.com", false]]);
+    const mentorView = await hackerMentor.query(tasks.missing, { id: hackerTask, ...everyMissing });
+    expect(mentorView.rows.map((row) => [row.name, row.email])).toEqual([["belum", ""], ["Nama hacker", ""]]);
+  });
+  it("targets a cohort and its roles from the editor, checked against the cohort", async () => {
+    const { t, owner, cohort, hackerTask, allTask } = await world();
+    const stored = async (id: string) => taskOf(t, id).then((doc) => [doc.cohortId, doc.cohortRoles]);
+    expect(await stored(hackerTask)).toEqual([cohort, ["hacker"]]);
+    // Every role is stored as none, which means all of them.
+    expect(await stored(allTask)).toEqual([cohort, null]);
+    const values = { title: "Tugas", description: "Kerjakan.", dueAt: dueAt(), cohortId: cohort };
+    await expect(owner.mutation(tasks.create, { values: { ...values, cohortRoles: [] }, publish: false })).rejects.toThrow("Lengkapi");
+    await expect(owner.mutation(tasks.create, { values: { ...values, cohortRoles: ["designer"] }, publish: false })).rejects.toThrow("tidak ada di GDGoC Catalyst");
+
+    // An edit without a target (a tab from before cohorts) keeps it; null moves the task back to community tags.
+    const revision = async () => (await taskOf(t, hackerTask)).revision;
+    await owner.mutation(tasks.update, { id: hackerTask, revision: await revision(), values: { title: "Tugas Hacker", description: "Kerjakan lagi.", dueAt: dueAt() } });
+    expect(await stored(hackerTask)).toEqual([cohort, ["hacker"]]);
+    await owner.mutation(tasks.update, { id: hackerTask, revision: await revision(), values: { title: "Tugas Hacker", description: "Kerjakan lagi.", dueAt: dueAt(), cohortId: cohort, cohortRoles: ["hacker", "hipster"] } });
+    expect(await stored(hackerTask)).toEqual([cohort, ["hacker", "hipster"]]);
+    await owner.mutation(tasks.update, { id: hackerTask, revision: await revision(), values: { title: "Tugas Hacker", description: "Kerjakan lagi.", dueAt: dueAt(), audience: ["member"], cohortId: null } });
+    expect(await stored(hackerTask)).toEqual([null, null]);
+
+    // Staff see the target on the list.
+    const listed = (await owner.query(tasks.adminList, { paginationOpts: page })).page.find((item) => item.id === allTask);
+    expect(listed?.cohort).toMatchObject({ name: "GDGoC Catalyst 2026/27" });
+  });
+
+  it("shows a Hacker task only to Hackers, staff and Hacker mentors, who score it and ask for revisions without being added", async () => {
+    const { t, owner, hacker, hustler, outsider, hackerMentor, cohort, hackerTask } = await world();
+    const hipster = await account(t, "hipster@example.com");
+    await enrol(t, cohort, "hipster@example.com", "hipster");
+    await hipster.mutation(programs.claimMine, {});
+    const hipsterMentor = await account(t, "mentor-hipster@example.com");
+    await mentor(t, cohort, hipsterMentor.id, "hipster");
+
+    for (const caller of [hustler, hipster, outsider, hipsterMentor]) expect(await caller.query(tasks.get, { id: hackerTask })).toBeNull();
+    expect(await hacker.query(tasks.get, { id: hackerTask })).toMatchObject({ canReview: false });
+    expect(await owner.query(tasks.get, { id: hackerTask })).toMatchObject({ canManage: true });
+    expect(await hackerMentor.query(tasks.get, { id: hackerTask })).toMatchObject({ canReview: true, canManage: false, cohort: { name: "GDGoC Catalyst 2026/27" } });
+    expect((await taskOf(t, hackerTask)).reviewers ?? []).toEqual([]);
+
+    await hacker.mutation(tasks.submit, { assignmentId: hackerTask, revision: 0, answer: "Selesai", fileIds: [] });
+    const [submission] = (await hackerMentor.query(tasks.submissions, { id: hackerTask, ...everySubmission })).rows;
+    await hackerMentor.mutation(tasks.requestRevision, { submissionId: submission.id, submissionRevision: submission.revision, note: "Tambahkan README." });
+    expect(await hacker.query(tasks.get, { id: hackerTask })).toMatchObject({ submission: { feedback: "Tambahkan README.", revisionRequestedAt: expect.any(Number) } });
+    await hacker.mutation(tasks.submit, { assignmentId: hackerTask, revision: 1, answer: "Sudah ada README.", fileIds: [] });
+    await hackerMentor.mutation(tasks.review, { submissionId: submission.id, submissionRevision: 2, score: 85, feedback: "Lengkap." });
+    expect(await hacker.query(tasks.get, { id: hackerTask })).toMatchObject({ submission: { score: 85, reviewerName: "Nama mentor-hacker" } });
+
+    // A Hacker mentor can neither see nor score a Hipster task.
+    const hipsterTask = await cohortTask(owner, cohort, "Tugas Hipster", ["hipster"]);
+    await hipster.mutation(tasks.submit, { assignmentId: hipsterTask, revision: 0, answer: "Desain", fileIds: [] });
+    const hipsterSubmission = (await hipster.query(tasks.get, { id: hipsterTask }))!.submission!;
+    expect(await hackerMentor.query(tasks.get, { id: hipsterTask })).toBeNull();
+    expect((await hackerMentor.query(tasks.reviewing, {})).map((item) => item.title)).not.toContain("Tugas Hipster");
+    await expect(hackerMentor.query(tasks.submissions, { id: hipsterTask, ...everySubmission })).rejects.toThrow("penilai tugas ini");
+    await expect(hackerMentor.query(tasks.missing, { id: hipsterTask, ...everyMissing })).rejects.toThrow("penilai tugas ini");
+    await expect(hackerMentor.mutation(tasks.review, { submissionId: hipsterSubmission.id, submissionRevision: 1, score: 10, feedback: "" })).rejects.toThrow("penilai tugas ini");
+    await expect(hackerMentor.mutation(tasks.requestRevision, { submissionId: hipsterSubmission.id, submissionRevision: 1, note: "Ulang." })).rejects.toThrow("penilai tugas ini");
+    expect((await hipsterMentor.query(tasks.submissions, { id: hipsterTask, ...everySubmission })).rows).toHaveLength(1);
+  });
+});
+
+describe("participant overview (#106)", () => {
+  it("shows a participant their cohort, role and open tasks for that role, without a team until staff assign one", async () => {
+    const { t, owner, hacker, hustler, cohort, hackerTask } = await world();
+    const hipsterTask = await cohortTask(owner, cohort, "Tugas Hipster", ["hipster"]);
+    await owner.mutation(tasks.create, { values: { title: "Draft Hacker", description: "Nanti.", dueAt: dueAt(), cohortId: cohort, cohortRoles: ["hacker"] }, publish: false });
+    const closed = await cohortTask(owner, cohort, "Tugas lama", ["hacker"]);
+    await t.run((tx) => tx.update(assignments).set({ status: "closed" }).where(eq(assignments.id, closed)));
+    await t.run((tx) => tx.update(assignments).set({ dueAt: Date.now() + 24 * hour }).where(eq(assignments.id, hackerTask))); // due first
+    await hacker.mutation(tasks.submit, { assignmentId: hackerTask, revision: 0, answer: "Selesai", fileIds: [] });
+
+    const [mine] = await hacker.query(programs.mine, {});
+    expect(mine).toMatchObject({ cohort: { name: "GDGoC Catalyst 2026/27", slug: "catalyst-2026" }, role: { key: "hacker", name: "Hacker" }, team: null });
+    expect(mine.tasks.map((task) => [task.title, task.submittedAt !== null])).toEqual([["Tugas Hacker", true], ["Tugas semua peran", false]]);
+    expect(mine.tasks[0]).toMatchObject({ id: hackerTask, slug: "tugas-hacker", late: false, revisionRequestedAt: null });
+    // Another role's tasks, drafts and closed tasks stay out.
+    expect((await hustler.query(programs.mine, {}))[0].tasks.map((task) => task.title)).toEqual(["Tugas semua peran"]);
+    expect(JSON.stringify(await hacker.query(programs.mine, {}))).not.toContain(hipsterTask);
+  });
+
+  it("shows only the caller’s locked Challenge points", async () => {
+    const { owner, hacker, hustler, cohort } = await world();
+    const flag = { flag: "GDGOC{catalyst}", maxPoints: "100", minPoints: "20", decrement: "10" };
+    const id = await owner.mutation(tasks.create, { publish: true, values: {
+      title: "Cari flag", description: "Kerjakan.", dueAt: dueAt(), cohortId: cohort, cohortRoles: ["hacker", "hustler"], flag,
+    } });
+    await hacker.mutation(tasks.submitFlag, { assignmentId: id, flag: flag.flag });
+    const mine = async (who: Caller) => (await who.query(programs.mine, {}))[0].tasks.find((task) => task.id === id);
+    expect(await mine(hacker)).toMatchObject({ points: 100, submittedAt: expect.any(Number), late: false });
+    expect(await mine(hustler)).toMatchObject({ points: null, submittedAt: null, late: false });
+  });
+
+  it("lists a task without a deadline after the dated ones (#276)", async () => {
+    const { t, hacker, hackerTask } = await world();
+    await t.run((tx) => tx.update(assignments).set({ dueAt: null }).where(eq(assignments.id, hackerTask)));
+    const [mine] = await hacker.query(programs.mine, {});
+    expect(mine.tasks.map((task) => [task.title, task.dueAt])).toEqual([["Tugas semua peran", expect.any(Number)], ["Tugas Hacker", null]]);
+  });
+
+  it("adds the team and teammates' names once assigned, with no emails or other participants' rows", async () => {
+    const { t, owner, hacker, cohort } = await world();
+    const team = await owner.mutation(programs.createTeam, { cohortId: cohort, name: "Tim Kopi" });
+    await enrol(t, cohort, "hipster@example.com", "hipster");
+    const rows = await t.run((tx) => tx.select().from(enrolments));
+    for (const email of ["hacker@example.com", "hustler@example.com", "hipster@example.com"]) {
+      await owner.mutation(programs.setTeam, { id: rows.find((row) => row.email === email)!.id, teamId: team });
+    }
+    const mine = await hacker.query(programs.mine, {});
+    expect(mine).toHaveLength(1);
+    expect(mine[0].team).toEqual({ name: "Tim Kopi", teammates: [{ name: "hipster", role: "Hipster" }, { name: "Nama hustler", role: "Hustler" }] });
+    expect(JSON.stringify(mine)).not.toContain("@");
+    expect(Object.keys(mine[0]).sort()).toEqual(["cohort", "id", "role", "tasks", "team"]);
+  });
+
+  it("is empty for a member who is not enrolled, a withdrawn participant, and a cohort that ended", async () => {
+    const { owner, hacker, hustler, outsider, cohort } = await world();
+    expect(await outsider.query(programs.mine, {})).toEqual([]);
+    const rows = await everyone(owner, cohort);
+    await owner.mutation(programs.setStatus, { id: rows.find((row) => row.email === "hustler@example.com")!.id, status: "withdrawn" });
+    expect(await hustler.query(programs.mine, {})).toEqual([]);
+    await owner.mutation(programs.update, { id: cohort, values: catalystCohort, status: "ended" });
+    expect(await hacker.query(programs.mine, {})).toEqual([]);
+  });
+
+  it("requires a signed-in member", async () => {
+    const t = await setup();
+    await expect(t.query(programs.mine, {})).rejects.toThrow();
   });
 });

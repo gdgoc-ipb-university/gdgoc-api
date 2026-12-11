@@ -107,6 +107,10 @@ submission. The latest review and history are written together. Requests for rev
 closed task for the named submitter only. Submission rows expose email to global reviewers,
 and CSV pages require the separate `members.export` key to include addresses.
 
+Missing work is counted from active community members or the target cohort roster, including
+unclaimed places. Only global reviewers see email addresses. The participant overview includes
+teammates by name and the caller’s submitted work or locked Challenge points.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.
