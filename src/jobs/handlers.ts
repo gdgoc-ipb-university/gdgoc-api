@@ -1,6 +1,7 @@
 import { type FunctionDeps, runMutation } from "../functions";
 import { expireAllDueViews } from "../modules/access/view-end";
 import { rebuild as rebuildMemberCounts } from "../modules/members/counts";
+import { purgeDocuments } from "../modules/league/documents";
 import { purgePhotos } from "../modules/members/photos";
 import type { JobName } from "./queues";
 
@@ -15,6 +16,7 @@ export type JobHandler = (ctx: JobCtx, data: Record<string, unknown>) => Promise
 export const jobHandlers: Partial<Record<JobName, JobHandler>> = {
   "viewAs.expireDue": expireAllDueViews,
   "memberCounts.rebuild": (ctx) => runMutation(ctx, null, rebuildMemberCounts, {}),
+  "leagueDocuments.purge": purgeDocuments,
   "photos.purge": purgePhotos,
 };
 
