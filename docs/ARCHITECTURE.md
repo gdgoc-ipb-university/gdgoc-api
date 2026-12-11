@@ -51,6 +51,10 @@ The API keeps the paths production's consumers call today, so the switch moves t
 
 Routes for the frontend are grouped by module under the names of today's Convex functions (`GET /league/mine` for `league.mine`) and called through Eden Treaty with the `App` type.
 
+The `/league` routes use a participant profile for the current season, independent of chapter membership.
+Team changes enqueue Discord sync in the write transaction and publish a `team:<id>` invalidation on Postgres
+channel `live` for #4. The judging code stays on the staff side.
+
 ## Live updates
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.
