@@ -15,6 +15,8 @@ import { isServedHandler } from "./routes";
 const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["list", "get", "candidates", "memberRoles", "create", "update", "remove", "assign", "unassign"].map((name) => [`roles.${name}`, ["roles.manage"]])),
   ...Object.fromEntries(["start", "targets", "target", "roles"].map((name) => [`viewAs.${name}`, ["impersonate.view"]])),
+  "memberOprec.panel": ["members.oprec"],
+  "memberOprec.set": ["members.oprec"],
 };
 
 /** Other keys that open the same route, left out of the role holding "every other key". None of the served routes has one yet. */
@@ -30,6 +32,11 @@ const OPEN: Record<string, string> = {
   "leagueUploads.download": "the file's own team, or a holder of league.view with a log line; during a view, as the viewed account, logged under the staff account (work-file.test.ts, view-downloads.test.ts)",
   "leagueDocuments.download": "the document's member, their captain, or a holder of league.documents.review with a log line; during a view, as the viewed account, logged under the staff account (document-file.test.ts, view-downloads.test.ts)",
   "leagueWithdrawals.download": "the one who asked, or a holder of league.withdrawals.review with a log line; during a view, as the viewed account, logged under the staff account (withdrawal-file.test.ts, view-downloads.test.ts)",
+  "members.profile": "the caller's own profile, or null (members.test.ts)",
+  "members.saveStep": "the caller's own onboarding (members.test.ts, oprec.test.ts)",
+  "members.registerAsMember": "gives the caller's own completed profile the Member tag (members.test.ts)",
+  "members.updateProfile": "the caller's own completed profile (members.test.ts)",
+  "memberOprec.status": "public: whether the member oprec is open, and its message (oprec.test.ts)",
 };
 
 const config = testConfig();
@@ -64,6 +71,8 @@ const ARGS: Record<string, () => Promise<object>> = {
   "viewAs.roles": async () => ({}),
   // The keyless member, whom a holder of impersonate.view alone may view; each row signs in with a session of its own.
   "viewAs.start": async () => ({ target: { kind: "user", ownerId: "rania" }, reason: "Tiket uji: halaman lambat" }),
+  "memberOprec.panel": async () => ({}),
+  "memberOprec.set": async () => ({ open: true, message: "" }),
 };
 
 async function account(id: string, name: string) {
