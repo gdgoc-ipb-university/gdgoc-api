@@ -58,13 +58,13 @@ export async function runJob(
   }
 }
 
+type QueueOptions = Pick<WorkerOptions, "crons" | "jobs" | "retryDelaySeconds">;
+
 /**
- * Creates a queue per cron and job, schedules the crons with a handler, unschedules any other schedule, and works every
- * queue with a handler: a cron one run at a time, one-off jobs side by side. Returns the crons left out for want of a handler.
+ * A queue per cron and one-off job, created or brought up to date. The worker and the API both run it at start, so a
+ * send never finds its queue missing; pg-boss creates a queue under a lock and skips one that exists.
  */
-export async function startWorker(boss: PgBoss, options: WorkerOptions) {
-  const { crons = cronTable, jobs = jobTable, pollingIntervalSeconds, retryDelaySeconds = 30 } = options;
-  const handlers: Partial<Record<string, JobHandler>> = options.handlers ?? jobHandlers;
+export async function createQueues(boss: PgBoss, { crons = cronTable, jobs = jobTable, retryDelaySeconds = 30 }: QueueOptions = {}) {
   const queues = [...crons.map((spec) => ({ spec, cron: true })), ...jobs.map((spec) => ({ spec, cron: false }))];
   for (const { spec, cron } of queues) {
     const retry = { retryLimit: spec.retryLimit, retryDelay: retryDelaySeconds, retryBackoff: retryDelaySeconds > 0 };
@@ -72,6 +72,17 @@ export async function startWorker(boss: PgBoss, options: WorkerOptions) {
     if (await boss.getQueue(spec.name)) await boss.updateQueue(spec.name, retry);
     else await boss.createQueue(spec.name, { policy: cron ? "singleton" : "standard", ...retry });
   }
+  return queues;
+}
+
+/**
+ * Creates the queues, schedules the crons with a handler, unschedules any other schedule, and works every queue with a
+ * handler: a cron one run at a time, one-off jobs side by side. Returns the crons left out for want of a handler.
+ */
+export async function startWorker(boss: PgBoss, options: WorkerOptions) {
+  const { crons = cronTable, pollingIntervalSeconds } = options;
+  const handlers: Partial<Record<string, JobHandler>> = options.handlers ?? jobHandlers;
+  const queues = await createQueues(boss, options);
   const scheduled = new Set<string>(crons.filter((spec) => handlers[spec.name]).map((spec) => spec.name));
   for (const schedule of await boss.getSchedules()) {
     if (!scheduled.has(schedule.name)) await boss.unschedule(schedule.name, schedule.key);
