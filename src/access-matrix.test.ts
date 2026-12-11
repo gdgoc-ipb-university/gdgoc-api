@@ -42,6 +42,7 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["createTeam", "renameTeam", "deleteTeam", "setTeam"].map((name) => [`cohorts.${name}`, ["programs.manage"]])),
   "cohorts.setMentor": ["programs.manage"],
   "cohorts.mentorOptions": ["programs.manage"],
+  "flags.solves": ["assignments.review"],
   "dashboard.members": ["members.view"],
   "dashboard.stats": ["members.view"],
   "dashboard.exportMembers": ["members.export"],
@@ -91,6 +92,8 @@ const OPEN: Record<string, string> = {
   "cohorts.myInvitation": "the invitation for the caller's verified email",
   "cohorts.myTeams": "the member's own active teams",
   "cohorts.mentoring": "the member's own mentor grants and names of active participants in those roles",
+  "assignments.submitFlag": "active members in the assignment audience, excluding staff who can read answers",
+  "flags.board": "the Challenge board for active members",
   "dashboard.viewer": "the signed-in account itself, or null (dashboard members.test.ts)",
 };
 
@@ -227,6 +230,7 @@ const ARGS: Record<string, () => Promise<object>> = {
   "cohorts.setTeam": async () => ({ id: await participant(), teamId: null }),
   "cohorts.setMentor": async () => ({ cohortId: await matrixCohort(), role: "hacker", ownerId: "rania", mentor: true }),
   "cohorts.mentorOptions": async () => ({ cohortId: await matrixCohort(), role: "hacker", search: "Rania" }),
+  "flags.solves": async () => ({ id: "example", search: "", page: 1, pageSize: 25 }),
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),

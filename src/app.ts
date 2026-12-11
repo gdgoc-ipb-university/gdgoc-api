@@ -20,6 +20,8 @@ import { techSupportRoutes } from "./modules/programs/tech-support";
 import { appreciationsRoutes } from "./modules/programs/appreciations";
 import { gatheringsRoutes } from "./modules/programs/gatherings";
 import { cohortsRoutes } from "./modules/programs/cohorts";
+import { flagsRoutes } from "./modules/programs/flags";
+import { assignmentsRoutes } from "./modules/programs/assignments";
 import { errorAnswer, type RouteDeps } from "./routes";
 
 /**
@@ -73,6 +75,8 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
     .use(appreciationsRoutes(deps))
     .use(gatheringsRoutes(deps))
     .use(cohortsRoutes(deps))
+    .use(flagsRoutes(deps))
+    .use(assignmentsRoutes(deps))
     .use(dashboardRoutes(deps));
 }
 
