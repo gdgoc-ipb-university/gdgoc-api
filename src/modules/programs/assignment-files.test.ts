@@ -73,6 +73,21 @@ describe("assignment files and answers", () => {
     expect((await member.query(tasks.get, { id }))?.files[0]).toMatchObject({ name: "ablaporan.pdf", attached: false });
   });
 
+  it("refuses a missing object and a removed file ID without recording a submission", async () => {
+    const { t, owner, member, other } = await world();
+    const id = await owner.mutation(tasks.create, { values: values(), publish: true });
+    const { storageId } = await member.mutation(tasks.generateUploadUrl, { assignmentId: id, size: 2048, contentType: "application/pdf" });
+    await expect(member.action(tasks.attachFile, { assignmentId: id, storageId, name: "absent.pdf" })).rejects.toThrow("File tidak ditemukan");
+    const fileId = await attach(member, id);
+    await other.mutation(tasks.removeFile, { fileId });
+    expect(await stored(t, fileId)).not.toBeNull();
+    await member.mutation(tasks.removeFile, { fileId });
+    await member.mutation(tasks.removeFile, { fileId });
+    expect(await stored(t, fileId)).toBeNull();
+    await expect(member.mutation(tasks.submit, { assignmentId: id, revision: 0, answer: "Selesai", fileIds: [fileId] })).rejects.toThrow("file tidak ditemukan");
+    expect((await member.query(tasks.get, { id }))?.submission).toBeNull();
+  });
+
   it("keeps assignments with submissions out of draft and deletion", async () => {
     const { t, owner, member } = await world();
     const id = await owner.mutation(tasks.create, { values: values(), publish: true });
