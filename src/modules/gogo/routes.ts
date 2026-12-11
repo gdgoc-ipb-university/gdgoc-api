@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 import { type RouteDeps, serve } from "../../routes";
+import { channels, saveChannel, resetChannels, activity } from "./channels";
 import { overview, facts, addFact, editFact, pinFact, removeFact } from "./facts";
 
 export const gogoRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/gogo" })
@@ -8,4 +9,8 @@ export const gogoRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/gogo" })
   .post("/addFact", serve(deps, addFact), { body: addFact.args, detail: { tags: ["Gogo"] } })
   .post("/editFact", serve(deps, editFact), { body: editFact.args, detail: { tags: ["Gogo"] } })
   .post("/pinFact", serve(deps, pinFact), { body: pinFact.args, detail: { tags: ["Gogo"] } })
-  .post("/removeFact", serve(deps, removeFact), { body: removeFact.args, detail: { tags: ["Gogo"] } });
+  .post("/removeFact", serve(deps, removeFact), { body: removeFact.args, detail: { tags: ["Gogo"] } })
+  .post("/channels", serve(deps, channels), { body: channels.args, detail: { tags: ["Gogo"] } })
+  .post("/saveChannel", serve(deps, saveChannel), { body: saveChannel.args, detail: { tags: ["Gogo"] } })
+  .post("/resetChannels", serve(deps, resetChannels), { body: resetChannels.args, detail: { tags: ["Gogo"] } })
+  .post("/activity", serve(deps, activity), { body: activity.args, detail: { tags: ["Gogo"] } });
