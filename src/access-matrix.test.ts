@@ -23,6 +23,8 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "dashboard.members": ["members.view"],
   "dashboard.stats": ["members.view"],
   "dashboard.exportMembers": ["members.export"],
+  "dashboard.member": ["members.view"],
+  "dashboard.accessLog": ["accessLog.view"],
 };
 
 /** Other keys that open the same route, left out of the role holding "every other key". None of the served routes has one yet. */
@@ -99,6 +101,8 @@ const ARGS: Record<string, () => Promise<object>> = {
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
+  "dashboard.member": async () => ({ ownerId: "rania" }),
+  "dashboard.accessLog": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
 };
 
 async function account(id: string, name: string) {
