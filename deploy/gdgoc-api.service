@@ -1,0 +1,15 @@
+[Unit]
+Description=GDGoC IPB API
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/gdgoc-api/current
+EnvironmentFile=%h/credentials/gdgoc-api/runtime.env
+ExecStart=%h/.bun/bin/bun src/index.ts
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=65536
+UMask=0077
+
+[Install]
+WantedBy=default.target

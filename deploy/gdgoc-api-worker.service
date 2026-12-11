@@ -1,0 +1,18 @@
+[Unit]
+Description=GDGoC IPB worker
+After=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+WorkingDirectory=%h/gdgoc-api/current
+EnvironmentFile=%h/credentials/gdgoc-api/runtime.env
+ExecStart=%h/.bun/bin/bun src/worker.ts
+TimeoutStartSec=90s
+TimeoutStopSec=45s
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+
+[Install]
+WantedBy=default.target
