@@ -9,6 +9,7 @@ import { logAccess } from "./access-log";
 import { requirePermission } from "./permissions";
 import { assign, unassign } from "./role-assignments";
 import { requireHolds, requireKeepsManaging, requireRole } from "./role-policy";
+import { candidates, get, memberRoles } from "./role-reads";
 
 /** The Peran page: hand-given roles count assignments; tag roles count eligible profiles instead. */
 export const list = query({
@@ -118,6 +119,9 @@ export const remove = mutation({
 
 export const rolesRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/roles" })
   .post("/list", serve(deps, list), { body: list.args, detail: { tags: ["Roles"] } })
+  .post("/get", serve(deps, get), { body: get.args, detail: { tags: ["Roles"] } })
+  .post("/candidates", serve(deps, candidates), { body: candidates.args, detail: { tags: ["Roles"] } })
+  .post("/memberRoles", serve(deps, memberRoles), { body: memberRoles.args, detail: { tags: ["Roles"] } })
   .post("/create", serve(deps, create), { body: create.args, detail: { tags: ["Roles"] } })
   .post("/update", serve(deps, update), { body: update.args, detail: { tags: ["Roles"] } })
   .post("/remove", serve(deps, remove), { body: remove.args, detail: { tags: ["Roles"] } })

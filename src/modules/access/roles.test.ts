@@ -100,3 +100,14 @@ it("allows role management with its single key and refuses it with every other k
   await checked("unassign", recipient);
   await checked("remove", { id });
 });
+
+it("checks the management key on all role detail and picker routes", async () => {
+  for (const [endpoint, args] of [
+    ["get", { id: manage }], ["memberRoles", { ownerId: manage }], ["candidates", { roleId: manage, search: "Uji" }],
+  ] as const) {
+    expect((await post(endpoint, manage, args)).status).toBe(200);
+    const refused = await post(endpoint, "all-but-manage", args);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ code: "FORBIDDEN" });
+  }
+});
