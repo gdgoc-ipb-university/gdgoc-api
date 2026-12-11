@@ -65,6 +65,10 @@ bun run dev     # restarts on change; http://127.0.0.1:3340/health, the API spec
 
 The worker's command comes with [#5](https://github.com/gdgoc-ipb-university/gdgoc-api/issues/5).
 
+View-as access ends at its deadline even when the worker is stopped. To delete due rows and write their end events,
+schedule `bun tools/expire-views.ts` once a minute with the API environment until the #5 worker owns that job.
+The command catches up after downtime; it does not end views early.
+
 ## Environment variables
 
 Every pull request that adds a variable adds its row here, and says in its "Deployment prerequisites" where it must be set. Never commit a value: `.env` files are ignored, and production secrets live on the hosts only.
