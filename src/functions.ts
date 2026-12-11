@@ -68,11 +68,12 @@ export function mutation<Args extends TSchema, Result>(definition: Definition<Mu
 export class ArgumentError extends Error {}
 
 /**
- * A refusal the member should read, as Convex's `ConvexError({ code, message })` was: routes answer `status` with the
- * code and the Indonesian message. Any other error is a 500 and its message stays in the log.
+ * A refusal the member should read, as Convex's `ConvexError({ code, message, fields })` was: routes answer `status`
+ * with the code, the Indonesian message and, for a form, the message per field. Any other error is a 500 and its
+ * message stays in the log.
  */
 export class ApiError extends Error {
-  constructor(readonly code: string, message: string, readonly status = 400) {
+  constructor(readonly code: string, message: string, readonly status = 400, readonly fields?: Partial<Record<string, string>>) {
     super(message);
   }
 }
