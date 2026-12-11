@@ -1,6 +1,6 @@
 import { and, count, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import { Elysia, t } from "elysia";
-import { catalystCohort, normalizeCohort, normalizeEmail, validateCohort, type CohortValues } from "../../../packages/shared/src/lib/cohort";
+import { catalystCohort, inCohortRoles, normalizeCohort, normalizeEmail, normalizeTeamName, teamNameProblem, validateCohort, type CohortValues } from "../../../packages/shared/src/lib/cohort";
 import { importBatch, importLimits, isEmail } from "../../../packages/shared/src/lib/enrolment-import";
 import { pageSlice } from "../../../packages/shared/src/lib/member-table";
 import { authUser } from "../../db/schema/auth";
@@ -10,7 +10,8 @@ import { logAccess } from "../access/access-log";
 import { assignments, cohortMentors, cohorts, enrolments, teams } from "../../db/schema/programs";
 import { ApiError, mutation, query, type QueryCtx } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
-import { requirePermission, shownAccess } from "../access/permissions";
+import { memberOptions } from "../members/options";
+import { accountAccess, requireMember, requirePermission, shownAccess } from "../access/permissions";
 
 // Cohort definitions, invitations and claims, from convex/cohorts.ts.
 const cohortRole = t.Object({ key: t.String(), name: t.String() });
@@ -361,8 +362,256 @@ export const exportBevy = query({
   },
 });
 
+/**
+ * One page of a cohort's teams for staff (#787), by name, each with its active members by name (the profile name once
+ * signed in) and role, without emails. `unassigned` is every active participant without a team, by the name on their
+ * form, for adding to a team; `assigned` counts those with one. Teams and enrolments are one range each, and profiles
+ * are read for the page's members only.
+ */
+export const teamList = query({
+  args: t.Object({ cohortId: t.String(), page: t.Number(), pageSize: t.Number() }),
+  handler: async (ctx, { cohortId, page, pageSize }) => {
+    await requirePermission(ctx, "programs.view");
+    const [teams, enrolments] = await Promise.all([
+      teamsOf(ctx, cohortId),
+      enrolled(ctx, cohortId),
+    ]);
+    teams.sort((a, b) => a.name.localeCompare(b.name, "id", { numeric: true }));
+    const known = new Set<string>(teams.map((team) => team.id));
+    const active = enrolments.filter((row) => row.status === "active");
+    const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, "id");
+    const unassigned = active.filter((row) => !row.teamId || !known.has(row.teamId)).map((row) => ({ id: row.id, name: row.name, role: row.role })).sort(byName);
+    const slice = pageSlice(teams.length, page, pageSize);
+    const shown = teams.slice(slice.start, slice.end);
+    const ids = new Set(shown.map((row) => row.id));
+    const profiles = await profilesOf(ctx, active.filter((row) => row.teamId && ids.has(row.teamId)));
+    const rows = shown.map((team) => ({
+      id: team.id, name: team.name,
+      members: active.filter((row) => row.teamId === team.id).map(({ id, role, name, ownerId }) =>
+        ({ id, name: (ownerId && profiles.get(ownerId)?.fullName) || name, role })).sort(byName),
+    }));
+    return { rows, unassigned, active: active.length, assigned: active.length - unassigned.length, total: teams.length, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount };
+  },
+});
+
+async function teamFor(ctx: QueryCtx, id: string) {
+  const [team] = await ctx.db.select().from(teams).where(eq(teams.id, id));
+  if (!team) throw new ApiError("NOT_FOUND", "Tim tidak ditemukan.", 404);
+  return team;
+}
+
+/** A clean team name that no other team of the cohort uses, ignoring case. */
+async function teamName(ctx: QueryCtx, cohortId: string, raw: string, id?: string) {
+  const name = normalizeTeamName(raw);
+  const problem = teamNameProblem(name);
+  if (problem) invalid(problem);
+  const teams = await teamsOf(ctx, cohortId);
+  if (teams.some((team) => team.id !== id && team.name.toLowerCase() === name.toLowerCase())) invalid(`Nama tim “${name}” sudah dipakai.`);
+  return name;
+}
+
+export const createTeam = mutation({
+  args: t.Object({ cohortId: t.String(), name: t.String() }),
+  handler: async (ctx, args) => {
+    const { user } = await requirePermission(ctx, "programs.manage");
+    const [cohort] = await ctx.db.select({ id: cohorts.id }).from(cohorts).where(eq(cohorts.id, args.cohortId));
+    if (!cohort) notFound();
+    const now = Date.now();
+    const [row] = await ctx.db.insert(teams).values({ cohortId: args.cohortId, name: await teamName(ctx, args.cohortId, args.name), createdBy: user.id, createdAt: now, updatedAt: now }).returning({ id: teams.id });
+    return row.id;
+  },
+});
+
+export const renameTeam = mutation({
+  args: t.Object({ id: t.String(), name: t.String() }),
+  handler: async (ctx, args) => {
+    await requirePermission(ctx, "programs.manage");
+    const team = await teamFor(ctx, args.id);
+    await ctx.db.update(teams).set({ name: await teamName(ctx, team.cohortId, args.name, team.id), updatedAt: Date.now() }).where(eq(teams.id, team.id));
+    return null;
+  },
+});
+
+/** Deletes a team; its participants stay in the cohort without a team. */
+export const deleteTeam = mutation({
+  args: t.Object({ id: t.String() }),
+  handler: async (ctx, { id }) => {
+    await requirePermission(ctx, "programs.manage");
+    const team = await teamFor(ctx, id);
+    await ctx.db.update(enrolments).set({ teamId: null }).where(eq(enrolments.teamId, team.id));
+    await ctx.db.delete(teams).where(eq(teams.id, team.id));
+    return null;
+  },
+});
+
+/** Puts an active participant in a team of their cohort, moving them out of any other, or takes them out with null. */
+export const setTeam = mutation({
+  args: t.Object({ id: t.String(), teamId: t.Union([t.String(), t.Null()]) }),
+  handler: async (ctx, args) => {
+    await requirePermission(ctx, "programs.manage");
+    const { enrolment, cohort } = await enrolmentFor(ctx, args.id);
+    if (args.teamId === null) {
+      if (enrolment.teamId) await ctx.db.update(enrolments).set({ teamId: null }).where(eq(enrolments.id, enrolment.id));
+      return null;
+    }
+    const team = await teamFor(ctx, args.teamId);
+    if (team.cohortId !== cohort.id) invalid(`Tim “${team.name}” bukan tim ${cohort.name}.`);
+    if (enrolment.status !== "active") invalid("Aktifkan kembali peserta ini sebelum memasukkannya ke tim.");
+    if (enrolment.teamId !== team.id) await ctx.db.update(enrolments).set({ teamId: team.id }).where(eq(enrolments.id, enrolment.id));
+    return null;
+  },
+});
+
+/**
+ * The signed-in participant's teams: each cohort where their active enrolment has a team, with the team's name and the
+ * other active members' names only (no emails, no campus). Withdrawn teammates are left out.
+ */
+export const myTeams = query({
+  args: t.Object({}),
+  handler: async (ctx) => {
+    const { user } = await requireMember(ctx);
+    const mine = await ctx.db.select({ row: enrolments, team: teams, cohort: cohorts }).from(enrolments)
+      .innerJoin(teams, and(eq(teams.id, enrolments.teamId), eq(teams.cohortId, enrolments.cohortId)))
+      .innerJoin(cohorts, eq(cohorts.id, enrolments.cohortId))
+      .where(and(eq(enrolments.ownerId, user.id), eq(enrolments.status, "active")))
+      .orderBy(enrolments.creationTime, enrolments.id);
+    return Promise.all(mine.map(async ({ row, team, cohort }) => ({
+      id: team.id, name: team.name, cohort: cohort.name, teammates: await teammatesOf(ctx, row, team.id, cohort),
+    })));
+  },
+});
+
+/** Only names and role labels leave this helper. */
+async function teammatesOf(ctx: QueryCtx, row: typeof enrolments.$inferSelect, teamId: string, cohort: typeof cohorts.$inferSelect) {
+  const results = await ctx.db.select({ id: enrolments.id, role: enrolments.role, name: enrolments.name, fullName: memberProfiles.fullName })
+    .from(enrolments).leftJoin(memberProfiles, eq(memberProfiles.ownerId, enrolments.ownerId))
+    .where(and(eq(enrolments.teamId, teamId), eq(enrolments.cohortId, cohort.id), eq(enrolments.status, "active")));
+  return results.filter((item) => item.id !== row.id).map((item) => ({
+    name: item.fullName || item.name, role: roleName(cohort, item.role),
+  })).sort((a, b) => a.name.localeCompare(b.name, "id"));
+}
+
+function roleName(cohort: typeof cohorts.$inferSelect, key: string) {
+  return cohort.roles.find((role) => role.key === key)?.name ?? key;
+}
+
+/** The active enrolments an account has claimed, as cohort → role, so a list of assignments is checked without a query each. */
+export async function enrolledRoles(ctx: QueryCtx, ownerId: string) {
+  const rows = await ctx.db.select({ cohortId: enrolments.cohortId, role: enrolments.role, status: enrolments.status }).from(enrolments).where(eq(enrolments.ownerId, ownerId));
+  return new Map(rows.filter((row) => row.status === "active").map((row) => [row.cohortId, row.role]));
+}
+
+/** The roles an account mentors, per cohort. */
+export async function mentoredRoles(ctx: QueryCtx, ownerId: string) {
+  const rows = await ctx.db.select({ cohortId: cohortMentors.cohortId, role: cohortMentors.role }).from(cohortMentors)
+    .where(eq(cohortMentors.ownerId, ownerId)).orderBy(cohortMentors.cohortId, cohortMentors.creationTime, cohortMentors.id);
+  const roles = new Map<string, Set<string>>();
+  for (const row of rows) roles.set(row.cohortId, (roles.get(row.cohortId) ?? new Set()).add(row.role));
+  return roles;
+}
+
+/** Whether a mentor of these roles reviews the assignment: it belongs to that cohort and is for at least one of them. */
+export function mentors(assignment: Pick<typeof assignments.$inferSelect, "cohortId" | "cohortRoles">, mentored: Map<string, Set<string>>) {
+  const roles = assignment.cohortId && mentored.get(assignment.cohortId);
+  return Boolean(roles && [...roles].some((role) => inCohortRoles({ cohortRoles: assignment.cohortRoles ?? undefined }, role)));
+}
+
+export const maxMentors = 10;
+
+/**
+ * Holders of `programs.manage` add or remove a mentor of one role, like `assignments.setReviewer`: an active, onboarded member who doesn't review every task by role
+ * and not a participant of this cohort. A mentor reviews every task of the cohort that includes their role and sees that
+ * role's participants by name. Both changes go to the access log.
+ */
+export const setMentor = mutation({
+  args: t.Object({ cohortId: t.String(), ownerId: t.String(), role: t.String(), mentor: t.Boolean() }),
+  handler: async (ctx, args) => {
+    const { user } = await requirePermission(ctx, "programs.manage");
+    const [cohort] = await ctx.db.select().from(cohorts).where(eq(cohorts.id, args.cohortId));
+    if (!cohort) notFound();
+    if (!cohort.roles.some((role) => role.key === args.role)) invalid(`Peran “${args.role}” tidak ada di ${cohort.name}.`);
+    const rows = await ctx.db.select().from(cohortMentors)
+      .where(and(eq(cohortMentors.cohortId, cohort.id), eq(cohortMentors.role, args.role)));
+    const existing = rows.find((row) => row.ownerId === args.ownerId);
+    const log = (from: string, to: string) => logAccess(ctx, { actorId: user.id, targetId: args.ownerId, change: "cohortMentor", from, to, cohortId: cohort.id });
+    if (!args.mentor) {
+      if (!existing) return null;
+      await ctx.db.delete(cohortMentors).where(eq(cohortMentors.id, existing.id));
+      await log(args.role, "off");
+      return null;
+    }
+    if (existing) return null;
+    const account = await accountAccess(ctx, args.ownerId);
+    if (!account?.profile?.completedAt) throw new ApiError("NOT_FOUND", "Member tidak ditemukan.", 404);
+    if (account.profile.deactivatedAt) invalid("Aktifkan kembali akun ini sebelum menjadikannya mentor.");
+    if (account.permissions.has("assignments.review")) invalid("Anggota ini sudah bisa menilai semua tugas lewat perannya.");
+    if ((await enrolledRoles(ctx, args.ownerId)).has(cohort.id)) invalid(`Peserta ${cohort.name} tidak bisa menjadi mentornya.`);
+    if (rows.length >= maxMentors) invalid(`Maksimal ${maxMentors} mentor per peran.`);
+    await ctx.db.insert(cohortMentors).values({ cohortId: cohort.id, ownerId: args.ownerId, role: args.role, addedBy: user.id, addedAt: Date.now() });
+    await log("off", args.role);
+    return null;
+  },
+});
+
+/**
+ * The members whose name matches `search` that `setMentor` would make mentors of this role (#683): active, not an owner,
+ * not holding `assignments.review` by a role, not a mentor of the role already, and not an active participant of the
+ * cohort.
+ */
+export const mentorOptions = query({
+  args: t.Object({ cohortId: t.String(), role: t.String(), search: t.String() }),
+  handler: async (ctx, { cohortId, role, search }) => {
+    const viewer = await requirePermission(ctx, "programs.manage");
+    const [cohort] = await ctx.db.select().from(cohorts).where(eq(cohorts.id, cohortId));
+    if (!cohort) notFound();
+    if (!cohort.roles.some((item) => item.key === role)) invalid(`Peran “${role}” tidak ada di ${cohort.name}.`);
+    const mentors = await ctx.db.select().from(cohortMentors)
+      .where(and(eq(cohortMentors.cohortId, cohort.id), eq(cohortMentors.role, role)));
+    const picked = new Set(mentors.map((row) => row.ownerId));
+    const members = await ctx.db.select({ id: enrolments.ownerId }).from(enrolments)
+      .where(and(eq(enrolments.cohortId, cohort.id), eq(enrolments.status, "active")));
+    for (const { id } of members) if (id) picked.add(id);
+    return memberOptions(ctx, viewer, search, { holds: "assignments.review", skip: (profile) => picked.has(profile.ownerId) });
+  },
+});
+
+/**
+ * The roles the signed-in member mentors, each with its active participants by name only (#32, decision 5): no emails, no
+ * campus. Empty for anyone who mentors nothing.
+ */
+export const mentoring = query({
+  args: t.Object({}),
+  handler: async (ctx) => {
+    const { user } = await requireMember(ctx);
+    const mentored = await mentoredRoles(ctx, user.id);
+    if (!mentored.size) return [];
+    const ids = [...mentored.keys()];
+    const programs = await ctx.db.select().from(cohorts).where(inArray(cohorts.id, ids)).orderBy(cohorts.id);
+    const rows = await ctx.db.select({
+      cohortId: enrolments.cohortId, role: enrolments.role, name: enrolments.name, fullName: memberProfiles.fullName,
+    }).from(enrolments).leftJoin(memberProfiles, eq(memberProfiles.ownerId, enrolments.ownerId))
+      .where(and(inArray(enrolments.cohortId, ids), eq(enrolments.status, "active")));
+    return programs.map(({ id, name, roles }) => ({
+      id, name,
+      roles: roles.filter((role) => mentored.get(id)?.has(role.key)).map(({ key, name }) => ({
+        key, name, participants: rows.filter((row) => row.cohortId === id && row.role === key)
+          .map((row) => row.fullName || row.name).sort((a, b) => a.localeCompare(b, "id")),
+      })),
+    }));
+  },
+});
+
 const detail = { tags: ["Cohorts"] };
 export const cohortsRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/cohorts" })
+  .post("/setMentor", serve(deps, setMentor), { body: setMentor.args, detail })
+  .post("/mentorOptions", serve(deps, mentorOptions), { body: mentorOptions.args, detail })
+  .post("/mentoring", serve(deps, mentoring), { body: mentoring.args, detail })
+  .post("/teamList", serve(deps, teamList), { body: teamList.args, detail })
+  .post("/createTeam", serve(deps, createTeam), { body: createTeam.args, detail })
+  .post("/renameTeam", serve(deps, renameTeam), { body: renameTeam.args, detail })
+  .post("/deleteTeam", serve(deps, deleteTeam), { body: deleteTeam.args, detail })
+  .post("/setTeam", serve(deps, setTeam), { body: setTeam.args, detail })
+  .post("/myTeams", serve(deps, myTeams), { body: myTeams.args, detail })
   .post("/roster", serve(deps, roster), { body: roster.args, detail })
   .post("/participants", serve(deps, participants), { body: participants.args, detail })
   .post("/importRoster", serve(deps, importRoster), { body: importRoster.args, detail })
