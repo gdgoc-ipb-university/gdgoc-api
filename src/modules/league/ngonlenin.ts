@@ -92,7 +92,7 @@ export const receive = mutation({
   args: t.Object({ paymentTransactionId: t.String(), orderReference: t.Optional(t.String()), amount: t.Optional(t.Number()), paidAt: t.Optional(t.Number()), orderId: t.Optional(t.String()) }),
   handler: async (ctx, { orderReference, ...args }) => {
     const [seen] = await ctx.db.select().from(leaguePaymentEvents)
-      .where(eq(leaguePaymentEvents.paymentTransactionId, args.paymentTransactionId)).limit(1);
+      .where(eq(leaguePaymentEvents.paymentTransactionId, args.paymentTransactionId)).orderBy(leaguePaymentEvents.creationTime, leaguePaymentEvents.id).limit(1);
     if (seen) {
       const attempt = seen.paymentId && await paymentRow(ctx, seen.paymentId);
       if (seen.outcome !== "ignored") {
@@ -101,9 +101,9 @@ export const receive = mutation({
       return null;
     }
     const [matched] = await ctx.db.select().from(leaguePayments)
-      .where(eq(leaguePayments.paymentTransactionId, args.paymentTransactionId)).limit(1);
+      .where(eq(leaguePayments.paymentTransactionId, args.paymentTransactionId)).orderBy(leaguePayments.creationTime, leaguePayments.id).limit(1);
     const attempt = matched ?? (orderReference ? (await ctx.db.select().from(leaguePayments)
-      .where(eq(leaguePayments.reference, orderReference)).limit(1))[0] : null);
+      .where(eq(leaguePayments.reference, orderReference)).orderBy(leaguePayments.creationTime, leaguePayments.id).limit(1))[0] : null);
     if (attempt && !attempt.paymentTransactionId) await ctx.db.update(leaguePayments).set({ paymentTransactionId: args.paymentTransactionId }).where(eq(leaguePayments.id, attempt.id));
     const outcome = !attempt && args.orderId ? "ignored" as const : "received" as const;
     const [{ eventId }] = await ctx.db.insert(leaguePaymentEvents).values({ ...args, receivedAt: Date.now(), outcome, ...(attempt ? { paymentId: attempt.id } : {}) }).returning({ eventId: leaguePaymentEvents.id });
