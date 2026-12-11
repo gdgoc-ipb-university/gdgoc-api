@@ -49,6 +49,8 @@ The API keeps the paths production's consumers call today, so the switch moves t
 | `/bot/v1/*`, Gogo's sync and memory search | the chapter's Discord bot, with its keys |
 | `/league/payments/ngonlenin` | Ngonlenin's `payment.paid` webhook, signed |
 
+`POST /bot/v1/memory/search` takes a JSON query and optional limit, with `Authorization: Bearer <BOT_READ_KEY>`. It shares the read bucket, returns matches without teacher IDs, and reports `meaning: false` for words-only results when Voyage is unavailable.
+
 Routes for the frontend are grouped by module under the names of today's Convex functions (`GET /league/mine` for `league.mine`) and called through Eden Treaty with the `App` type.
 
 ## Live updates

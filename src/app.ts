@@ -9,6 +9,7 @@ import type { Db } from "./db/client";
 import { rolesRoutes } from "./modules/access/roles";
 import { viewAsRoutes } from "./modules/access/view-routes";
 import { dashboardRoutes } from "./modules/dashboard/routes";
+import { memoryRoutes } from "./modules/gogo/search";
 import { downloadRoutes } from "./modules/league/download-routes";
 import { paymentRoutes } from "./modules/league/payments";
 import { cardPrintRoutes } from "./modules/members/card-print";
@@ -55,6 +56,7 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
       detail: { summary: "Whether the API process is up", tags: ["Health"] },
     })
     .use(auth.routes)
+    .use(memoryRoutes(deps))
     .use(authFunctionRoutes(deps))
     .use(rolesRoutes(deps))
     .use(viewAsRoutes(deps))
