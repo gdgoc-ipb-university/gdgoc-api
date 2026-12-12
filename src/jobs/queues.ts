@@ -17,8 +17,9 @@ export type JobSpec = {
 export const jobs = [
   { name: "leaguePayments.create", what: "create one claimed payment at Ngonlenin", owner: "#11", retryLimit: 0 },
   { name: "discord.join", what: "join a linked Discord account to the server", owner: "#13", retryLimit: 3 },
+  { name: "discordRoles.sync", what: "update managed Discord roles for one link", owner: "#13", retryLimit: 3 },
   // Sent when a change gives a member other Discord roles (finishing onboarding, #7), in place of Convex's
-  // `syncRolesOf`: the handler runs `requestRoleSync` for the member's link, if any. Waits in its queue until #13.
+  // `syncRolesOf`: the handler runs `requestRoleSync` for the member's link, if any.
   { name: "discordRoles.syncOwner", what: "request a Discord role sync for one member", owner: "#13", retryLimit: 3 },
   // Deletes from R2 the photos a newer upload replaced, refused uploads and removed photos (#7).
   { name: "photos.purge", what: "delete replaced, refused and removed profile photos from R2", owner: "#7", retryLimit: 5 },

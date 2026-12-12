@@ -6,6 +6,7 @@ import { purgeFiles, runUploadCleanup } from "../modules/programs/assignment-job
 import { rebuildBoard } from "../modules/programs/flags";
 import { rebuild as rebuildMemberCounts } from "../modules/members/counts";
 import { purgeDocuments } from "../modules/league/documents";
+import { sync, syncOwner } from "../modules/discord/sync";
 import { join } from "../modules/discord/join";
 import { purgePhotos } from "../modules/members/photos";
 import type { JobName } from "./queues";
@@ -14,7 +15,7 @@ import type { JobName } from "./queues";
  * What a job gets: the database, configuration and job queue (to send a continuation), a signal that fires when the
  * worker stops, and the data it was sent with (`{}` from a schedule).
  */
-export type JobCtx = FunctionDeps & { signal: AbortSignal };
+export type JobCtx = FunctionDeps & { signal: AbortSignal; jobId?: string };
 export type JobHandler = (ctx: JobCtx, data: Record<string, unknown>) => Promise<unknown>;
 
 /** Each module registers its crons' and jobs' handlers here when it ports them; schedule.ts names each cron's owner. */
@@ -28,6 +29,8 @@ export const jobHandlers: Partial<Record<JobName, JobHandler>> = {
   "assignments.cleanupUploads": runUploadCleanup,
   "flags.rebuildBoard": (ctx) => runMutation(ctx, null, rebuildBoard, {}),
   "discord.join": join,
+  "discordRoles.syncOwner": syncOwner,
+  "discordRoles.sync": sync,
   "photos.purge": purgePhotos,
 };
 
