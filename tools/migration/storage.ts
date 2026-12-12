@@ -1,8 +1,17 @@
 import { bucketConfig, presign } from "../../packages/shared/src/lib/s3-sign";
-import type { Snapshot } from "./archive";
+import type { Document, Snapshot } from "./archive";
 import { fileRef, type FileRef } from "./mapping";
 
 export type SaveFile = (ref: FileRef, bytes: ArrayBuffer, type: string) => Promise<void>;
+
+export async function copyFile(snapshot: Snapshot, metadata: Map<string, Document>, ref: FileRef, save?: SaveFile) {
+  const file = metadata.get(ref.id);
+  if (!file) throw new Error("Missing _storage metadata");
+  const type = file.contentType ?? ref.contentType ?? "application/octet-stream";
+  if (typeof type !== "string" || !type || /[\r\n]/.test(type)) throw new Error("Invalid content type");
+  const bytes = await snapshot.blob(file);
+  if (save) await save(ref, bytes, type);
+}
 
 /** Check every referenced object, even on dry runs. Unattached uploads stay in the original archive. */
 export async function storage(snapshot: Snapshot, save?: SaveFile) {
@@ -13,12 +22,7 @@ export async function storage(snapshot: Snapshot, save?: SaveFile) {
     for await (const row of snapshot.documents(name)) {
       const ref = fileRef(name, row);
       if (!ref) continue;
-      const file = metadata.get(ref.id);
-      if (!file) throw new Error(`Missing _storage metadata for ${name}`);
-      const type = file.contentType ?? row.contentType ?? "application/octet-stream";
-      if (typeof type !== "string" || !type || /[\r\n]/.test(type)) throw new Error("Invalid content type");
-      const bytes = await snapshot.blob(file);
-      if (save) await save(ref, bytes, type);
+      await copyFile(snapshot, metadata, ref, save);
       files++;
     }
   }

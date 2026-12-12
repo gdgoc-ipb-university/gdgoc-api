@@ -53,3 +53,15 @@ The import uses app table names from the Drizzle schema and the five Better Auth
 The uploader uses `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_ACCOUNT_ID` or `R2_ENDPOINT`. It preserves the content type and uses create-only PUT. If an object already exists, a retry checks the content and type. File copies happen before the database transaction. A failed import may leave copied objects. Leave them in place for a retry with the same snapshot. Unreferenced blobs stay in the original ZIP.
 
 `bun test tools/convert.test.ts` uses disposable Postgres databases and a local storage stub.
+
+# Apply a Postgres delta
+
+Use the same database, bucket configuration and export options as conversion. Put the original export used to seed this database first, then the newer export. Confirm the database, origins, table inventory and export times independently. The tool rejects a destination without the initial member stats row, but cannot prove which archive seeded it. Keep writers and workers paused during the final run.
+
+1. Run `bun tools/apply-delta.ts BASE.zip SOURCE.zip` to preview the number of pending edits per table. Resolve any row conflicts before continuing. A preview checks changed file references and database contents. It does not attempt writes or exercise database constraints.
+2. Run the same command with `--apply`. This copies or verifies newly referenced objects, checks for conflicts again and writes all pending changes in a serializable transaction. A profile change triggers a member counts rebuild in that transaction.
+3. Preview again. Expect no pending rows. Validate reads against the new snapshot.
+
+A destination-only change survives. If the destination already matches a source edit, that edit is skipped. Any other concurrent change to the same row stops the whole batch. Exit 2 reports conflicting tables and IDs. Exit 1 reports an error such as a failed constraint. In both cases copied objects may remain. The tool never deletes old objects.
+
+`bun test tools/apply-delta.test.ts` covers preview, insert, update, delete, retry, conflicts, a failed constraint and restoring the older snapshot by swapping the ZIPs. That last operation undoes these edits in Postgres. Moving new Postgres writes back into Convex requires a separate rollback path.
