@@ -204,3 +204,5 @@ useLive(topic, "leaguePayments.current", payment.refetch, codeIsLive);
 A subscription acknowledgement refetches the topic on initial connect and reconnect. A notice
 refetches the named queries only. Pending payments poll every five seconds while disconnected.
 The last unmount cancels polling and reconnect timers and closes the tab's socket.
+
+Staff with `gogo.manage` can inspect the sync status and manage facts and rules under `/gogo`. Editing requires the version the form opened with. A stale edit returns `CHANGED`.
