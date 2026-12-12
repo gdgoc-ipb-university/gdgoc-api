@@ -4,6 +4,7 @@ import { leagueDocuments as records, leagueTeamMembers, leagueTeams } from "../.
 import { action, mutation, query, type MutationCtx } from "../../functions";
 import type { JobCtx } from "../../jobs/handlers";
 import { participantAccess } from "../access/permissions";
+import { exactStorageKey } from "../members/photos";
 import { profileName } from "./file-context";
 import { myTeam } from "./manage";
 import { documentsOf, storedDocuments } from "./mine";
@@ -215,9 +216,10 @@ export const remove = mutation({
 // pg-boss retries transient failures. DELETE is safe to repeat if an earlier key already went away.
 export async function purgeDocuments({ config, signal }: JobCtx, data: Record<string, unknown>) {
   const bucket = config.leagueBucket;
-  if (!bucket || !Array.isArray(data.keys)) return;
+  if (!Array.isArray(data.keys)) throw new Error("Missing league object keys");
   for (const key of data.keys) {
-    if (typeof key !== "string") continue;
+    if (typeof key !== "string" || !exactStorageKey(key)) throw new Error("Invalid league object key");
+    if (!bucket) throw new Error("LEAGUE_SUBMISSIONS_BUCKET is not configured for the league purge");
     const url = await presign(bucket, { method: "DELETE", key, expiresIn: 60, now: Date.now() });
     const response = await fetch(url, { method: "DELETE", signal });
     if (!response.ok && response.status !== 404) throw new Error(`R2 answered ${response.status} deleting a document`);
