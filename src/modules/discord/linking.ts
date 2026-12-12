@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, getTableColumns } from "drizzle-orm";
 import { t } from "elysia";
 import { linkTriesAvailable, nextLinkTryIn } from "../../../packages/shared/src/lib/discord";
 import type { DiscordLinking } from "../../auth/server";
@@ -16,6 +16,20 @@ const taken = "Akun Discord ini sudah terhubung ke akun member lain.";
 const userArgs = t.Object({ userId: t.String() });
 const accountArgs = t.Object({ userId: t.String(), accountId: t.String() });
 
+// A missed after-commit unlink can leave a row until the next reconcile. It no longer authorizes Discord work.
+export const matchesProvider = and(
+  eq(authAccount.providerId, "discord"), eq(authAccount.userId, discordLinks.ownerId), eq(authAccount.accountId, discordLinks.discordId),
+);
+
+export function currentLinks({ db }: QueryCtx) {
+  return db.select(getTableColumns(discordLinks)).from(discordLinks).innerJoin(authAccount, matchesProvider);
+}
+
+export async function currentLinkOf(ctx: QueryCtx, ownerId: string) {
+  return unique(await currentLinks(ctx).where(eq(discordLinks.ownerId, ownerId)).limit(2), "Discord link for owner");
+}
+
+// Hook checks and the member's unlink control must still see a stale row.
 export async function linkOf({ db }: QueryCtx, ownerId: string) {
   return unique(await db.select().from(discordLinks).where(eq(discordLinks.ownerId, ownerId)).limit(2), "Discord link for owner");
 }

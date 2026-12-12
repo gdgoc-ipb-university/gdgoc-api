@@ -6,7 +6,7 @@ import { discordLinks } from "../../db/schema/discord";
 import { ApiError, mutation, query } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
 import { shownAccess, unauthenticated } from "../access/permissions";
-import { deactivated, linkOf } from "./linking";
+import { currentLinkOf, deactivated, linkOf } from "./linking";
 import { removeLink } from "./links";
 
 /** Visible during onboarding and to Tech League entrants, including those without a member profile. */
@@ -46,7 +46,7 @@ export const retryJoin = mutation({
     const access = await shownAccess(ctx);
     if (!access?.user.emailVerified) throw unauthenticated();
     if (!access.active) throw new ApiError("DEACTIVATED", deactivated, 403);
-    const link = await linkOf(ctx, access.user.id);
+    const link = await currentLinkOf(ctx, access.user.id);
     if (!link) throw new ApiError("NOT_FOUND", "Discord belum terhubung.", 404);
     if (link.joinStatus !== "failed") return null;
     await ctx.db.update(discordLinks).set({ joinStatus: "pending", lastError: null }).where(eq(discordLinks.id, link.id));

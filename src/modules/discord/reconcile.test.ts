@@ -7,6 +7,8 @@ import { discord, ids, joined, link, settings, work } from "../../../test/discor
 import { authAccount } from "../../db/schema/auth";
 import { discordLinks, discordRoleRemovals } from "../../db/schema/discord";
 import { deleteAccount } from "../dashboard/delete-account";
+import { preview } from "./preview";
+import { resync } from "./staff";
 import { reconcile } from "./reconcile";
 import { unlink } from "./routes";
 import { syncOwner } from "./sync";
@@ -136,6 +138,48 @@ it("moves a pending daily sync forward on change and skips it entirely without a
   expect((await link(t, second!.ownerId)).roleJobId).not.toEqual(second!.roleJobId);
   expect((await link(t, first!.ownerId)).roleJobId).toEqual(first!.roleJobId);
   expect((await t.deps.boss!.getJobById("discordRoles.sync", second!.roleJobId!))?.state).toBe("cancelled");
+});
+
+it("never grants or previews roles for a stale provider account, even before daily repair", async () => {
+  const user = await member();
+  const owner = await account(t, "owner@example.com");
+  await syncOwner(ctx(), { ownerId: user.id });
+  // The old unlink hook was missed and a different Discord account is now on the provider row.
+  await t.deps.db.update(authAccount).set({ accountId: "222" }).where(eq(authAccount.userId, user.id));
+  await work(t);
+  await syncOwner(ctx(), { ownerId: user.id });
+  expect(await owner.mutation(resync, { ownerId: user.id })).toMatchObject({ started: false });
+  expect(await t.action(preview, { key: "league", roleId: ids.league })).toMatchObject({ checked: 0 });
+  expect(await t.sent("discordRoles.sync")).toHaveLength(1);
+  expect(bot.calls).toEqual([]);
+  await reconcile(ctx(), {});
+  expect(await link(t, user.id)).toMatchObject({ discordId: "222", joinStatus: "pending" });
+  await remove();
+  expect(bot.roles()).toEqual(new Set(["manual"]));
+});
+
+it("does not mistake an orphaned link for a rejoin during removal", async () => {
+  const user = await member();
+  await user.mutation(unlink, {});
+  await joined(t, user.id);
+  await t.deps.db.delete(authAccount).where(eq(authAccount.userId, user.id));
+  await remove();
+  expect(bot.roles()).toEqual(new Set(["manual"]));
+  expect(await t.sent("discordRoles.sync")).toEqual([]);
+});
+
+it("makes no role calls when a queued removal loses its map, retaining only malformed-map work", async () => {
+  const user = await member();
+  await user.mutation(unlink, {});
+  t.deps.config.discordRoles = discordRoleMap({ DISCORD_ROLE_IDS: "broken" });
+  await remove();
+  expect(await removal()).toMatchObject({ jobId: null, lastError: expect.stringContaining("DISCORD_ROLE_IDS") });
+  t.deps.config.discordRoles = discordRoleMap(settings);
+  await reconcile(ctx(), {});
+  t.deps.config.discordRoles = discordRoleMap({});
+  await remove();
+  expect(await removal()).toBeUndefined();
+  expect(bot.calls).toEqual([]);
 });
 
 it("repairs both missed after-commit hooks, including without role IDs", async () => {
