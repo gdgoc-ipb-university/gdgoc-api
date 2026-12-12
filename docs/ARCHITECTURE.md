@@ -110,6 +110,9 @@ and CSV pages require the separate `members.export` key to include addresses.
 Missing work is counted from active community members or the target cohort roster, including
 unclaimed places. Only global reviewers see email addresses. The participant overview includes
 teammates by name and the caller’s submitted work or locked Challenge points.
+The `/league` routes use a participant profile for the current season, independent of chapter membership.
+Team changes enqueue Discord sync in the write transaction and publish a `team:<id>` invalidation on Postgres
+channel `live` for #4. The judging code stays on the staff side.
 
 ## Live updates
 
