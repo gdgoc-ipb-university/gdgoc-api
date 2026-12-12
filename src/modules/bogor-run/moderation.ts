@@ -9,7 +9,6 @@ import { unique } from "../../db/unique";
 import { ApiError, mutation, type QueryCtx } from "../../functions";
 import { type AccountAccess, holdersOf, protectedRefusal, requirePermission } from "../access/permissions";
 import { syncBoardVisibility } from "./board";
-import { notifyBoard } from "./notice";
 
 type Moderated = { id: string; owner: boolean; protected: boolean };
 type HiddenBy = "owner" | "admin";
@@ -74,7 +73,6 @@ export const setHidden = mutation({
       await db.update(gamePlayers).set({ hiddenAt: null, restoredAt: Date.now(), restoredBy: actor.user.id }).where(eq(gamePlayers.id, player.id));
     }
     await syncBoardVisibility(db, ownerId, target.inactive);
-    await notifyBoard(db);
     return null;
   },
 });
