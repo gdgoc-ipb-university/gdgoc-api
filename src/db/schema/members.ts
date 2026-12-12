@@ -17,7 +17,7 @@ export const accessChanges = [
 ] as const;
 
 export const memberProfiles = pgTable("member_profiles", {
-  ...system,
+  ...system("memberProfiles"),
   ownerId: text().notNull(),
   fullName: text().notNull(),
   campus: text().notNull(),
@@ -51,13 +51,13 @@ export const memberProfiles = pgTable("member_profiles", {
 ]);
 
 export const memberStats = pgTable("member_stats", {
-  ...system,
+  ...system("memberStats"),
   counts: jsonb().notNull().$type<{ key: string; count: number }[]>(),
   rebuiltAt: doublePrecision().notNull(),
 });
 
 export const memberOprec = pgTable("member_oprec", {
-  ...system,
+  ...system("memberOprec"),
   open: boolean().notNull(),
   message: text(),
   updatedBy: text().notNull(),
@@ -65,7 +65,7 @@ export const memberOprec = pgTable("member_oprec", {
 });
 
 export const roles = pgTable("roles", {
-  ...system,
+  ...system("roles"),
   name: text().notNull(),
   description: text().notNull(),
   permissions: text().array().notNull(),
@@ -79,7 +79,7 @@ export const roles = pgTable("roles", {
 ]);
 
 export const roleAssignments = pgTable("role_assignments", {
-  ...system,
+  ...system("roleAssignments"),
   ownerId: text().notNull(),
   roleId: text().notNull(),
   assignedBy: text().notNull(),
@@ -90,7 +90,7 @@ export const roleAssignments = pgTable("role_assignments", {
 ]);
 
 export const viewAs = pgTable("view_as", {
-  ...system,
+  ...system("viewAs"),
   sessionId: text().notNull(),
   actorId: text().notNull(),
   mode: text({ enum: viewAsModes }).notNull(),
@@ -107,7 +107,7 @@ export const viewAs = pgTable("view_as", {
 ]);
 
 export const accessLog = pgTable("access_log", {
-  ...system,
+  ...system("accessLog"),
   at: doublePrecision().notNull(),
   actorId: text().notNull(),
   targetId: text().notNull(),
@@ -128,7 +128,7 @@ export const accessLog = pgTable("access_log", {
 ]);
 
 export const incidentAlerts = pgTable("incident_alerts", {
-  ...system,
+  ...system("incidentAlerts"),
   key: text().notNull(),
   lastPostedAt: doublePrecision().notNull(),
   suppressed: doublePrecision().notNull(),
@@ -145,14 +145,14 @@ export type AccountDeletionCounts = {
 };
 
 export const accountDeletions = pgTable("account_deletions", {
-  ...system,
+  ...system("accountDeletions"),
   deletedAt: doublePrecision().notNull(),
   deletedBy: text().notNull(),
   counts: jsonb().notNull().$type<AccountDeletionCounts>(),
 }, (t) => [convexIndex("account_deletions", "by_deleted", t, t.deletedAt)]);
 
 export const memberCards = pgTable("member_cards", {
-  ...system,
+  ...system("memberCards"),
   ownerId: text().notNull(),
   period: text().notNull(),
   number: text().notNull(),
@@ -168,7 +168,7 @@ export const memberCards = pgTable("member_cards", {
 ]);
 
 export const cardCounters = pgTable("card_counters", {
-  ...system,
+  ...system("cardCounters"),
   period: text().notNull(),
   issued: doublePrecision().notNull(),
 }, (t) => [convexIndex("card_counters", "by_period", t, t.period)]);

@@ -31,7 +31,7 @@ export type LeagueWorkLinks = { field: string; url: string }[];
 export type LeagueWorkFiles = { field: string; uploadId: string }[];
 
 export const leagueTeams = pgTable("league_teams", {
-  ...system,
+  ...system("leagueTeams"),
   season: text().notNull(),
   name: text().notNull(),
   track: text({ enum: leagueTracks }).notNull(),
@@ -53,7 +53,7 @@ export const leagueTeams = pgTable("league_teams", {
 ]);
 
 export const leagueTeamMembers = pgTable("league_team_members", {
-  ...system,
+  ...system("leagueTeamMembers"),
   teamId: text().notNull(),
   season: text().notNull(),
   ownerId: text().notNull(),
@@ -65,7 +65,7 @@ export const leagueTeamMembers = pgTable("league_team_members", {
 ]);
 
 export const leagueParticipants = pgTable("league_participants", {
-  ...system,
+  ...system("leagueParticipants"),
   ownerId: text().notNull(),
   season: text().notNull(),
   fullName: text().notNull(),
@@ -83,7 +83,7 @@ export const leagueParticipants = pgTable("league_participants", {
 ]);
 
 export const leaguePayments = pgTable("league_payments", {
-  ...system,
+  ...system("leaguePayments"),
   teamId: text().notNull(),
   season: text().notNull(),
   reference: text().notNull(),
@@ -121,7 +121,7 @@ export const leaguePayments = pgTable("league_payments", {
 ]);
 
 export const leaguePaymentEvents = pgTable("league_payment_events", {
-  ...system,
+  ...system("leaguePaymentEvents"),
   paymentTransactionId: text().notNull(),
   receivedAt: doublePrecision().notNull(),
   outcome: text({ enum: leaguePaymentOutcomes }).notNull(),
@@ -138,7 +138,7 @@ export const leaguePaymentEvents = pgTable("league_payment_events", {
 ]);
 
 export const leaguePaymentLog = pgTable("league_payment_log", {
-  ...system,
+  ...system("leaguePaymentLog"),
   season: text().notNull(),
   teamId: text(),
   paymentId: text(),
@@ -188,7 +188,7 @@ export const leaguePaymentLog = pgTable("league_payment_log", {
 ]);
 
 export const leaguePaymentLogTeams = pgTable("league_payment_log_teams", {
-  ...system,
+  ...system("leaguePaymentLogTeams"),
   teamId: text().notNull(),
   season: text().notNull(),
   events: doublePrecision().notNull(),
@@ -211,7 +211,7 @@ export const leaguePaymentLogTeams = pgTable("league_payment_log_teams", {
 ]);
 
 export const leagueSubmissions = pgTable("league_submissions", {
-  ...system,
+  ...system("leagueSubmissions"),
   teamId: text().notNull(),
   season: text().notNull(),
   revision: doublePrecision().notNull(),
@@ -222,7 +222,7 @@ export const leagueSubmissions = pgTable("league_submissions", {
 }, (t) => [convexIndex("league_submissions", "by_team", t, t.teamId)]);
 
 export const leagueSubmissionVersions = pgTable("league_submission_versions", {
-  ...system,
+  ...system("leagueSubmissionVersions"),
   teamId: text().notNull(),
   season: text().notNull(),
   track: text({ enum: leagueTracks }).notNull(),
@@ -241,7 +241,7 @@ export const leagueSubmissionVersions = pgTable("league_submission_versions", {
 ]);
 
 export const leagueUploads = pgTable("league_uploads", {
-  ...system,
+  ...system("leagueUploads"),
   teamId: text().notNull(),
   season: text().notNull(),
   field: text().notNull(),
@@ -262,7 +262,7 @@ export const leagueUploads = pgTable("league_uploads", {
 ]);
 
 export const leagueDocuments = pgTable("league_documents", {
-  ...system,
+  ...system("leagueDocuments"),
   teamId: text().notNull(),
   season: text().notNull(),
   ownerId: text().notNull(),
@@ -290,7 +290,7 @@ export const leagueDocuments = pgTable("league_documents", {
 ]);
 
 export const leagueWithdrawals = pgTable("league_withdrawals", {
-  ...system,
+  ...system("leagueWithdrawals"),
   teamId: text().notNull(),
   season: text().notNull(),
   ownerId: text().notNull(),

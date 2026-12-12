@@ -19,7 +19,7 @@ export type AppreciationValues = {
 export type RubricBreakdown = { name: string; max: number; points: number }[];
 
 export const appreciations = pgTable("appreciations", {
-  ...system,
+  ...system("appreciations"),
   ownerId: text().notNull(),
   ownerName: text().notNull(),
   ownerEmail: text().notNull(),
@@ -42,7 +42,7 @@ export const appreciations = pgTable("appreciations", {
 ]);
 
 export const appreciationReviews = pgTable("appreciation_reviews", {
-  ...system,
+  ...system("appreciationReviews"),
   appreciationId: text().notNull(),
   reviewerId: text().notNull(),
   status: text({ enum: appreciationStatuses }).notNull(),
@@ -56,7 +56,7 @@ export const appreciationReviews = pgTable("appreciation_reviews", {
 ]);
 
 export const assignments = pgTable("assignments", {
-  ...system,
+  ...system("assignments"),
   title: text().notNull(),
   slug: text(),
   description: text().notNull(),
@@ -88,7 +88,7 @@ export const assignments = pgTable("assignments", {
 ]);
 
 export const assignmentSlugs = pgTable("assignment_slugs", {
-  ...system,
+  ...system("assignmentSlugs"),
   slug: text().notNull(),
   assignmentId: text().notNull(),
 }, (t) => [
@@ -97,7 +97,7 @@ export const assignmentSlugs = pgTable("assignment_slugs", {
 ]);
 
 export const assignmentSubmissions = pgTable("assignment_submissions", {
-  ...system,
+  ...system("assignmentSubmissions"),
   assignmentId: text().notNull(),
   ownerId: text().notNull(),
   answer: text().notNull(),
@@ -118,7 +118,7 @@ export const assignmentSubmissions = pgTable("assignment_submissions", {
 ]);
 
 export const submissionReviews = pgTable("submission_reviews", {
-  ...system,
+  ...system("submissionReviews"),
   submissionId: text().notNull(),
   assignmentId: text().notNull(),
   reviewerId: text().notNull(),
@@ -131,7 +131,7 @@ export const submissionReviews = pgTable("submission_reviews", {
 }, (t) => [convexIndex("submission_reviews", "by_submission", t, t.submissionId, t.createdAt)]);
 
 export const submissionFiles = pgTable("submission_files", {
-  ...system,
+  ...system("submissionFiles"),
   assignmentId: text().notNull(),
   ownerId: text().notNull(),
   storageId: text().notNull(),
@@ -148,7 +148,7 @@ export const submissionFiles = pgTable("submission_files", {
 ]);
 
 export const assignmentFlags = pgTable("assignment_flags", {
-  ...system,
+  ...system("assignmentFlags"),
   assignmentId: text().notNull(),
   flag: text().notNull(),
   updatedAt: doublePrecision().notNull(),
@@ -156,7 +156,7 @@ export const assignmentFlags = pgTable("assignment_flags", {
 }, (t) => [convexIndex("assignment_flags", "by_assignment", t, t.assignmentId)]);
 
 export const flagSolves = pgTable("flag_solves", {
-  ...system,
+  ...system("flagSolves"),
   assignmentId: text().notNull(),
   ownerId: text().notNull(),
   points: doublePrecision().notNull(),
@@ -169,14 +169,14 @@ export const flagSolves = pgTable("flag_solves", {
 ]);
 
 export const flagBoard = pgTable("flag_board", {
-  ...system,
+  ...system("flagBoard"),
   players: doublePrecision().notNull(),
   solves: doublePrecision().notNull(),
   builtAt: doublePrecision().notNull(),
 });
 
 export const flagBoardRanks = pgTable("flag_board_ranks", {
-  ...system,
+  ...system("flagBoardRanks"),
   ownerId: text().notNull(),
   rank: doublePrecision().notNull(),
   name: text().notNull(),
@@ -190,19 +190,19 @@ export const flagBoardRanks = pgTable("flag_board_ranks", {
 ]);
 
 export const flagTaskStats = pgTable("flag_task_stats", {
-  ...system,
+  ...system("flagTaskStats"),
   assignmentId: text().notNull(),
   solves: doublePrecision().notNull(),
   firstBlood: jsonb().$type<{ ownerId: string; name: string }>(),
 }, (t) => [convexIndex("flag_task_stats", "by_assignment", t, t.assignmentId)]);
 
 export const flagBoardState = pgTable("flag_board_state", {
-  ...system,
+  ...system("flagBoardState"),
   pendingAt: doublePrecision(),
 });
 
 export const flagAttempts = pgTable("flag_attempts", {
-  ...system,
+  ...system("flagAttempts"),
   assignmentId: text().notNull(),
   ownerId: text().notNull(),
   wrong: doublePrecision().notNull(),
@@ -215,7 +215,7 @@ export const flagAttempts = pgTable("flag_attempts", {
 ]);
 
 export const cohorts = pgTable("cohorts", {
-  ...system,
+  ...system("cohorts"),
   slug: text().notNull(),
   name: text().notNull(),
   roles: jsonb().notNull().$type<{ key: string; name: string }[]>(),
@@ -230,7 +230,7 @@ export const cohorts = pgTable("cohorts", {
 ]);
 
 export const enrolments = pgTable("enrolments", {
-  ...system,
+  ...system("enrolments"),
   cohortId: text().notNull(),
   email: text().notNull(),
   name: text().notNull(),
@@ -253,7 +253,7 @@ export const enrolments = pgTable("enrolments", {
 ]);
 
 export const teams = pgTable("teams", {
-  ...system,
+  ...system("teams"),
   cohortId: text().notNull(),
   name: text().notNull(),
   createdBy: text().notNull(),
@@ -262,7 +262,7 @@ export const teams = pgTable("teams", {
 }, (t) => [convexIndex("teams", "by_cohort", t, t.cohortId)]);
 
 export const cohortMentors = pgTable("cohort_mentors", {
-  ...system,
+  ...system("cohortMentors"),
   cohortId: text().notNull(),
   ownerId: text().notNull(),
   role: text().notNull(),
@@ -274,7 +274,7 @@ export const cohortMentors = pgTable("cohort_mentors", {
 ]);
 
 export const gatherings = pgTable("gatherings", {
-  ...system,
+  ...system("gatherings"),
   title: text().notNull(),
   startsAt: doublePrecision().notNull(),
   endsAt: doublePrecision().notNull(),
@@ -293,7 +293,7 @@ export const gatherings = pgTable("gatherings", {
 ]);
 
 export const checkIns = pgTable("check_ins", {
-  ...system,
+  ...system("checkIns"),
   gatheringId: text().notNull(),
   ownerId: text().notNull(),
   checkedInAt: doublePrecision().notNull(),
@@ -307,7 +307,7 @@ export const checkIns = pgTable("check_ins", {
 ]);
 
 export const techSupportRequests = pgTable("tech_support_requests", {
-  ...system,
+  ...system("techSupportRequests"),
   ownerId: text().notNull(),
   competition: text().notNull(),
   competitionUrl: text().notNull(),
