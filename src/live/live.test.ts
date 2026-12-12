@@ -8,9 +8,11 @@ import { apiTest, type ApiTest } from "../../test/api";
 import { testConfig } from "../../test/config";
 import { createApp, type App } from "../app";
 import { authSession } from "../db/schema/auth";
-import { leagueTeamMembers, leagueTeams } from "../db/schema/league";
+import { leagueParticipants, leagueTeamMembers, leagueTeams } from "../db/schema/league";
 import { viewAs } from "../db/schema/members";
 import { assignments, enrolments } from "../db/schema/programs";
+import { mutation } from "../functions";
+import { rename } from "../modules/league/manage";
 import { boardIntervalMs, listenLive, notify } from "./notices";
 import { canSubscribe } from "./topics";
 
@@ -92,6 +94,45 @@ it("checks each team, member and staff subscription, including participants with
     expect(await owner.subscribe(topic)).toEqual({ type: "subscribed", topic });
   }
   expect(await owner.subscribe("staff:unknown")).toEqual({ type: "refused" });
+});
+
+it("delivers a captain's committed rename to a signed league tab, not a rejection or rollback", async () => {
+  const captain = await account(t, "captain@example.com", { onboarded: false });
+  const ownerId = captain.id, teamId = "hujan", topic = `team:${teamId}`;
+  await t.run(async (db) => {
+    await db.insert(leagueParticipants).values({
+      ownerId, season: leagueSeason, fullName: "Nama Kapten", institutionKind: "campus", campus: "IPB University",
+      studyProgram: "Ilmu Komputer", completedAt: 1, updatedAt: 1,
+    });
+    await db.insert(leagueTeams).values({
+      id: teamId, season: leagueSeason, name: "Tim Hujan", track: "software", code: "ABC234", inviteToken: "ABCD2345",
+      captainId: ownerId, createdBy: ownerId, createdAt: 1, updatedAt: 1,
+    });
+    await db.insert(leagueTeamMembers).values({ ownerId, teamId, season: leagueSeason, joinedAt: 1 });
+  });
+  const tab = await connect(ownerId, config.leagueUrl);
+  expect(await tab.subscribe(topic)).toEqual({ type: "subscribed", topic });
+  const headers = { cookie: await cookie(ownerId), origin: config.leagueUrl!, "content-type": "application/json" };
+  const url = `http://127.0.0.1:${app.server!.port}/league/rename`;
+  const rollback = mutation({
+    args: rename.args,
+    handler: async (ctx, args) => {
+      await rename.handler(ctx, args);
+      throw new Error("rollback after rename");
+    },
+  });
+  await expect(captain.mutation(rollback, { name: "Tim Sementara" })).rejects.toThrow("rollback after rename");
+  const rejected = await fetch(url, { method: "POST", headers, body: JSON.stringify({ name: "" }) });
+  expect(rejected.status).toBe(400);
+  // A distinct committed notice fences both failed transactions without a timing assumption.
+  const marker = tab.receive();
+  await t.run((db) => notify(db, topic, ["league.teamsRegistered"]));
+  expect(await marker).toEqual({ topic, queries: ["league.teamsRegistered"] });
+  expect(tab.messages).toEqual([{ type: "subscribed", topic }, { topic, queries: ["league.teamsRegistered"] }]);
+  const notice = tab.receive();
+  const committed = await fetch(url, { method: "POST", headers, body: JSON.stringify({ name: "Tim Awan" }) });
+  expect(committed.status).toBe(200);
+  expect(await notice).toEqual({ topic, queries: ["league.mine"] });
 });
 
 it("checks flag task visibility, active enrolment and the selected cohort roles", async () => {
