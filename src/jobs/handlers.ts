@@ -1,6 +1,8 @@
 import { poll } from "../modules/league/ngonlenin";
 import { type FunctionDeps, runAction, runMutation } from "../functions";
 import { expireAllDueViews } from "../modules/access/view-end";
+import { purgeFiles, runUploadCleanup } from "../modules/programs/assignment-jobs";
+import { rebuildBoard } from "../modules/programs/flags";
 import { rebuild as rebuildMemberCounts } from "../modules/members/counts";
 import { purgeDocuments } from "../modules/league/documents";
 import { purgePhotos } from "../modules/members/photos";
@@ -19,6 +21,9 @@ export const jobHandlers: Partial<Record<JobName, JobHandler>> = {
   "memberCounts.rebuild": (ctx) => runMutation(ctx, null, rebuildMemberCounts, {}),
   "ngonlenin.poll": (ctx) => runAction(ctx, null, poll, {}),
   "leagueDocuments.purge": purgeDocuments,
+  "assignments.purgeFiles": purgeFiles,
+  "assignments.cleanupUploads": runUploadCleanup,
+  "flags.rebuildBoard": (ctx) => runMutation(ctx, null, rebuildBoard, {}),
   "photos.purge": purgePhotos,
 };
 

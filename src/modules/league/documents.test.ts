@@ -4,26 +4,27 @@ import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import { sha256Hex } from "../../../packages/shared/src/lib/s3-sign";
 import type { ApiTest as Test } from "../../../test/api";
 import { testConfig } from "../../../test/config";
-import { giveRole, takeRole } from "../../../test/accounts";
+import { account as sessionAccount, giveRole, systemRoleId, takeRole } from "../../../test/accounts";
+import { start, stop } from "../access/view-lifecycle";
 import { viewer } from "../dashboard/members";
 import { seedRoles } from "../access/seed";
 import { decide, reviewTeam, reviewTeams } from "./review";
 import { accessLog, leagueTeamMembers, leagueTeams, leaguePayments, leagueDocuments } from "../../db/schema";
 import { jobHandlers } from "../../jobs/handlers";
-import { fileTests, code, put } from "./files.testing";
+import { fileTests, code, put, objectKey as key, purgeAll } from "./files.testing";
+import { documentDownload } from "./downloads";
 import { account } from "./teams.testing";
 import { leave } from "./manage";
 import { current, request, confirm, remove as removeDocument } from "./documents";
 
 const { setup, store } = fileTests("2026-12-10T10:00:00+07:00");
-const key = (url: string) => decodeURIComponent(new URL(url).pathname.slice("/league-submissions/".length));
+const settle = (t: Test) => purgeAll(t, store());
 
-async function settle(t: Test) {
-  const config = testConfig({ ...store().env, LEAGUE_SUBMISSIONS_BUCKET: "league-submissions" });
-  for (const data of await t.sent("leagueDocuments.purge")) {
-    await jobHandlers["leagueDocuments.purge"]!({ db: t.database.db, config, signal: new AbortController().signal }, data);
-  }
-}
+it("fails instead of acknowledging a purge without bucket configuration", async () => {
+  const t = await setup();
+  const ctx = { db: t.database.db, config: testConfig(), signal: new AbortController().signal };
+  await expect(jobHandlers["leagueDocuments.purge"]!(ctx, { keys: ["league/old.pdf"] })).rejects.toThrow("LEAGUE_SUBMISSIONS_BUCKET");
+});
 
 async function team(t: Test, tag = "a", { paid = true } = {}) {
   const people = [await account(t, `kapten-${tag}@example.com`), await account(t, `bima-${tag}@example.com`), await account(t, `citra-${tag}@example.com`)];
@@ -45,15 +46,15 @@ async function upload(captain: Awaited<ReturnType<typeof account>>, args: Return
   const { url, documentId } = await captain.action(request, args);
   await put(url, bytes, "image/jpeg");
   expect(await captain.action(confirm, { documentId })).toEqual({});
-  return { url, documentId };
+  return { url: await captain.action(documentDownload, { documentId }), documentId };
 }
 describe("Tech League registration documents", () => {
-  it("takes a member's document from the captain, under the team's code and the member, and counts it once read back", async () => {
+  it("takes a member's document without exposing the judging code and counts it once read back", async () => {
     const t = await setup();
     const { captain, bima, rows } = await team(t);
     const { url, documentId } = await captain.action(request, card(rows[1]));
     expect(new URL(url).origin).toBe(store().env.R2_ENDPOINT!);
-    expect(new URL(url).pathname).toMatch(new RegExp(`^/league-submissions/2026-27/K7M2Q9XA/dokumen/${rows[1]}/pelajar/[0-9a-f-]{36}\\.jpg$`));
+    expect(url).not.toContain("K7M2Q9XA");
     expect(new URL(url).searchParams.get("X-Amz-Expires")).toBe("300");
     expect(await code(captain.action(confirm, { documentId }))).toBe("RETRY");
     expect((await bima.query(current, {}))!.progress).toMatchObject({ needed: 9, missing: 9 });
@@ -61,6 +62,10 @@ describe("Tech League registration documents", () => {
     await put(url, bytes, "image/jpeg");
     expect(await captain.action(confirm, { documentId })).toEqual({});
     expect(await t.run((db) => db.select().from(leagueDocuments).where(eq(leagueDocuments.id, documentId)).then(([row]) => row))).toMatchObject({ ownerId: bima.id, kind: "pelajar", status: "stored", review: "waiting", size: 2048, sha256: await sha256Hex(bytes), createdBy: captain.id });
+    await put(url, new Uint8Array(bytes.length), "image/jpeg");
+    const own = await bima.action(documentDownload, { documentId });
+    expect(own).not.toContain("K7M2Q9XA");
+    expect(new Uint8Array(await (await fetch(own)).arrayBuffer())).toEqual(bytes);
     const seen = (await bima.query(current, {}))!;
     expect(seen).toMatchObject({ captain: false, uploadsReady: true, accepted: false, progress: { needed: 9, waiting: 1, missing: 8, submitted: false } });
     expect(seen.members[1]).toMatchObject({ name: "Nama bima-a", you: true, documents: [{ kind: "pelajar", review: "waiting", file: { documentId, name: "ktm.jpg", size: 2048 } }, { kind: "instagram", review: null, file: null }, { kind: "twibbon", review: null, file: null }] });
@@ -139,6 +144,36 @@ describe("Tech League registration documents", () => {
     expect(await ask()).toBe("CLOSED");
   });
 
+  it("opens only the viewed member's or role's documents and links the audit to the actual staff session", async () => {
+    const t = await setup();
+    const { captain, bima, citra, rows } = await team(t);
+    const { documentId } = await upload(captain, card(rows[1]));
+    const staff = await sessionAccount(t, "owner@example.com");
+    await t.mutation(seedRoles, {});
+    const reason = "Periksa akses dokumen";
+    const open = () => staff.action(documentDownload, { documentId });
+    await staff.mutation(start, { target: { kind: "user", ownerId: bima.id }, reason });
+    expect(new URL(await open()).searchParams.get("response-content-disposition")).toBe('attachment; filename="ktm.jpg"');
+    expect(await code(staff.action(request, card(rows[1])))).toBe("VIEW_AS_READ_ONLY");
+    await staff.mutation(stop, {});
+    await staff.mutation(start, { target: { kind: "user", ownerId: citra.id }, reason });
+    expect(await code(open())).toBe("NOT_FOUND");
+    await staff.mutation(stop, {});
+    await staff.mutation(start, { target: { kind: "role", roleId: await systemRoleId(t, "leagueDocumentReviewer") }, reason });
+    expect(new URL(await open()).searchParams.get("response-content-disposition")).toBe('attachment; filename="K7M2Q9XA_PELAJAR_Nama-bima-a.jpg"');
+    await staff.mutation(stop, {});
+    const logs = await t.run((db) => db.select().from(accessLog));
+    const opens = logs.filter((log) => log.change === "leagueDocumentDownload");
+    expect(opens).toMatchObject([
+      { actorId: staff.id, targetId: bima.id, to: "ktm.jpg", viewAs: { targetId: bima.id, detail: "user" } },
+      { actorId: staff.id, targetId: bima.id, to: "K7M2Q9XA_PELAJAR_Nama-bima-a.jpg", viewAs: { targetId: "", detail: "role:Peninjau Dokumen Tech League" } },
+    ]);
+    for (const entry of opens) {
+      expect(logs.filter((log) => log.viewAs?.id === entry.viewAs!.id).map((log) => log.change).sort())
+        .toEqual(["leagueDocumentDownload", "viewAsEnded", "viewAsStarted"]);
+    }
+  });
+
   it("lets the captain replace a waiting document, deleting the old file, and locks an accepted one", async () => {
     const t = await setup();
     const { captain, rows } = await team(t);
@@ -169,7 +204,8 @@ describe("Tech League registration documents", () => {
     expect(await remove(bima, mine.documentId)).toBe("FORBIDDEN");
     expect(await remove(other.captain, mine.documentId)).toBe("NOT_FOUND");
     expect(await remove(captain, theirs.documentId)).toBe("NOT_FOUND");
-    expect(await t.sent("leagueDocuments.purge")).toEqual([]);
+    await settle(t);
+    expect([...store().objects.keys()].sort()).toEqual([key(mine.url), key(theirs.url)].sort());
     // A waiting one goes back to "Belum diunggah", its file is deleted, and the team's numbers follow.
     expect(await remove(captain, mine.documentId)).toBe("OK");
     store().failDeletes = true;
@@ -238,7 +274,7 @@ it("notifies the team and the review queue without any document data", async () 
     for (let i = 0; notices.length < 2 && i < 100; i++) await Bun.sleep(10);
     expect(notices.map((body) => JSON.parse(body))).toEqual([
       { topic: `team:${teamRow.id}`, queries: ["league.mine", "leagueDocuments.current", "leagueSubmissions.current"] },
-      { topic: "staff:documents", queries: ["leagueDocuments.reviewTeams", "leagueDocuments.reviewTeam", "leagueStaff.summary"] },
+      { topic: "staff:documents", queries: ["leagueDocuments.reviewTeams", "leagueDocuments.reviewTeam", "leagueStaff.teams", "leagueStaff.summary"] },
     ]);
   } finally {
     await listener.unlisten();
