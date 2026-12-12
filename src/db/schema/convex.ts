@@ -1,8 +1,16 @@
 import { sql } from "drizzle-orm";
-import { type AnyPgColumn, check, doublePrecision, type ExtraConfigColumn, index, text } from "drizzle-orm/pg-core";
+import { type AnyPgColumn, check, customType, doublePrecision, type ExtraConfigColumn, index, text } from "drizzle-orm/pg-core";
 import { newId } from "../id";
 
 // How a Convex table becomes a Postgres one (mapping table on #2). The helpers keep all 63 tables to the same rules.
+
+// Bun serializes JSONB parameters itself. Let it write the object or array once, but still read
+// JSON strings written by Drizzle's jsonb() on Bun before this mapping was used.
+export const jsonObject = customType<{ data: object; driverData: object | string }>({
+  dataType: () => "jsonb",
+  toDriver: (value) => value,
+  fromDriver: (value) => typeof value === "string" ? JSON.parse(value) : value,
+});
 
 /** Every table's first two columns, as Convex had them: `_id` and `_creationTime` (ms, a float like every number). */
 export const system = {

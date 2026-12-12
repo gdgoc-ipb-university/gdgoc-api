@@ -1,5 +1,5 @@
-import { boolean, doublePrecision, index, jsonb, pgTable, text, vector } from "drizzle-orm/pg-core";
-import { convexIndex, oneOf, searchIndex, system } from "./convex";
+import { boolean, doublePrecision, index, pgTable, text, vector } from "drizzle-orm/pg-core";
+import { convexIndex, jsonObject, oneOf, searchIndex, system } from "./convex";
 
 // Gogo's community memory, its vectors for search by meaning, teachers, channels, activity and audit. gdgoc-web
 // convex/schema.ts as of 10 December 2026; the comments there explain each field.
@@ -106,7 +106,7 @@ export const gogoActivity = pgTable("gogo_activity", {
 export const gogoDays = pgTable("gogo_days", {
   ...system,
   day: text().notNull(),
-  limits: jsonb().notNull().$type<{ answers: GogoLimit; chimeIns: GogoLimit; digests: GogoLimit; triage: GogoLimit }>(),
+  limits: jsonObject().notNull().$type<{ answers: GogoLimit; chimeIns: GogoLimit; digests: GogoLimit; triage: GogoLimit }>(),
   updatedAt: doublePrecision().notNull(),
 }, (t) => [convexIndex("gogo_days", "by_day", t, t.day)]);
 

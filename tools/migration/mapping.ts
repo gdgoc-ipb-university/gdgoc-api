@@ -47,7 +47,7 @@ export function convertRow(name: string, row: Document) {
       }
       out[field] = new Date(value);
     } else {
-      // League uses custom JSONB columns to avoid double encoding objects and arrays in Bun.
+      // Custom JSONB columns avoid double encoding objects and arrays in Bun.
       const valid = column.dataType === "array" ? Array.isArray(value)
         : column.getSQLType() === "jsonb" ? typeof value === "object"
         : typeof value === column.dataType;
