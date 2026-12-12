@@ -71,6 +71,7 @@ const OPEN: Record<string, string> = {
   "auth.viewer": "the signed-in account itself, or null",
   "viewAs.current": "the caller's own session's view, or null (view-lifecycle.test.ts)",
   "viewAs.stop": "ends the caller's own session's view (view-lifecycle.test.ts)",
+  "league.register": "only the current team captain can register the team (registration.test.ts)",
   "league.leave": "the participant’s own team (manage.test.ts)",
   "league.handOver": "the participant’s own team (manage.test.ts)",
   "league.removeMember": "the participant’s own team (manage.test.ts)",

@@ -23,7 +23,7 @@ export function requireNoMaintenance({ config }: QueryCtx, part: MaintenancePart
   }
 }
 
-function requireTeamRegistration(ctx: QueryCtx) {
+export function requireTeamRegistration(ctx: QueryCtx) {
   requireNoMaintenance(ctx, "registration");
   const state = teamRegistrationState(Date.now(), ctx.config.leagueTeamsOpen);
   if (state !== "open") throw new ApiError("CLOSED", teamRegistrationClosed[state], 409);

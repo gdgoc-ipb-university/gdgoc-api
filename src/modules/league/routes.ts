@@ -3,6 +3,7 @@ import { type RouteDeps, serve } from "../../routes";
 import { create, join, invite, maintenance, opensEarly, saveProfile, teamsRegistered } from "./teams";
 import { mine } from "./mine";
 import { leave, handOver, removeMember, rotateInvite, rename, changeTrack } from "./manage";
+import { register } from "./registration";
 
 const detail = { tags: ["Tech League"] };
 export const leagueRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/league" })
@@ -19,4 +20,5 @@ export const leagueRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/league" 
   .post("/removeMember", serve(deps, removeMember), { body: removeMember.args, detail })
   .post("/rotateInvite", serve(deps, rotateInvite), { body: rotateInvite.args, detail })
   .post("/rename", serve(deps, rename), { body: rename.args, detail })
-  .post("/changeTrack", serve(deps, changeTrack), { body: changeTrack.args, detail });
+  .post("/changeTrack", serve(deps, changeTrack), { body: changeTrack.args, detail })
+  .post("/register", serve(deps, register), { body: register.args, detail });
