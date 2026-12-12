@@ -5,10 +5,11 @@ import { viewer } from "../../auth/functions";
 import { authUser } from "../../db/schema/auth";
 import { memberOprec, memberProfiles } from "../../db/schema/members";
 import { profile, registerAsMember, saveStep, updateProfile } from "./members";
+import * as posts from "../programs/appreciations";
+import { mine as supportRequests } from "../programs/tech-support";
 
-// convex/members.test.ts. Its draft-prefill case moves with appreciations and its Tech Support case with techSupport
-// (#9); a session that expired is refused by the session lookup itself (#3). Profiles come back as rows: `null` where
-// Convex left a field out.
+// convex/members.test.ts.
+// The session lookup rejects expired sessions (#3). Profiles return null for absent fields.
 
 const values = { fullName: "Teman Pengujian", campus: "IPB University", studyProgram: "Ilmu Komputer", instagram: "teman.uji" };
 const steps = [1, 2, 3, 4, 5, 6] as const;
@@ -38,6 +39,16 @@ const patchStored = (ownerId: string, fields: Partial<typeof memberProfiles.$inf
   t.run((tx) => tx.update(memberProfiles).set(fields).where(eq(memberProfiles.ownerId, ownerId)));
 
 describe("first-time member onboarding", () => {
+  it("opens Tech Support only after the sixth screen", async () => {
+    const owner = await member();
+    for (const step of [1, 2, 3, 4, 5] as const) await owner.mutation(saveStep, { step, revision: step - 1, values });
+    expect(await owner.query(profile, {})).toMatchObject({ nextStep: 6, completedAt: null });
+    const read = () => owner.query(supportRequests, { page: 1, pageSize: 25 });
+    await expect(read()).rejects.toThrow("Selesaikan perkenalan");
+    await owner.mutation(saveStep, { step: 6, revision: 5, values });
+    expect(await read()).toMatchObject({ rows: [], total: 0 });
+  });
+
   it("only writes profiles for verified account owners", async () => {
     expect(await t.query(profile, {})).toBeNull();
     await expect(t.mutation(saveStep, { step: 1, revision: 0, values })).rejects.toThrow("Masuk kembali");
@@ -75,6 +86,21 @@ describe("first-time member onboarding", () => {
     expect((await owner.mutation(saveStep, { step: 1, revision: 0, values })).id).toBe(saved.id);
     await expect(owner.mutation(saveStep, { step: 1, revision: 0, values: { ...values, fullName: "Versi lama" } })).rejects.toThrow("perangkat lain");
     expect(await t.run((tx) => tx.select().from(memberProfiles))).toHaveLength(1);
+  });
+
+  it("finishes without claiming external membership and prefills only new appreciation drafts", async () => {
+    const owner = await member();
+    const oldDraft = await owner.mutation(posts.create, { clientId: crypto.randomUUID() });
+    await onboard(owner);
+    const completed = await owner.query(profile, {});
+    expect(completed?.completedAt).toEqual(expect.any(Number));
+    expect(completed).not.toHaveProperty("whatsappJoined");
+    expect(completed).not.toHaveProperty("gdgJoined");
+    const retried = await owner.mutation(saveStep, { step: 6, revision: 5, values });
+    expect(retried.completedAt).toBe(completed!.completedAt);
+    const newDraft = await owner.mutation(posts.create, { clientId: crypto.randomUUID() });
+    expect((await owner.query(posts.get, { id: newDraft })).values).toMatchObject({ fullName: values.fullName, campus: values.campus, studyProgram: values.studyProgram, memberType: "Member" });
+    expect((await owner.query(posts.get, { id: oldDraft })).values).toMatchObject({ fullName: "Nama Google", campus: "", studyProgram: "" });
   });
 
   it("finishes once, and asks #13's job for the member's Discord roles only on that save", async () => {

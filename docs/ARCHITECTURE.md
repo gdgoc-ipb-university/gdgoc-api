@@ -51,6 +51,66 @@ The API keeps the paths production's consumers call today, so the switch moves t
 
 Routes for the frontend are grouped by module under the names of today's Convex functions (`GET /league/mine` for `league.mine`) and called through Eden Treaty with the `App` type.
 
+Members submit and read their own requests at `/techSupport/submit` and `/techSupport/mine`.
+Only holders of `techSupport.handle` can read `/techSupport/queue` or update a request at `/techSupport/handle`.
+Submissions and status changes publish `staff:support` on the Postgres channel `live` for #4.
+
+Verified accounts manage their own drafts under `/appreciations`. Each write checks the revision. Only
+`appreciations.review` holders see submitted records in the queue, search and history or add a review.
+
+Under `/gatherings`, staff with `gatherings.manage` manage the schedule and door helper grants.
+Helpers see only the gatherings they help with. Status counts and audience sizes follow the visible list.
+
+At an open door, staff and assigned helpers can scan a current member card or check someone in by
+hand. Only staff can export the attendance list or undo check-ins. Members see their own history.
+
+`/cohorts` shows staff the program list with enrolment counts. Staff with `programs.manage` edit
+the roster definitions. A verified account can check its invitation and claim enrolments before
+onboarding. The internal `seedCatalyst` mutation creates the first Catalyst cohort once.
+
+Roster reads require `programs.view`, changes and import planning require `programs.manage`, and
+the Bevy export of active participants requires `members.export`. Import preserves withdrawals.
+
+Cohort managers assign one team per active participant. The participant's `myTeams` view shares
+only teammate names and role labels and leaves withdrawn participants out.
+
+Only cohort managers grant mentoring per role. A mentor sees the names of active participants
+in those roles. Active participants cannot also become mentors of their own cohort.
+
+The Challenge worker rebuilds `/flags/board` and per-task counts in one transaction. A burst
+of solves requests one refresh after ten seconds. `/flags/solves` is for assignment reviewers.
+
+`/assignments/submitFlag` checks the audience and deadline, then counts attempts and awards
+locked points in the same serializable write. Staff with the answer cannot compete. A committed
+attempt invalidates `challenge:<assignmentId>`; the worker publishes `board:challenge` after rebuilding.
+
+Assignment editors need `assignments.manage`. The editor retains prior slugs, validates cohort roles
+and rich instructions, and protects tasks with submissions or solves from deletion or a return to draft.
+
+Members read their own assignment status under `/assignments`. Detail opens by current slug,
+previous slug or ID. Only editors get a flag's answer. Download URLs for the caller's own files
+expire after 15 minutes and use `ASSIGNMENT_SUBMISSIONS_BUCKET`.
+
+`/assignments/generateUploadUrl` takes `assignmentId`, `size` and `contentType` and returns
+`{ url, storageId }`. PUT the file within five minutes using the declared type, exact size and
+`If-None-Match: *`. Then call `attachFile` with that key, task and name. The API reads R2 metadata
+outside the write transaction. Pending files expire after 24 hours. The worker purges rejected,
+superseded and abandoned uploads. Production needs PUT, HEAD, GET and DELETE access to
+`ASSIGNMENT_SUBMISSIONS_BUCKET`; the browser's PUT must be allowed by bucket CORS.
+
+Staff with either assignment management or global review access can list all tasks. Only
+managers grant reviewers. The personal review queue includes cohort mentors and individual
+reviewers and leaves out automatically scored tasks.
+
+A global assignment reviewer, an assigned reviewer or a mentor of the target role can grade a
+submission. The latest review and history are written together. Requests for revision reopen a
+closed task for the named submitter only. Submission rows expose email to global reviewers,
+and CSV pages require the separate `members.export` key to include addresses.
+
+Missing work is counted from active community members or the target cohort roster, including
+unclaimed places. Only global reviewers see email addresses. The participant overview includes
+teammates by name and the caller’s submitted work or locked Challenge points.
+
 ## Live updates
 
 The API process listens on PostgreSQL channel `live` before accepting requests. Use
