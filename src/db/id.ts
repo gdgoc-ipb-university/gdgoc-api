@@ -1,19 +1,30 @@
-// Rows converted from Convex keep their Convex `_id` (#16), so links, Discord custom ids, R2 keys and the bot's ids still
-// work. New rows get a random id of the same shape: 32 lowercase base32 characters, 160 random bits.
-const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
+import { base32, nativeId } from "./native-id";
 
+// Standalone databases have no corresponding Convex deployment.
 export function newId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(20));
-  let bits = 0;
-  let value = 0;
-  let id = "";
-  for (const byte of bytes) {
-    value = (value << 8) | byte;
-    bits += 8;
-    while (bits >= 5) {
-      bits -= 5;
-      id += ALPHABET[(value >> bits) & 31];
-    }
-  }
-  return id;
+  return base32(crypto.getRandomValues(new Uint8Array(20)));
 }
+
+export function rowIds(encoded: string | undefined) {
+  if (encoded === undefined) return newId;
+  let numbers: Map<string, number>;
+  try {
+    const json = Buffer.from(encoded, "base64url");
+    if (json.toString("base64url") !== encoded) throw new Error();
+    numbers = new Map(JSON.parse(json.toString()));
+    if (!numbers.size) throw new Error();
+    for (const [name, number] of numbers) {
+      if (typeof name !== "string" || !Number.isInteger(number) || number < 1 || number > 0xffffffff) throw new Error();
+    }
+  } catch {
+    throw new Error("Invalid CONVEX_TABLE_NUMBERS");
+  }
+  return (name: string) => {
+    const number = numbers.get(name);
+    if (!number) throw new Error("Table missing from CONVEX_TABLE_NUMBERS");
+    return nativeId(number);
+  };
+}
+
+// The API, worker and migration processes must use the same deployment's numbers throughout the rollback window.
+export const rowId = rowIds(process.env.CONVEX_TABLE_NUMBERS);
