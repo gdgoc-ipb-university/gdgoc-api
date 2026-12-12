@@ -10,6 +10,7 @@ import { leagueTeamMembers, leagueTeams } from "../../db/schema/league";
 import { memberProfiles } from "../../db/schema/members";
 import { setActive, setMemberType } from "../dashboard/manage";
 import { retryDelays } from "./api";
+import { reconcile } from "./reconcile";
 import { sync, syncOwner } from "./sync";
 
 let t: ApiTest;
@@ -45,19 +46,27 @@ it("gives roles for confirmed tags, removing old roles first and preserving unre
   }
 });
 
-it("does nothing without a valid role map, even for jobs queued before it was unset", async () => {
-  await member();
-  await request();
-  for (const value of ["", "unknown=123"]) {
-    t.deps.config.discordRoles = discordRoleMap({ DISCORD_ROLE_IDS: value });
+for (const [state, env] of [["absent", {}], ["malformed", { DISCORD_ROLE_IDS: "unknown=123" }]] as const) {
+  it(`skips fresh and already queued role work when DISCORD_ROLE_IDS is ${state}`, async () => {
+    await member();
+    const enabled = t.config.discordRoles;
+    const disabled = discordRoleMap(env);
+    t.config.discordRoles = disabled;
+
+    // No pending sync can mask a missing guard by coalescing these requests.
     await request();
-  }
-  await work(t);
-  await request();
-  expect(await t.sent("discordRoles.sync")).toHaveLength(1);
-  expect(bot.calls).toEqual([]);
-  expect((await link(t, "ari")).roleJobId).toBeNull();
-});
+    await reconcile({ ...t.deps, signal: new AbortController().signal }, {});
+    expect(await t.sent("discordRoles.sync")).toEqual([]);
+
+    t.config.discordRoles = enabled;
+    await request();
+    t.config.discordRoles = disabled;
+    await work(t);
+    expect(bot.calls).toEqual([]);
+    expect(await t.sent("discordRoles.sync")).toHaveLength(1);
+    expect((await link(t, "ari")).roleJobId).toBeNull();
+  });
+}
 
 it("honours 429s on role changes, skips the rest of each run and stops at the retry bound", async () => {
   await member();
