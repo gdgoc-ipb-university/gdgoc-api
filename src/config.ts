@@ -15,6 +15,7 @@ export type Config = {
   /** The port the API listens on, on 127.0.0.1; its tunnel publishes it. */
   port: number;
   databaseUrl: string;
+  botSyncKey?: string;
   botReadKey?: string;
   voyageApiKey?: string;
   /** The API's public origin, as alerts name it (`https://api.gdgocipb.com` in production). */
@@ -91,6 +92,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
 
   if (problems.length > 0) throw new Error(`Configuration: ${problems.join("; ")}`);
   return {
+    botSyncKey: value("BOT_SYNC_KEY"),
     botReadKey: value("BOT_READ_KEY"),
     voyageApiKey: value("VOYAGE_API_KEY"),
     port, databaseUrl: databaseUrl!, apiUrl, incidentWebhookUrl, siteUrl: siteUrl!, leagueUrl: url("LEAGUE_URL"),

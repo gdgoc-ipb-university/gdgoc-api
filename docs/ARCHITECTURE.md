@@ -51,6 +51,8 @@ The API keeps the paths production's consumers call today, so the switch moves t
 
 `POST /bot/v1/memory/search` takes a JSON query and optional limit, with `Authorization: Bearer <BOT_READ_KEY>`. It shares the read bucket, returns matches without teacher IDs, and reports `meaning: false` for words-only results when Voyage is unavailable.
 
+`GET /bot/v1/gogo/changes?since=0` uses `BOT_SYNC_KEY` with its own rate limit. Pull again from the returned version while `more` is true. Replace local state on `reset` and check the store ID before resuming against a different deployment.
+
 Routes for the frontend are grouped by module under the names of today's Convex functions (`POST /league/mine` for `league.mine`) and called through Eden Treaty with the `App` type.
 
 Members submit and read their own requests at `/techSupport/submit` and `/techSupport/mine`.
