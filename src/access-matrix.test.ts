@@ -97,6 +97,8 @@ const OPEN: Record<string, string> = {
   "discord.unlink": "removes only the caller's Discord link",
   "discord.retryJoin": "retries the caller's failed server join",
   "auth.configuration": "public: whether Google sign-in is configured",
+  "bogorRun.issueRun": "public: a fresh signed seed for one run",
+  "bogorRun.submitRun": "saves a verified replay for the signed-in account (scores.test.ts)",
   "auth.viewer": "the signed-in account itself, or null",
   "viewAs.current": "the caller's own session's view, or null (view-lifecycle.test.ts)",
   "viewAs.stop": "ends the caller's own session's view (view-lifecycle.test.ts)",
