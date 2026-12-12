@@ -26,6 +26,8 @@ export class Snapshot {
         const match = /^_storage\/([a-zA-Z0-9_-]+)(?:\.[a-zA-Z0-9]+)?$/.exec(name);
         if (!match || blobs.has(match[1])) throw new Error("Invalid or duplicate storage file");
         blobs.set(match[1], name);
+      } else if (name.endsWith(".jsonl") && !name.endsWith("/generated_schema.jsonl")) {
+        throw new Error("Unexpected JSONL entry in export");
       }
     }
     const snapshot = new Snapshot(file, tables.sort(), blobs);

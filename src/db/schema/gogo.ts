@@ -19,7 +19,7 @@ export const GOGO_EMBEDDING_DIMENSIONS = 1024;
 type GogoLimit = { used: number; cap: number };
 
 export const gogoFacts = pgTable("gogo_facts", {
-  ...system,
+  ...system("gogoFacts"),
   kind: text({ enum: gogoKinds }).notNull(),
   text: text().notNull(),
   topic: text().notNull(),
@@ -43,7 +43,7 @@ export const gogoFacts = pgTable("gogo_facts", {
 ]);
 
 export const gogoFactVectors = pgTable("gogo_fact_vectors", {
-  ...system,
+  ...system("gogoFactVectors"),
   factId: text().notNull(),
   text: text().notNull(),
   embedding: vector({ dimensions: GOGO_EMBEDDING_DIMENSIONS }).notNull(),
@@ -54,7 +54,7 @@ export const gogoFactVectors = pgTable("gogo_fact_vectors", {
 ]);
 
 export const gogoTeachers = pgTable("gogo_teachers", {
-  ...system,
+  ...system("gogoTeachers"),
   discordId: text().notNull(),
   name: text(),
   allowedAt: doublePrecision().notNull(),
@@ -68,7 +68,7 @@ export const gogoTeachers = pgTable("gogo_teachers", {
 ]);
 
 export const gogoChannels = pgTable("gogo_channels", {
-  ...system,
+  ...system("gogoChannels"),
   channelId: text().notNull(),
   name: text().notNull(),
   category: text(),
@@ -90,7 +90,7 @@ export const gogoChannels = pgTable("gogo_channels", {
 ]);
 
 export const gogoActivity = pgTable("gogo_activity", {
-  ...system,
+  ...system("gogoActivity"),
   day: text().notNull(),
   channelId: text().notNull(),
   answers: doublePrecision().notNull(),
@@ -104,14 +104,14 @@ export const gogoActivity = pgTable("gogo_activity", {
 }, (t) => [convexIndex("gogo_activity", "by_day", t, t.day, t.channelId)]);
 
 export const gogoDays = pgTable("gogo_days", {
-  ...system,
+  ...system("gogoDays"),
   day: text().notNull(),
   limits: jsonObject().notNull().$type<{ answers: GogoLimit; chimeIns: GogoLimit; digests: GogoLimit; triage: GogoLimit }>(),
   updatedAt: doublePrecision().notNull(),
 }, (t) => [convexIndex("gogo_days", "by_day", t, t.day)]);
 
 export const gogoAudit = pgTable("gogo_audit", {
-  ...system,
+  ...system("gogoAudit"),
   at: doublePrecision().notNull(),
   via: text({ enum: gogoVias }).notNull(),
   actorId: text(),
@@ -126,7 +126,7 @@ export const gogoAudit = pgTable("gogo_audit", {
 ]);
 
 export const gogoState = pgTable("gogo_state", {
-  ...system,
+  ...system("gogoState"),
   version: doublePrecision().notNull(),
   floor: doublePrecision().notNull(),
   channelsConfigured: boolean().notNull(),
@@ -135,7 +135,7 @@ export const gogoState = pgTable("gogo_state", {
 });
 
 export const gogoRequests = pgTable("gogo_requests", {
-  ...system,
+  ...system("gogoRequests"),
   tokens: doublePrecision().notNull(),
   tokensAt: doublePrecision().notNull(),
   lastSeenAt: doublePrecision(),

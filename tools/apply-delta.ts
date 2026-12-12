@@ -47,10 +47,9 @@ async function apply(tx: Tx, pending: Edits) {
 }
 
 export async function delta(db: Db, base: Snapshot, source: Snapshot, save?: SaveFile) {
-  const incoming = await edits(base, source);
+  const { incoming, metadata } = await edits(base, source);
   const preview = await write(db, (tx) => reconcile(tx, incoming));
   if (preview.conflicts.length) return preview;
-  const metadata = await source.rows("_storage");
   for (const batch of incoming.values()) {
     for (const { file } of batch) {
       if (file) await copyFile(source, metadata, file, save);
@@ -76,7 +75,9 @@ if (import.meta.main) {
     db = createDb(url);
     const result = await delta(db, await Snapshot.open(base), await Snapshot.open(source), mode ? uploader(process.env) : undefined);
     for (const [name, rows] of result.pending) console.log(name, rows.length);
-    for (const conflict of result.conflicts) console.error("Conflict", conflict.table, conflict.id);
+    const conflicts = new Set<string>();
+    for (const { table } of result.conflicts) conflicts.add(table);
+    for (const table of conflicts) console.error("Conflict", table);
     if (result.conflicts.length) { console.error("No database changes applied"); process.exitCode = 2; }
     else console.log(mode ? "Committed" : "Preview only");
   } catch {

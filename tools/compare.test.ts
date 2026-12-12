@@ -1,7 +1,8 @@
-import { expect, it } from "bun:test";
+import { afterAll, expect, it } from "bun:test";
 import { changesOverlapMs } from "../packages/shared/src/lib/bot-api";
 import { compare } from "./compare";
 import { differences } from "./migration/diff";
+import { doc, file, fixtures } from "./migration/fixture";
 import { reads } from "./migration/reads";
 
 const env = {
@@ -32,7 +33,8 @@ it("compares the same inputs, confines keys to their callers and unwraps only Co
       const serverTime = start + (url.hostname === "localhost" ? 1 : 0);
       return Response.json({ serverTime, next: url.pathname === "/bot/v1/changes" ? serverTime - changesOverlapMs : undefined });
     }
-    const value = { id: "example" };
+    const value = url.pathname === "/members/profile" || (url.pathname === "/api/query" &&
+      (await request.clone().json() as { path: string }).path === "members:profile") ? null : { id: "example" };
     return Response.json(url.hostname === "convex.example" ? { status: "success", value } : value);
   }, (line) => lines.push(line));
   expect(ok).toBe(true);
@@ -97,4 +99,67 @@ it("never treats two expired sessions or a missing server clock as a match", asy
   expect(result).toBe(false);
   expect(output).toContain("auth:viewer expected a signed-in viewer");
   expect(output).toContain("bot/tasks invalid clock or changes cursor");
+});
+
+it("compares the complete profile projection, including the original ID, fraction, optional fields and photo owner", async () => {
+  const plan = reads(env).filter(({ name }) => name === "members:profile");
+  const common = { ownerId: "owner", fullName: "Example", campus: "Campus", studyProgram: "Test", nextStep: 6, revision: 6, updatedAt: 4 };
+  const source = { ...common, _id: "profile", _creationTime: 2.25, photoStorageId: "upload" };
+  const target = {
+    ...common, id: "profile", creationTime: 2.25, photoStorageId: "photos/owner/upload", photoUploadedAt: null,
+    institutionKind: null, instagram: null, instagramChangedAt: null, completedAt: null, memberType: null, division: null,
+    deactivatedAt: null, accessUpdatedBy: null, tagConfirmedAt: null, tagConfirmedBy: null, joinedVia: null,
+  };
+  const run = (api: object) => compare(plan, async (req) => Response.json(
+    req.url.endsWith("/api/query") ? { status: "success", value: source } : api,
+  ), () => {});
+  expect(await run(target)).toBe(true);
+  for (const change of [{ id: "other" }, { creationTime: 2 }, { instagram: undefined }, { instagram: "other" },
+    { photoStorageId: "photos/other/upload" }, { extra: null }]) expect(await run({ ...target, ...change })).toBe(false);
+});
+
+let drop: (() => Promise<void>) | undefined;
+afterAll(async () => { await drop?.(); });
+
+it("verifies only trusted uploaded photos by type and bytes without forwarding credentials or exposing signed URLs", async () => {
+  const bucket = "https://storage.example/photos";
+  const plan = reads({ ...env, COMPARE_PHOTO_BUCKET_URL: bucket }).filter(({ name }) => name === "dashboard:members");
+  const source = env.COMPARE_CONVEX_URL + "/api/storage/object";
+  const target = bucket + "/photos/owner/id?X-Amz-Signature=private";
+  const fixture = await fixtures();
+  drop = fixture.drop;
+  const snapshot = await fixture.archive({
+    memberProfiles: [doc("profile", { ownerId: "owner", photoStorageId: "id" })],
+    _storage: [file("id", "image")],
+  }, { "_storage/id.png": "image" });
+  const downloads: Request[] = [], lines: string[] = [];
+  async function run(from: string, to: string, bytes = "image", type = "image/png", status = 200) {
+    return compare(plan, async (req) => {
+      if (req.method === "GET") {
+        downloads.push(req);
+        const api = req.url === to;
+        return new Response(api ? bytes : "image", { status: api ? status : 200, headers: { "content-type": api ? type : "image/png" } });
+      }
+      const convex = req.url.endsWith("/api/query");
+      const value = { rows: [{ ownerId: "owner", photoUploaded: true, photo: convex ? from : to }] };
+      return Response.json(convex ? { status: "success", value } : value);
+    }, (line) => lines.push(line), snapshot);
+  }
+  expect(await run(source, target)).toBe(true);
+  expect(downloads.map(({ url }) => url)).toEqual([source, target]);
+  for (const request of downloads) {
+    expect(request.redirect).toBe("error");
+    expect(request.headers.has("cookie") || request.headers.has("authorization")).toBe(false);
+  }
+  expect(await run(source, target, "other")).toBe(false);
+  expect(await run(source, target, "image", "image/jpeg")).toBe(false);
+  expect(await run(source, target, "image", "image/png", 403)).toBe(false);
+  expect(await run(source, target, "oversize")).toBe(false);
+  downloads.length = 0;
+  expect(await run(source.replace("convex.", "untrusted."), target)).toBe(false);
+  expect(await run(source, target.replace("owner", "other"))).toBe(false);
+  expect(await run(source, target.replace("/id?", "/different?"))).toBe(false);
+  expect(await run(source, target.replace("storage.", "untrusted."))).toBe(false);
+  expect(downloads).toHaveLength(0);
+  expect(lines.join(" ")).not.toContain("private");
 });

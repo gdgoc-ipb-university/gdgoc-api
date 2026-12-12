@@ -5,7 +5,7 @@ import { convexIndex, oneOf, system } from "./convex";
 // 10 December 2026; the comments there explain each field.
 
 export const gameRuns = pgTable("game_runs", {
-  ...system,
+  ...system("gameRuns"),
   ownerId: text().notNull(),
   nonce: text().notNull(),
   seed: doublePrecision().notNull(),
@@ -21,7 +21,7 @@ export const gameRuns = pgTable("game_runs", {
 ]);
 
 export const gameBests = pgTable("game_bests", {
-  ...system,
+  ...system("gameBests"),
   ownerId: text().notNull(),
   period: text().notNull(),
   score: doublePrecision().notNull(),
@@ -35,7 +35,7 @@ export const gameBests = pgTable("game_bests", {
 ]);
 
 export const gamePlayers = pgTable("game_players", {
-  ...system,
+  ...system("gamePlayers"),
   ownerId: text().notNull(),
   hiddenAt: doublePrecision(),
   hiddenBy: text(),
@@ -48,7 +48,7 @@ export const gamePlayers = pgTable("game_players", {
 ]);
 
 export const gameStats = pgTable("game_stats", {
-  ...system,
+  ...system("gameStats"),
   period: text().notNull(),
   players: doublePrecision().notNull(),
   runs: doublePrecision().notNull(),

@@ -7,14 +7,14 @@ import { convexIndex, oneOf, searchIndex, system } from "./convex";
 export const discordJoinStatuses = ["pending", "joined", "failed"] as const;
 
 export const discordLinkTries = pgTable("discord_link_tries", {
-  ...system,
+  ...system("discordLinkTries"),
   ownerId: text().notNull(),
   tokens: doublePrecision().notNull(),
   tokensAt: doublePrecision().notNull(),
 }, (t) => [convexIndex("discord_link_tries", "by_owner", t, t.ownerId)]);
 
 export const discordLinks = pgTable("discord_links", {
-  ...system,
+  ...system("discordLinks"),
   ownerId: text().notNull(),
   discordId: text().notNull(),
   username: text(),
@@ -37,7 +37,7 @@ export const discordLinks = pgTable("discord_links", {
 ]);
 
 export const discordRoleRemovals = pgTable("discord_role_removals", {
-  ...system,
+  ...system("discordRoleRemovals"),
   discordId: text().notNull(),
   requestedAt: doublePrecision().notNull(),
   attempts: doublePrecision().notNull(),
@@ -46,13 +46,13 @@ export const discordRoleRemovals = pgTable("discord_role_removals", {
 }, (t) => [convexIndex("discord_role_removals", "by_discord", t, t.discordId)]);
 
 export const botRequests = pgTable("bot_requests", {
-  ...system,
+  ...system("botRequests"),
   tokens: doublePrecision().notNull(),
   tokensAt: doublePrecision().notNull(),
 });
 
 export const botEventVersions = pgTable("bot_event_versions", {
-  ...system,
+  ...system("botEventVersions"),
   eventId: text().notNull(),
   content: text().notNull(),
   updatedAt: doublePrecision().notNull(),

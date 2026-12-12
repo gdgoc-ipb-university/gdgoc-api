@@ -10,6 +10,8 @@ Run `bun tools/compare.ts` on the rehearsal host after loading the same snapshot
 | `BOT_READ_KEY`, `BOT_SYNC_KEY` | The two deployments must agree on these distinct bot keys |
 | `COMPARE_DISCORD_ID` | A test Discord ID for both lookups |
 | `COMPARE_SEARCH` | Optional public query for memory search, default `imphnen` |
+| `COMPARE_PHOTO_BUCKET_URL` | Trusted path-style bucket URL, e.g. `https://storage.example/member-photos`. Required to verify differing uploaded photo URLs. No query string or credentials. |
+| `COMPARE_EXPORT` | Path to the same T0 ZIP passed to conversion. Required together with the bucket URL for uploaded photo comparisons. |
 | `COMPARE_ACTOR` | One of `guest`, `member`, `staff` |
 | `COMPARE_CONVEX_TOKEN`, `COMPARE_API_COOKIE` | For member and staff runs, a user JWT and the Cookie header value for the same account on the API |
 
@@ -19,9 +21,11 @@ The plan checks bot lists, each league guide, both Discord lookups, changes sinc
 
 Each output line gives a route name and a JSON Pointer to a difference, without printing values. Object key order is ignored. Array order matters, including memory search rank. The program reports clock differences separately when both server clocks are within five seconds of the request window and the changes cursor agrees with the shared overlap. Synchronize the clocks first.
 
+Profile differences count as mapped only when the complete API row equals the converted document, including the original ID and creation time, null optionals and owner-specific photo key. For different uploaded photo URLs on the dashboard and card, both downloads must match the export's content type, size and SHA-256 within the photo size limit. The tool fetches only from `COMPARE_CONVEX_URL/api/storage/` and the exact `photos/<ownerId>/<storageId>` path in the trusted bucket, without user or bot headers. Without both settings, mismatched URLs fail. The output identifies verified differences separately.
+
 Any other difference, failed request, invalid response, missing clock or expired signed-in session gives a nonzero exit. Review every difference before proceeding. Matching failures on both servers still fail. An equal result covers only the listed inputs and actor.
 
-`bun test tools/compare.test.ts` uses an in-memory request handler and needs no credentials.
+`bun test tools/compare.test.ts` uses an in-memory request handler and synthetic ZIPs (`zip` and `unzip`), with no credentials.
 
 # Plan a delta
 
@@ -45,6 +49,8 @@ Use a fresh database with the API migrations applied, before starting the API, s
 
 The import uses app table names from the Drizzle schema and the five Better Auth models under `_components/betterAuth/`. App IDs and fractional creation times survive. Better Auth retains its original IDs and converts millisecond timestamps to database dates. Its Convex JWT signing keys are skipped. Unmapped populated tables and fields stop conversion. Worker state stays local. The import refuses a nonempty destination, even on a second run.
 
+Stop for review on an unknown document stream, duplicate stats rows or unknown counter or division. The delta also checks that even unchanged photo and assignment references still have storage metadata. Keep both exports intact.
+
 | Source reference | Bucket | Key |
 | --- | --- | --- |
 | Member profile photo | `MEMBER_PHOTOS_BUCKET` | `photos/<ownerId>/<storageId>` |
@@ -62,6 +68,6 @@ Use the same database, bucket configuration and export options as conversion. Pu
 2. Run the same command with `--apply`. This copies or verifies newly referenced objects, checks for conflicts again and writes all pending changes in a serializable transaction. A profile change triggers a member counts rebuild in that transaction.
 3. Preview again. Expect no pending rows. Validate reads against the new snapshot.
 
-A destination-only change survives. If the destination already matches a source edit, that edit is skipped. Any other concurrent change to the same row stops the whole batch. Exit 2 reports conflicting tables and IDs. Exit 1 reports an error such as a failed constraint. In both cases copied objects may remain. The tool never deletes old objects.
+A destination-only change survives. If the destination already matches a source edit, that edit is skipped. Any other concurrent change to the same row stops the whole batch. Exit 2 reports conflicting tables without row IDs. Exit 1 reports an error such as a failed constraint. In both cases copied objects may remain. The tool never deletes old objects.
 
 `bun test tools/apply-delta.test.ts` covers preview, insert, update, delete, retry, conflicts, a failed constraint and restoring the older snapshot by swapping the ZIPs. That last operation undoes these edits in Postgres. Moving new Postgres writes back into Convex requires a separate rollback path.

@@ -3,7 +3,7 @@ import { betterAuth } from "better-auth/minimal";
 import { Elysia } from "elysia";
 import type { Config } from "../config";
 import type { Db } from "../db/client";
-import { newId } from "../db/id";
+import { rowId } from "../db/id";
 import { authSchema } from "../db/schema/auth";
 import { authAlerts } from "../incidents";
 import type { Identity } from "../functions";
@@ -28,7 +28,7 @@ export function createAuth(db: Db, config: Config, discord?: DiscordLinking) {
     baseURL: config.siteUrl,
     secret: config.betterAuthSecret,
     ...network,
-    advanced: { ...network.advanced, database: { generateId: () => newId() } },
+    advanced: { ...network.advanced, database: { generateId: ({ model }) => rowId(`_components/betterAuth/${model}`) } },
     database: drizzleAdapter(db, { provider: "pg", schema: authSchema, transaction: true }),
     socialProviders: {
       ...(config.google ? { google: { clientId: config.google.clientId, clientSecret: config.google.clientSecret, prompt: "select_account" as const } } : {}),
