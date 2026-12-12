@@ -18,7 +18,7 @@ import { unique } from "../../db/unique";
 import { assignments, assignmentSlugs, assignmentSubmissions, cohorts, enrolments, flagSolves, submissionFiles, submissionReviews } from "../../db/schema/programs";
 import { action, ApiError, mutation, query, type MutationCtx, type QueryCtx } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
-import { accountAccess, holdersOf, ownerIds, requireMember, requirePermission, unauthenticated } from "../access/permissions";
+import { accountAccess, type AccountAccess, holdersOf, ownerIds, requireMember, requirePermission, unauthenticated } from "../access/permissions";
 import { checkFlag, flagOf, type FlagResult, flagSummary, notifyChallenge, pointsOf, removeFlagRows, setFlag, solveOf, solvesOf } from "./challenge";
 import { enrolledRoles, mentoredRoles, mentors } from "./cohorts";
 
@@ -285,6 +285,13 @@ async function canReview(ctx: QueryCtx, assignment: typeof assignments.$inferSel
   return Boolean(assignment.cohortId) && mentors(assignment, await mentoredRoles(ctx, access.user.id));
 }
 
+/** Both assignments.get and live Challenge topics use the member's effective role in each cohort. */
+export async function assignmentVisibility(ctx: QueryCtx, assignment: typeof assignments.$inferSelect, access: AccountAccess) {
+  if (await canReview(ctx, assignment, access)) return "reviewer";
+  if (assignment.status === "draft") return null;
+  return reaches(assignment, await reachOf(ctx, access)) ? "member" : null;
+}
+
 /** Display name for an account: the onboarding name, else the Google name. */
 async function reviewView(ctx: QueryCtx, submission: typeof assignmentSubmissions.$inferSelect) {
   return {
@@ -356,13 +363,15 @@ export const get = query({
   // A slug (current or previous) or, for older links, the assignment ID.
   args: t.Object({ id: t.String() }),
   handler: async (ctx, args) => {
-    const access = await reachOf(ctx, await requireMember(ctx));
+    const access = await requireMember(ctx);
     const { user } = access;
     const assignment = await findAssignment(ctx, args.id);
-    const canManage = access.permissions.has("assignments.manage");
-    const reviews = Boolean(assignment) && await canReview(ctx, assignment!, access);
+    if (!assignment) return null;
+    const visibility = await assignmentVisibility(ctx, assignment, access);
     // Outside the audience the assignment does not exist for this member, even if they submitted before it was narrowed.
-    if (!assignment || (!reviews && (assignment.status === "draft" || !reaches(assignment, access)))) return null;
+    if (!visibility) return null;
+    const canManage = access.permissions.has("assignments.manage");
+    const reviews = visibility === "reviewer";
     const submission = await submissionOf(ctx, assignment.id, user.id);
     const files = await ctx.db.select().from(submissionFiles)
       .where(and(eq(submissionFiles.ownerId, user.id), eq(submissionFiles.assignmentId, assignment.id)))
