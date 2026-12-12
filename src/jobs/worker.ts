@@ -32,7 +32,7 @@ type WorkerOptions = {
   retryDelaySeconds?: number;
 };
 
-type Run = { data: Record<string, unknown> | null; retryCount: number; retryLimit: number; signal: AbortSignal };
+type Run = { id?: string; data: Record<string, unknown> | null; retryCount: number; retryLimit: number; signal: AbortSignal };
 
 /**
  * One run of a job. On a cron's queue, a run does nothing while crons are paused, so the switch needs no restart; that
@@ -49,7 +49,7 @@ export async function runJob(
     return;
   }
   try {
-    await handler({ ...deps, signal: job.signal }, data);
+    await handler({ ...deps, signal: job.signal, jobId: job.id }, data);
     onRun?.({ name, outcome: "done" });
   } catch (error) {
     if (job.retryCount >= job.retryLimit) await alert(name, error, job.retryCount + 1);
