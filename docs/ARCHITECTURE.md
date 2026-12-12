@@ -144,7 +144,9 @@ and reports affected accounts by ID and username, so keep the output private.
 
 Bogor Run issues a signed seed at `POST /bogorRun/issueRun`. `POST /bogorRun/submitRun` replays the inputs with
 the shared engine and saves a verified score once. The worker prunes run records after 30 days, keeping bests and
-counts. Changes publish `board:run` on Postgres channel `live` for the bridge in #4.
+counts. The public `/bogorRun/leaderboard` shows ten scores. Members see a hundred on `/bogorRun/board`, with
+a separate hidden list for holders of `games.moderate`. They hide and restore players through `/bogorRun/setHidden`.
+Changes publish `board:run` on Postgres channel `live` for the bridge in #4.
 
 ## Live updates
 
