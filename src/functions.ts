@@ -123,13 +123,13 @@ export function action<Args extends TSchema, Result>(definition: Definition<Acti
   return { kind: "action", visibility: definition.internal ? "internal" : "public", args: closed(definition.args), handler: definition.handler };
 }
 
-/** Refused before it starts while the caller's session views as someone, as Convex refused every public action. */
+/** Only the three file opens may run during a view; their access mutations authorize and audit the viewed account. */
 export async function runAction<Args extends TSchema, Result>(
   deps: FunctionDeps, identity: Identity | null, fn: Action<Args, Result>, args: unknown,
 ): Promise<Result> {
   const checked = checkArgs(fn.args, args);
   const session = identity?.sessionId;
-  if (session && await deps.db.transaction((tx) => activeSessionView(tx, session), { accessMode: "read only" })) throw viewReadOnly();
+  if (session && !isFileDownload(fn) && await deps.db.transaction((tx) => activeSessionView(tx, session), { accessMode: "read only" })) throw viewReadOnly();
   return fn.handler({
     identity, config: deps.config,
     runQuery: (read, readArgs) => runQuery(deps, identity, read, readArgs),

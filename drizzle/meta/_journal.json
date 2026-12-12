@@ -64,6 +64,13 @@
       "when": 1797025914511,
       "tag": "0008_member_name_collation",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797028051593,
+      "tag": "0009_discord_owner",
+      "breakpoints": true
     }
   ]
 }

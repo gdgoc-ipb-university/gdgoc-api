@@ -2,6 +2,7 @@ import { eq, inArray, lte, type SQL } from "drizzle-orm";
 import { t } from "elysia";
 import { accessLog, viewAs } from "../../db/schema/members";
 import { type FunctionDeps, mutation, type MutationCtx, runMutation } from "../../functions";
+import { notify } from "../../live/notices";
 import { sessionView } from "./session-view";
 import { permittedView, viewSubject } from "./view-subject";
 
@@ -15,6 +16,7 @@ async function endMatching({ db }: MutationCtx, filter: SQL, how: Ending) {
     id: viewAs.id, actorId: viewAs.actorId, targetId: viewAs.targetId, roleId: viewAs.roleId, detail: viewAs.detail,
   });
   if (ended.length) {
+    for (const actorId of new Set(ended.map((row) => row.actorId))) await notify(db, `member:${actorId}`, ["viewAs.current"]);
     const at = Date.now();
     await db.insert(accessLog).values(ended.map(({ id, actorId, targetId, roleId, detail }) => ({
       at, actorId, targetId: targetId ?? "", roleId, detail, change: "viewAsEnded" as const, from: "", to: how,
