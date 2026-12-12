@@ -47,9 +47,11 @@ export function convertRow(name: string, row: Document) {
       }
       out[field] = new Date(value);
     } else {
-      if (column.dataType === "array" ? !Array.isArray(value) : column.dataType !== "json" && typeof value !== column.dataType) {
-        throw new Error(`Wrong type in ${name}.${field}`);
-      }
+      // League uses custom JSONB columns to avoid double encoding objects and arrays in Bun.
+      const valid = column.dataType === "array" ? Array.isArray(value)
+        : column.getSQLType() === "jsonb" ? typeof value === "object"
+        : typeof value === column.dataType;
+      if (!valid) throw new Error(`Wrong type in ${name}.${field}`);
       out[field] = value;
     }
   }

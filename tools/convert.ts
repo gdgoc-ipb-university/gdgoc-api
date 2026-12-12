@@ -48,7 +48,7 @@ export async function convert(db: Db, snapshot: Snapshot, options: { save?: Save
       await tx.execute(sql`lock table ${sql.join([...tables.values()], sql`, `)} in share row exclusive mode nowait`);
       await empty(tx);
       for (const name of snapshot.tables) {
-        if (name.endsWith("_tables") || name === "_storage") continue;
+        if (name === "_tables" || name === component + "_tables" || name === "_storage") continue;
         log(`Reading ${name}`);
         const count = await load(tx, snapshot, name);
         if (tables.has(name)) rows += count;

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import { authAccount, authRateLimit, authSession, authUser, authVerification } from "../src/db/schema/auth";
 import { gogoFactVectors } from "../src/db/schema/gogo";
+import { leagueSubmissions, leagueTeams } from "../src/db/schema/league";
 import { memberProfiles, memberStats } from "../src/db/schema/members";
 import { submissionFiles } from "../src/db/schema/programs";
 import { testDatabase, type TestDatabase } from "../test/db";
@@ -85,10 +86,31 @@ it("rolls back a dry run, then preserves IDs, dates, vectors and object keys, re
   });
 });
 
+it("imports League registration objects and submission arrays without accepting encoded JSON strings", async () => {
+  const registration = { paid: true, importedAt: 2, importedBy: "owner" };
+  const links = [{ field: "demo", url: "https://example.org" }], files = [{ field: "file", uploadId: "upload" }];
+  const team = doc("team", {
+    season: "test", name: "Test", track: "software", code: "test", inviteToken: "fixture", createdBy: "owner",
+    createdAt: 1, updatedAt: 2, registration,
+  });
+  const work = doc("work", {
+    teamId: "team", season: "test", revision: 1, links, files, updatedAt: 3, updatedBy: "owner",
+  });
+  expect(() => convertRow("leagueTeams", { ...team, registration: "{}" })).toThrow("Wrong type");
+  await isolated(async (db) => {
+    const snapshot = await fixture.archive({ [component + "user"]: [user], leagueTeams: [team], leagueSubmissions: [work] });
+    await convert(db, snapshot, { save: async () => {}, log: () => {} });
+    expect((await db.select().from(leagueTeams))[0]?.registration).toEqual(registration);
+    expect((await db.select().from(leagueSubmissions))[0]).toMatchObject({ links, files });
+  });
+});
+
 it("rejects an unknown nonempty table and rolls back earlier batches", async () => {
   await isolated(async (db) => {
     const snapshot = await fixture.archive({ [component + "user"]: [user], newFeature: [doc("new")] });
     await expect(convert(db, snapshot, { save: async () => {}, log: () => {} })).rejects.toThrow("newFeature");
+    const suffixed = await fixture.archive({ [component + "user"]: [user], audit_tables: [doc("new")] });
+    await expect(convert(db, suffixed, { save: async () => {}, log: () => {} })).rejects.toThrow();
     expect(await db.select().from(authUser)).toEqual([]);
   });
 });
