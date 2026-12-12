@@ -22,6 +22,10 @@ import { isServedHandler } from "./routes";
 const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["list", "get", "candidates", "memberRoles", "create", "update", "remove", "assign", "unassign"].map((name) => [`roles.${name}`, ["roles.manage"]])),
   ...Object.fromEntries(["start", "targets", "target", "roles"].map((name) => [`viewAs.${name}`, ["impersonate.view"]])),
+  "league.importRegistrations": ["league.manage"],
+  "leagueStaff.teams": ["league.view"],
+  "leagueStaff.summary": ["league.view"],
+  "leagueStaff.exportTeams": ["league.view"],
   "memberOprec.panel": ["members.oprec"],
   "memberOprec.set": ["members.oprec"],
   "photos.removeFor": ["members.manage"],
@@ -211,6 +215,10 @@ const ARGS: Record<string, () => Promise<object>> = {
   "viewAs.roles": async () => ({}),
   // The keyless member, whom a holder of impersonate.view alone may view; each row signs in with a session of its own.
   "viewAs.start": async () => ({ target: { kind: "user", ownerId: "rania" }, reason: "Tiket uji: halaman lambat" }),
+  "league.importRegistrations": async () => ({ rows: [] }),
+  "leagueStaff.teams": async () => ({ search: "", track: "all", standing: "all", registration: "all", page: 1, pageSize: 20 }),
+  "leagueStaff.summary": async () => ({}),
+  "leagueStaff.exportTeams": async () => ({}),
   "memberOprec.panel": async () => ({}),
   "memberOprec.set": async () => ({ open: true, message: "" }),
   "photos.removeFor": async () => ({ ownerId: "rania" }),
