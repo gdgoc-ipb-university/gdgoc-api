@@ -14,6 +14,7 @@ import { type TestDatabase, testDatabase } from "../test/db";
 import { type App, createApp } from "./app";
 import { createBoss, createQueues } from "./jobs/worker";
 import { authSession, authUser } from "./db/schema/auth";
+import { gogoFacts } from "./db/schema/gogo";
 import { gameBests } from "./db/schema/bogor-run";
 import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema/members";
 import { emptyAppreciation } from "../packages/shared/src/lib/appreciation";
@@ -26,6 +27,7 @@ import { isServedHandler } from "./routes";
 const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["list", "get", "candidates", "memberRoles", "create", "update", "remove", "assign", "unassign"].map((name) => [`roles.${name}`, ["roles.manage"]])),
   ...Object.fromEntries(["start", "targets", "target", "roles"].map((name) => [`viewAs.${name}`, ["impersonate.view"]])),
+  ...Object.fromEntries(["overview", "facts", "addFact", "editFact", "pinFact", "removeFact"].map((name) => [`gogo.${name}`, ["gogo.manage"]])),
   "bogorRun.setHidden": ["games.moderate"],
   "league.importRegistrations": ["league.manage"],
   "leagueSubmissions.staffSubmissions": ["league.view"],
@@ -231,6 +233,14 @@ async function throwaway(id: string) {
   return id;
 }
 
+const fact = { kind: "fact" as const, text: "Nongkrong rutin tiap Jumat sore di Kantin Sapta", topic: "acara", triggers: [] };
+async function liveFact() {
+  const [row] = await database.db.insert(gogoFacts).values({
+    ...fact, source: "staff", pinned: false, version: 1, createdAt: 1, lastUsedAt: 1,
+  }).returning();
+  return row.id;
+}
+
 /** Arguments the narrowest allowed call succeeds with; a mutation's fixture is seeded once per row. */
 const gatheringValues = { title: "Kumpul member", venue: "Javano Coffee", audience: ["member" as const],
   startsAt: toJakartaInput(Date.now() - 3600000), endsAt: toJakartaInput(Date.now() + 3 * 3600000) };
@@ -302,6 +312,12 @@ const ARGS: Record<string, () => Promise<object>> = {
   "viewAs.roles": async () => ({}),
   // The keyless member, whom a holder of impersonate.view alone may view; each row signs in with a session of its own.
   "viewAs.start": async () => ({ target: { kind: "user", ownerId: "rania" }, reason: "Tiket uji: halaman lambat" }),
+  "gogo.overview": async () => ({}),
+  "gogo.facts": async () => ({ search: "", filter: "all", page: 1, pageSize: 10 }),
+  "gogo.addFact": async () => ({ ...fact, pinned: false }),
+  "gogo.editFact": async () => ({ ...fact, id: await liveFact(), version: 1 }),
+  "gogo.pinFact": async () => ({ id: await liveFact(), pinned: true }),
+  "gogo.removeFact": async () => ({ id: await liveFact() }),
   "league.importRegistrations": async () => ({ rows: [] }),
   "leagueSubmissions.staffSubmissions": async () => ({ search: "", track: "all", page: 1, pageSize: 25 }),
   "leagueDocuments.reviewTeams": async () => ({ search: "", state: "all", track: "all", page: 1, pageSize: 25 }),
