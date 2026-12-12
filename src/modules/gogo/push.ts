@@ -2,9 +2,9 @@ import { eq } from "drizzle-orm";
 import { t } from "elysia";
 import { gogoFacts, gogoTeachers } from "../../db/schema/gogo";
 import { mutation, type MutationCtx } from "../../functions";
-import { audit, deleteFact, factView, insertFact, liveFacts, nextVersion, updateFact, type FactView, type GogoVia } from "./store";
+import { audit, changedFields, deleteFact, factView, insertFact, liveFacts, nextVersion, updateFact, type FactView, type GogoVia } from "./store";
 import { checkFact, FACT_LIMIT, type FactRefusal } from "../../../packages/shared/src/lib/gogo";
-import type { By, FactChange, FactName, TeacherChange } from "../../../packages/shared/src/lib/gogo-sync";
+import type { By, FactBody, FactChange, FactName, TeacherChange } from "../../../packages/shared/src/lib/gogo-sync";
 
 // What the bot pushes to Gogo's sync API (#401, docs/GOGO.md), applied in order in one transaction per request. The
 // bodies were parsed by src/lib/gogo-sync.ts, so the arguments are typed here rather than validated again.
@@ -22,13 +22,22 @@ export type FactResult =
   | ({ status: "touched"; id: string } & Named)
   | ({ status: "conflict"; id: string; fact: FactView } & Named)
   | ({ status: "gone" } & Named)
-  | ({ status: "rejected"; reason: FactRefusal | "full" | "not_allowed"; fact?: FactView } & Named);
+  | ({ status: "rejected"; reason: FactRefusal | "full" | "not_allowed" | "invalid_text"; fact?: FactView } & Named);
+
+// PostgreSQL text cannot contain NUL. Refuse the individual change without wedging the bot's outbox.
+function checkedFact(fact: FactBody) {
+  if (fact.text.includes("\0") || fact.topic.includes("\0") || fact.triggers.some((word) => word.includes("\0"))) {
+    return { ok: false, why: "invalid_text" } as const;
+  }
+  return checkFact(fact);
+}
 
 /** What one request has done so far: how many facts live, which it wrote (its own versions), and who teaches. */
 type Batch = { live: number; written: Set<string>; teachers: Map<string, boolean> };
 
 /** The fact a change names, by site id or by the bot's ref, deleted or not. */
 async function named(ctx: MutationCtx, name: FactName) {
+  if (name.id?.includes("\0")) return;
   const where = name.ref !== undefined ? eq(gogoFacts.ref, name.ref) : eq(gogoFacts.id, name.id);
   const [row] = await ctx.db.select().from(gogoFacts).where(where).limit(1);
   return row;
@@ -66,12 +75,18 @@ export async function createFromBot(ctx: MutationCtx, change: Extract<FactChange
   const [seen] = await ctx.db.select().from(gogoFacts).where(eq(gogoFacts.ref, change.ref)).limit(1);
   if (seen && seen.deletedAt !== null) return { status: "gone", ref: change.ref, id: seen.id };
   if (seen) {
-    // A retry of a create the site already applied: the fact is the bot's own for the rest of this push.
-    batch.written.add(seen.id);
+    // Only acknowledge an unchanged retry. The bot rebases queued writes onto a "created" version.
+    if (!imported) {
+      const checked = checkedFact(change.fact);
+      if (!checked.ok || changedFields(seen, { ...checked.fact, pinned: change.fact.pinned }).length) {
+        return { status: "conflict", ref: change.ref, id: seen.id, fact: factView(seen) };
+      }
+      batch.written.add(seen.id);
+    }
     return { status: "created", ref: change.ref, id: seen.id, version: seen.version };
   }
   if (!imported && !(await permitted(ctx, batch, change.by, null, change.fact))) return { status: "rejected", ref: change.ref, reason: "not_allowed" };
-  const checked = checkFact(change.fact);
+  const checked = checkedFact(change.fact);
   if (!checked.ok) return { status: "rejected", ref: change.ref, reason: checked.why };
   if (batch.live >= FACT_LIMIT) return { status: "rejected", ref: change.ref, reason: "full" };
   const { pinned, createdAt, lastUsedAt } = change.fact;
@@ -93,17 +108,17 @@ async function changeFromBot(ctx: MutationCtx, change: Extract<FactChange, { op:
   if (!(await permitted(ctx, batch, change.by, row, after, change.op === "delete" ? change.reason : undefined))) {
     return { status: "rejected", id: row.id, ...name, reason: "not_allowed", fact: factView(row) };
   }
-  batch.written.add(row.id);
   if (change.op === "delete") {
     const version = await deleteFact(ctx, row, Date.now());
     batch.live--;
     await audit(ctx, { ...source(change.by), action: "factDeleted", target: row.id, detail: change.reason });
     return { status: "deleted", id: row.id, ...name, version };
   }
-  const checked = checkFact(change.fact);
+  const checked = checkedFact(change.fact);
   if (!checked.ok) return { status: "rejected", id: row.id, ...name, reason: checked.why, fact: factView(row) };
   const result = await updateFact(ctx, row, checked.fact, change.fact.pinned);
   if (!result) return { status: "updated", id: row.id, ...name, version: row.version };
+  batch.written.add(row.id);
   const action = result.changed === "pinned" ? (change.fact.pinned ? "factPinned" : "factUnpinned") : "factEdited";
   await audit(ctx, { ...source(change.by), action, target: row.id, ...(action === "factEdited" ? { detail: result.changed } : {}) });
   return { status: "updated", id: row.id, ...name, version: result.version };
