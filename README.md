@@ -95,10 +95,17 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `AUTH_FORWARD_KEY` | API | Shared with gdgoc-web's `/api/auth` forward so the member's IP it sends is believed. A secret |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` | API, worker | Discord linking and the server join; all four or Discord stays off. The secret and token are secrets |
 | `DISCORD_ROLE_IDS` | API, worker | The Discord roles the site manages, as gdgoc-web reads it; the member page says whether the role sync is on |
-| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `LEAGUE_SUBMISSIONS_BUCKET` | API | Private league files: sign five-minute download URLs. Use the deployment’s own bucket and credentials. Without a complete configuration downloads are off. |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `LEAGUE_SUBMISSIONS_BUCKET` | API, worker | Private league files. Use a dedicated bucket per deployment. The API needs read/write access and browser PUT CORS for `Content-Type`; the worker needs delete access. Missing configuration disables uploads and downloads and fails purge jobs. |
+| `ASSIGNMENT_SUBMISSIONS_BUCKET` | API, worker | Private bucket for assignment files, using the shared R2 credentials. A missing bucket disables assignment uploads and downloads. |
 | `MEMBER_PHOTOS_BUCKET` | API, worker | Members' profile photos, with the same R2 credentials: presigned uploads, one-hour photo URLs, deletes by the worker. Without it, photo uploads are off and the Google photo shows |
 | `R2_ENDPOINT` | API | Optional S3-compatible endpoint in place of the R2 account endpoint |
 | `APPRECIATION_ADMIN_EMAILS` | API | Owners' emails, comma-separated; a verified one holds every permission |
+| `LEAGUE_MAINTENANCE`, `LEAGUE_MAINTENANCE_FROM`, `LEAGUE_MAINTENANCE_UNTIL`, `LEAGUE_MAINTENANCE_KIND` | API | Pause `registration`, `payment` or `all`. Optional ISO times with offset and wording `jeda` or `pemeliharaan` |
+| `NGONLENIN_API_KEY` | API, worker | Secret used for creating and reading payment attempts |
+| `NGONLENIN_API_URL`, `NGONLENIN_MERCHANT_ID` | API, worker | The default URL uses v1. For the merchant API set its base URL and the merchant UUID on both processes |
+| `NGONLENIN_WEBHOOK_SECRET` | API | Verifies the body of `POST /league/payments/ngonlenin`. Without it the endpoint returns 503 |
+| `LEAGUE_PAYMENT_TEST`, `LEAGUE_SUBMISSIONS_OPEN` | API | Staging only. Set to `true` to show test payment or early submissions |
+| `LEAGUE_DOCUMENTS_CLOSES_AT`, `LEAGUE_SUBMISSIONS_CLOSES_AT` | API | Staging only. Override document or work deadlines with ISO times including the offset |
 | `LEAGUE_TEAMS_OPEN` | API | `true` opens Tech League's team registration and the member oprec's league path early. Staging only; production never sets it |
 | `API_URL` | API | Its public origin, as incident alerts name it (`https://api.gdgocipb.com`) |
 | `INCIDENT_WEBHOOK_URL` | API | Discord webhook of the incident channel; unset turns alerts off. A secret |

@@ -18,7 +18,7 @@ export async function workFile(ctx: MutationCtx, caller: AccountAccess, id: stri
     throw new ApiError("NOT_FOUND", "Berkas ini tidak ditemukan.", 404);
   }
   return {
-    key: file.key,
+    key: file.key, code: file.code,
     name: own ? file.name : storedFileName(file.code, file.track, file.field, file.format as FileFormat),
     audit: !own || viewing ? { change: "leagueFileDownload", targetId: file.captainId ?? "", from: file.teamName } : null,
   };
