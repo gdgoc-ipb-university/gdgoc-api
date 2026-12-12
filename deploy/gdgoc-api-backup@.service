@@ -1,0 +1,13 @@
+[Unit]
+Description=GDGoC IPB PostgreSQL %i backup
+After=network-online.target gdgoc-api-postgres.service
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/lib/postgresql/17/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/credentials/gdgoc-api/archive.env
+EnvironmentFile=%h/credentials/gdgoc-api/%i.env
+ExecStart=%h/.bun/bin/bun %h/.local/bin/gdgoc-api-backup.ts %i
+TimeoutStartSec=4h
+Nice=10
+UMask=0077
