@@ -32,7 +32,7 @@ export const admit = mutation({
   },
 });
 
-export async function checkKey(request: Request, expected?: string) {
+async function checkKey(request: Request, expected?: string) {
   if (!expected) return reply(503, { error: "unavailable" });
   if (!(await keyMatches(bearerKey(request.headers.get("Authorization")), expected))) {
     return reply(401, { error: "unauthorized" }, "no-store", { "WWW-Authenticate": "Bearer" });
@@ -48,14 +48,20 @@ export function rateLimited(ms: number) {
 // browser origins grant nothing on these service-to-service routes.
 const handlers = new WeakSet<object>();
 export const isBotHandler = (handler: unknown) => typeof handler === "function" && handlers.has(handler);
-export function serveRead(deps: FunctionDeps, read: (request: Request) => Promise<Response>) {
+type Read = (request: Request) => Promise<Response>;
+export function serveKey(key: () => string | undefined, read: Read) {
   const handler = async ({ request }: { request: Request }) => {
-    const refused = await checkKey(request, deps.config.botReadKey);
-    if (refused) return refused;
-    const wait = await runMutation(deps, null, admit, {});
-    if (wait !== null) return rateLimited(wait);
-    return read(request);
+    const refused = await checkKey(request, key());
+    return refused ?? read(request);
   };
   handlers.add(handler);
   return handler;
+}
+
+export function serveRead(deps: FunctionDeps, read: Read) {
+  return serveKey(() => deps.config.botReadKey, async (request) => {
+    const wait = await runMutation(deps, null, admit, {});
+    if (wait !== null) return rateLimited(wait);
+    return read(request);
+  });
 }
