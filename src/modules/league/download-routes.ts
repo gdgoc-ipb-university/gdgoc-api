@@ -6,7 +6,12 @@ import { request, confirm } from "./uploads";
 import { current, save, staffSubmissions } from "./submissions";
 import * as documents from "./documents";
 import * as review from "./review";
+import * as withdrawals from "./withdrawals";
 export const downloadRoutes = (deps: RouteDeps) => new Elysia()
+  .post("/leagueWithdrawals/current", serve(deps, withdrawals.current), { body: withdrawals.current.args, detail: { tags: ["League"] } })
+  .post("/leagueWithdrawals/request", serve(deps, withdrawals.request), { body: withdrawals.request.args, detail: { tags: ["League"] } })
+  .post("/leagueWithdrawals/confirm", serve(deps, withdrawals.confirm), { body: withdrawals.confirm.args, detail: { tags: ["League"] } })
+  .post("/leagueWithdrawals/cancel", serve(deps, withdrawals.cancel), { body: withdrawals.cancel.args, detail: { tags: ["League"] } })
   .post("/leagueDocuments/reviewTeams", serve(deps, review.reviewTeams), { body: review.reviewTeams.args, detail: { tags: ["League"] } })
   .post("/leagueDocuments/reviewTeam", serve(deps, review.reviewTeam), { body: review.reviewTeam.args, detail: { tags: ["League"] } })
   .post("/leagueDocuments/decide", serve(deps, review.decide), { body: review.decide.args, detail: { tags: ["League"] } })
