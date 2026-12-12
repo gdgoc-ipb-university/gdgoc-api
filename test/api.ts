@@ -17,6 +17,7 @@ type Caller = {
 };
 
 export type ApiTest = Caller & {
+  config: ReturnType<typeof testConfig>;
   /** Seeds or inspects the database in one transaction, like convex-test's `t.run`. */
   run<T>(work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Calls as this account, like `t.withIdentity`. */
@@ -47,7 +48,7 @@ export async function apiTest(env: Record<string, string> = {}, { queue = false 
     action: (fn, args) => runAction(deps, identity, fn, args),
   });
   return {
-    ...as(null),
+    ...as(null), config: deps.config,
     run: (work) => write(database.db, work),
     withIdentity: (identity) => as(identity),
     database: {
