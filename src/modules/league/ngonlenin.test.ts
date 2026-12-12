@@ -72,6 +72,32 @@ describe("the payment webhook", () => {
     expect(await attempts()).toMatchObject([{ status: "pending" }]);
   });
 
+  for (const merchant of [false, true]) {
+    it(`authenticates the original UTF-8 bytes of a ${merchant ? "merchant" : "flat"} webhook`, async () => {
+      const merchantId = crypto.randomUUID();
+      const t = await setup({ NGONLENIN_MERCHANT_ID: merchantId }, merchant);
+      const paid = { ...paidEvent(crypto.randomUUID()), orderReference: "TLfixture", note: "é\ufffd" };
+      const raw = JSON.stringify(merchant ? { type: "payment.paid", merchantId, data: paid } : paid, null, 2);
+      const stamp = Math.floor(Date.now() / 1000);
+      const headers = {
+        "content-type": "application/json", "x-ngonlenin-timestamp": String(stamp),
+        "x-ngonlenin-signature": await signWebhook(secret, stamp, raw),
+      };
+      const send = (body: string | Uint8Array<ArrayBuffer>) => t.fetch("/league/payments/ngonlenin", { method: "POST", headers, body });
+      // A lossy decoder would turn both alterations back into the signed string.
+      const malformed = new TextEncoder().encode(raw.replace("\ufffd", "~"));
+      malformed[malformed.indexOf(0x7e)] = 0xff;
+      for (const body of [`\ufeff${raw}`, malformed, JSON.stringify(JSON.parse(raw))]) {
+        expect((await send(body)).status).toBe(400);
+      }
+      expect(await events(t)).toEqual([]);
+      expect(t.ngonlenin.reads).toEqual([]);
+      expect((await send(raw)).status).toBe(200);
+      expect(t.ngonlenin.reads).toEqual([merchant ? paid.orderReference : paid.paymentTransactionId]);
+      expect(await events(t)).toMatchObject([{ outcome: "unmatched" }]);
+    });
+  }
+
   it("processes a payment once: a replay is answered without reading or writing again", async () => {
     const { t, ngonlenin, id } = await pending();
     ngonlenin.pay(id);

@@ -159,7 +159,13 @@ export async function webhook(ctx: FunctionDeps, request: Request) {
       size += value.byteLength;
     }
   }
-  const raw = new TextDecoder().decode(bodyBytes.subarray(0, size));
+  // The shared verifier re-encodes the text. Never strip a BOM or replace invalid bytes before authenticating it.
+  let raw: string;
+  try {
+    raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bodyBytes.subarray(0, size));
+  } catch {
+    return reply(400, { error: "invalid_signature" });
+  }
   const check = await checkSignature(secret, { signature: request.headers.get(webhookHeaders.signature), timestamp: request.headers.get(webhookHeaders.timestamp) }, raw, Date.now());
   if (check !== "ok") return reply(400, { error: check === "stale" ? "stale_timestamp" : "invalid_signature" });
   let body: unknown;
