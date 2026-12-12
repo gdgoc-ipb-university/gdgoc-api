@@ -1,11 +1,13 @@
 import { describe, expect, it, setSystemTime } from "bun:test";
 import { eq } from "drizzle-orm";
+import { registrationBatch } from "../../../packages/shared/src/lib/league-import";
 import { leagueSeason, teamsCsv } from "../../../packages/shared/src/lib/league-team";
 import type { ApiTest as Test } from "../../../test/api";
-import { leagueDocuments, leagueParticipants, leaguePaymentEvents, leaguePayments, leagueTeamMembers,
+import { authUser, leagueDocuments, leagueParticipants, leaguePaymentEvents, leaguePayments, leagueTeamMembers,
   leagueTeams, leagueWithdrawals, memberProfiles, roleAssignments, roles } from "../../db/schema";
 import { deleteAccount } from "../dashboard/delete-account";
 import { importRegistrations } from "./import";
+import { handOver } from "./manage";
 import { teams, summary, exportTeams } from "./staff";
 import { create, join } from "./teams";
 import { account as player, leagueTests, rowsOf, teamOf, world } from "./teams.testing";
@@ -214,6 +216,43 @@ describe("registration import and team deletion", () => {
     expect(await owner.mutation(importRegistrations, { rows: [{ email: "kapten@example.com" }] })).toMatchObject({ unchanged: 1 });
     expect(await owner.mutation(importRegistrations, { rows: [{ email: "kapten@example.com", paid: true }] })).toMatchObject({ updated: 1 });
     expect((await owner.query(teams, list)).rows[0].registration).toBe("paid");
+  });
+
+  it("matches a mixed-case captain address after handover, not the former captain's address", async () => {
+    const { t, captain, code } = await world(await setup());
+    const owner = await player(t, "owner@example.com");
+    const next = await player(t, "Baru@Example.com", { member: false });
+    await next.mutation(join, { code });
+    const member = (await teamOf(next)).members.find((row) => row.you)!;
+    await captain.mutation(handOver, { memberId: member.id });
+    expect(await owner.mutation(importRegistrations, { rows: [
+      { email: "kapten@example.com", paid: false },
+      { email: " baru@example.com ", paid: true },
+      { email: "BARU@example.com" },
+    ] })).toEqual({ registered: 1, updated: 0, unchanged: 1, unmatched: ["kapten@example.com"] });
+    expect((await owner.query(exportTeams, {}))[0]).toMatchObject({
+      captain: { email: "Baru@Example.com" }, registration: { paid: true },
+    });
+  });
+
+  it("matches the last exported captain for equivalent addresses at the import batch limit", async () => {
+    const t = await setup();
+    const owner = await player(t, "owner@example.com");
+    const older = await team(t, "lama");
+    const newer = await team(t, "baru");
+    await t.run(async (db) => {
+      await db.update(authUser).set({ email: "élan@example.com" }).where(eq(authUser.id, older.people[0].id));
+      await db.update(authUser).set({ email: "\t\u00a0ÉLAN@Example.com\r\n\ufeff" }).where(eq(authUser.id, newer.people[0].id));
+    });
+    const missing = Array.from({ length: registrationBatch - 1 }, (_, i) => ({ email: `missing${i}@example.com` }));
+    const rows = [...missing, { email: " Élan@example.com ", paid: true }];
+    await expect(owner.mutation(importRegistrations, { rows: [...rows, rows[0]] })).rejects.toMatchObject({ code: "VALIDATION" });
+    expect(await owner.mutation(importRegistrations, { rows })).toEqual({
+      registered: 1, updated: 0, unchanged: 0, unmatched: missing.map((row) => row.email),
+    });
+    expect(await owner.query(exportTeams, {})).toMatchObject([
+      { name: "Tim lama", registration: null }, { name: "Tim baru", registration: { paid: true } },
+    ]);
   });
 
   it("takes a deleted member out of their team: a deleted captain's team gets a new captain, a registered empty team is flagged", async () => {

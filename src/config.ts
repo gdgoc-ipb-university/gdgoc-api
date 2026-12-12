@@ -38,6 +38,8 @@ export type Config = {
   leagueBucket: BucketConfig | null;
   /** Members' own photos (#7): the R2 credentials with MEMBER_PHOTOS_BUCKET, or null and uploads are off. */
   photoBucket: BucketConfig | null;
+  /** Assignments use a private bucket separate from photos and Tech League. */
+  assignmentBucket: BucketConfig | null;
   /** Owners' verified emails, lower case (APPRECIATION_ADMIN_EMAILS); they hold every permission. */
   ownerEmails: string[];
   /**
@@ -90,6 +92,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     google: googleId && googleSecret ? { clientId: googleId, clientSecret: googleSecret } : undefined,
     authForwardKey: value("AUTH_FORWARD_KEY"), discord: discordSettings(env), discordRoles: discordRoleMap(env),
     leagueBucket: bucketConfig(env),
+    assignmentBucket: bucketConfig({ ...env, LEAGUE_SUBMISSIONS_BUCKET: env.ASSIGNMENT_SUBMISSIONS_BUCKET }),
     photoBucket: bucketConfig({ ...env, LEAGUE_SUBMISSIONS_BUCKET: env.MEMBER_PHOTOS_BUCKET }),
     ownerEmails: (env.APPRECIATION_ADMIN_EMAILS ?? "").split(",").map((email) => email.trim().toLowerCase()).filter(Boolean),
     leagueMaintenance: maintenanceFrom(env),
