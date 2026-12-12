@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { account, giveRole, takeRole } from "../../../test/accounts";
-import { discordLinks } from "../../db/schema/discord";
+import { authAccount } from "../../db/schema/auth";
 import { gogoAudit, gogoChannels, gogoTeachers } from "../../db/schema/gogo";
 import { accessLog } from "../dashboard/access-log";
 import { setActive } from "../dashboard/manage";
@@ -9,7 +9,7 @@ import { members } from "../dashboard/members";
 import { auditLog } from "./audit";
 import { saveChannel } from "./channels";
 import { addFact, facts, overview, pinFact, removeFact } from "./facts";
-import { auditRows, everything, fact, staffFixture, teacherId } from "./staff-fixture";
+import { auditRows, everything, fact, linkMember, staffFixture, teacherId } from "./staff-fixture";
 import { allowTeacher, removeTeacher, teacherCandidates, teachers } from "./teachers";
 
 const gogoWorld = staffFixture();
@@ -64,7 +64,7 @@ describe("the audit trail", () => {
 describe("trusted teachers", () => {
   it("lets owners allow and remove teachers, admins only see them, and logs both", async () => {
     const { t, owner, admin, member } = gogoWorld();
-    await t.run((db) => db.insert(discordLinks).values({ ownerId: member.id, discordId: teacherId, username: "rania", linkedAt: 1, joinStatus: "joined", attempts: 1 }));
+    await linkMember(t, member.id, teacherId, "rania");
     expect(await admin.query(overview, {})).toMatchObject({ canManageTeachers: false });
     await expect(owner.mutation(allowTeacher, { discordId: "rania" })).rejects.toThrow(/bukan ID Discord/);
     expect(await owner.query(teacherCandidates, { search: "Rania" })).toEqual([{ discordId: teacherId, name: "Rania Member", username: "rania" }]);
@@ -88,12 +88,20 @@ describe("trusted teachers", () => {
     expect((await auditRows(t)).map((row) => [row.action, row.target])).toEqual([["teacherAllowed", teacherId], ["teacherRemoved", teacherId], ["teacherAllowed", teacherId]]);
   });
 
+  it("finds dotted usernames but never offers a stale Discord identity by name or username", async () => {
+    const { t, owner, member } = gogoWorld();
+    await linkMember(t, member.id, teacherId, "kopi.dev");
+    const find = (search: string) => owner.query(teacherCandidates, { search });
+    expect(await find("kopi.dev")).toEqual([{ discordId: teacherId, name: "Rania Member", username: "kopi.dev" }]);
+    await t.run((db) => db.delete(authAccount));
+    expect(await find("kopi.dev")).toEqual([]);
+    expect(await find("Rania")).toEqual([]);
+  });
+
   it("finds members by Discord username as well as by name, once each, up to 10 (#673)", async () => {
     const { t, owner, member, admin } = gogoWorld();
-    const link = (ownerId: string, discordId: string, username: string, joinStatus: "joined" | "pending" = "joined") =>
-      t.run((db) => db.insert(discordLinks).values({ ownerId, discordId, username, linkedAt: 1, joinStatus, attempts: 1 }));
-    await link(member.id, teacherId, "rania_kopi");
-    await link(admin.id, "223456789012345678", "rania.admin", "pending");
+    await linkMember(t, member.id, teacherId, "rania_kopi");
+    await linkMember(t, admin.id, "223456789012345678", "rania.admin", "pending");
     const candidate = { discordId: teacherId, name: "Rania Member", username: "rania_kopi" };
     expect(await owner.query(teacherCandidates, { search: "rania_ko" })).toEqual([candidate]);
     // Rania matches by name and by username, and comes back once; the admin's link hasn't joined the server.
@@ -103,7 +111,7 @@ describe("trusted teachers", () => {
 
     for (let i = 0; i < 12; i++) {
       const extra = await account(t, `nadia${i}@example.com`, { name: `Peserta ${i}` });
-      await link(extra.id, `3${String(i).padStart(2, "0")}456789012345678`, `nadia${i}`);
+      await linkMember(t, extra.id, `3${String(i).padStart(2, "0")}456789012345678`, `nadia${i}`);
     }
     expect(await owner.query(teacherCandidates, { search: "nadia" })).toHaveLength(10);
   });
@@ -128,9 +136,9 @@ describe("a page of teachers (#787)", () => {
     await t.run(async (db) => {
       for (let index = 1; index <= 12; index++) await db.insert(gogoTeachers).values({ discordId: id(index), name: `guru${index}`, allowedAt: index, allowedBy: "discord:", version: index });
       await db.insert(gogoTeachers).values({ discordId: id(13), name: "guru13", allowedAt: 13, allowedBy: "discord:", version: 13, removedAt: 14 });
-      // Rania linked Discord as the bot's "guru3": found by her name on the site as well.
-      await db.insert(discordLinks).values({ ownerId: member.id, discordId: id(3), username: "rania", linkedAt: 1, joinStatus: "joined", attempts: 1 });
     });
+    // Rania linked Discord as the bot's "guru3": found by her name on the site as well.
+    await linkMember(t, member.id, id(3), "rania");
     const read = (args: Partial<typeof allTeachers>) => admin.query(teachers, { ...allTeachers, ...args });
     const second = await read({ page: 2, pageSize: 5 });
     expect(second).toMatchObject({ all: 12, total: 12, page: 2, pageSize: 5, pageCount: 3 });

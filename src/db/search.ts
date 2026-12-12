@@ -1,4 +1,4 @@
-import { type AnyColumn, sql } from "drizzle-orm";
+import { type AnyColumn, type SQL, sql } from "drizzle-orm";
 
 /**
  * Convex's `withSearchIndex("search_name", (q) => q.search("fullName", term))` on a `searchIndex` column (the `simple`
@@ -11,7 +11,7 @@ export function nameSearch(term: string) {
   const words = term.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu);
   if (!words) return null;
   const query = sql`to_tsquery('simple', ${words.map((word) => `${word}:*`).join(" & ")})`;
-  return (column: AnyColumn) => {
+  return (column: AnyColumn | SQL<string>) => {
     const text = sql`to_tsvector('simple', ${column})`;
     return { match: sql<boolean>`${text} @@ ${query}`, rank: sql<number>`ts_rank_cd(${text}, ${query})` };
   };

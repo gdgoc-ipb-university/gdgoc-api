@@ -1,27 +1,27 @@
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { t } from "elysia";
 import { isSnowflake } from "../../../packages/shared/src/lib/gogo";
 import { matchesSearch } from "../../../packages/shared/src/lib/list-params";
 import { pageSlice } from "../../../packages/shared/src/lib/member-table";
-import { discordLinks } from "../../db/schema/discord";
 import { gogoTeachers } from "../../db/schema/gogo";
 import { memberProfiles } from "../../db/schema/members";
 import { nameSearch } from "../../db/search";
 import { ApiError, mutation, query, type QueryCtx } from "../../functions";
 import { requirePermission } from "../access/permissions";
+import { currentLinks } from "../discord/linking";
 import { accountNames, discordNames } from "./names";
 import { audit, nextVersion } from "./store";
 
-async function matches({ db }: QueryCtx, term: string, limit: number, username = false) {
+async function matches(ctx: QueryCtx, term: string, limit: number, username = false) {
   const search = nameSearch(term);
   if (!search) return [];
-  const profile = memberProfiles, link = discordLinks;
+  const profile = memberProfiles, link = currentLinks(ctx).as("link");
   const columns = { name: profile.fullName, discordId: link.discordId, username: link.username, status: link.joinStatus };
-  const { match, rank } = search(username ? link.username : profile.fullName);
-  if (username) return db.select(columns).from(link).leftJoin(profile, eq(profile.ownerId, link.ownerId))
-    .where(match).orderBy(desc(rank), desc(link.creationTime), desc(link.id)).limit(limit);
-  return db.select(columns).from(profile).leftJoin(link, eq(profile.ownerId, link.ownerId))
-    .where(match).orderBy(desc(rank), desc(profile.creationTime), desc(profile.id)).limit(limit);
+  // Postgres treats a dotted username as one hostname, but nameSearch splits the query at punctuation.
+  const { match, rank } = search(username ? sql<string>`translate(${link.username}, '._', '  ')` : profile.fullName);
+  const source = username ? link : profile;
+  return ctx.db.select(columns).from(link).innerJoin(profile, eq(profile.ownerId, link.ownerId))
+    .where(match).orderBy(desc(rank), desc(source.creationTime), desc(source.id)).limit(limit);
 }
 
 export const teachers = query({
