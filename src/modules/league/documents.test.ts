@@ -4,7 +4,11 @@ import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import { sha256Hex } from "../../../packages/shared/src/lib/s3-sign";
 import type { ApiTest as Test } from "../../../test/api";
 import { testConfig } from "../../../test/config";
-import { leagueTeamMembers, leagueTeams, leaguePayments, leagueDocuments } from "../../db/schema";
+import { giveRole, takeRole } from "../../../test/accounts";
+import { viewer } from "../dashboard/members";
+import { seedRoles } from "../access/seed";
+import { decide, reviewTeam, reviewTeams } from "./review";
+import { accessLog, leagueTeamMembers, leagueTeams, leaguePayments, leagueDocuments } from "../../db/schema";
 import { jobHandlers } from "../../jobs/handlers";
 import { fileTests, code, put } from "./files.testing";
 import { account } from "./teams.testing";
@@ -239,4 +243,41 @@ it("notifies the team and the review queue without any document data", async () 
   } finally {
     await listener.unlisten();
   }
+});
+
+it("lets reviewers accept a document or ask for it again with a reason, oldest first, and logs each decision", async () => {
+  const t = await setup();
+  const { captain, bima, rows } = await team(t);
+  await t.mutation(seedRoles, {});
+  const member = (email: string) => account(t, email);
+  const [owner, granted] = [await member("owner@example.com"), await member("pemeriksa@example.com")];
+  const waiting = { search: "", state: "waiting", track: "all", page: 1, pageSize: 25 } as const;
+  const first = await upload(captain, card(rows[1]));
+  setSystemTime(Date.now() + 60_000);
+  const second = await upload(captain, card(rows[1], { kind: "twibbon", name: "twibbon.jpg" }));
+  // Not a reviewer until an owner gives the role, which is logged.
+  expect(await code(granted.query(reviewTeams, waiting))).toBe("FORBIDDEN");
+  expect(await code(granted.mutation(decide, { documentId: first.documentId, decision: "accepted" }))).toBe("FORBIDDEN");
+  await giveRole(t, owner, granted.id, "leagueDocumentReviewer");
+  expect(await granted.query(viewer, {})).toMatchObject({ role: "member", permissions: expect.arrayContaining(["league.documents.review"]) });
+  const { rows: teams } = await granted.query(reviewTeams, waiting);
+  expect(teams.map((row) => [row.name, row.documents.waiting, row.paid])).toEqual([["Tim a", 2, true]]);
+  expect((await granted.query(reviewTeam, { code: teams[0].code }))!.members[1].documents.map((item) => item.file?._id ?? null)).toEqual([first.documentId, null, second.documentId]);
+  await granted.mutation(decide, { documentId: first.documentId, decision: "accepted" });
+  expect(await code(granted.mutation(decide, { documentId: second.documentId, decision: "again", reason: "  " }))).toBe("VALIDATION");
+  await granted.mutation(decide, { documentId: second.documentId, decision: "again", reason: " Tangkapan layarnya   terpotong. " });
+  await granted.mutation(decide, { documentId: second.documentId, decision: "again", reason: "Tangkapan layarnya terpotong." });
+  expect((await bima.query(current, {}))!.members[1].documents.map((item) => [item.review, item.reason])).toEqual([["accepted", null], [null, null], ["again", "Tangkapan layarnya terpotong."]]);
+  expect(await code(captain.action(request, card(rows[1])))).toBe("LOCKED");
+  const what = (kind: string) => `${kind} · Nama bima-a, tim “Tim a”`;
+  expect((await t.run((db) => db.select().from(accessLog))).map((row) => [row.change, row.actorId, row.targetId, row.from, row.to])).toEqual([
+    ["roleAssigned", owner.id, granted.id, "", "Peninjau Dokumen Tech League"],
+    ["leagueDocumentReview", granted.id, bima.id, what("Bukti pelajar atau mahasiswa aktif"), "accepted"],
+    ["leagueDocumentReview", granted.id, bima.id, what("Bukti unggahan twibbon"), "again: Tangkapan layarnya terpotong."],
+  ]);
+  await takeRole(t, owner, granted.id, "leagueDocumentReviewer");
+  expect(await code(granted.query(reviewTeams, waiting))).toBe("FORBIDDEN");
+  // A reviewer who is in the team does not decide on its documents.
+  await t.run(async (db) => { await db.insert(leagueTeamMembers).values({ teamId: (await db.select().from(leagueTeamMembers).where(eq(leagueTeamMembers.id, rows[0])).then(([row]) => row))!.teamId, season: leagueSeason, ownerId: owner.id, joinedAt: Date.now() }); });
+  expect(await code(owner.mutation(decide, { documentId: second.documentId, decision: "accepted" }))).toBe("FORBIDDEN");
 });
