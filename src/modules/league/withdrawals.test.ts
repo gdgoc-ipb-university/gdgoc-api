@@ -275,6 +275,16 @@ describe("a captain's request to remove a member of a registered team (#672, D28
     expect((await owner.query(staffList, allRequests)).rows).toMatchObject([{ id: withdrawalId, state: "confirmed", decidedBy: "Nama owner" }]);
   });
 
+  it("shows a more recent refusal before an older waiting removal", async () => {
+    const t = await setup();
+    const { captain, bima, citra } = await team(t);
+    const older = await askRemoval(captain, await rowOf(t, bima.id));
+    setSystemTime(Date.now() + 1000);
+    const newer = await askRemoval(captain, await rowOf(t, citra.id));
+    await (await staff(t)).mutation(decide, { withdrawalId: newer.withdrawalId, decision: "refused", reason: "Tidak lengkap." });
+    expect((await captain.query(current, {}))!.removals.map((row) => row.id)).toEqual([newer.withdrawalId, older.withdrawalId]);
+  });
+
   it("changes nothing when staff refuse, tells the captain why, and lets the captain take a request back", async () => {
     const t = await setup();
     const { captain, bima, citra, teamId } = await team(t);

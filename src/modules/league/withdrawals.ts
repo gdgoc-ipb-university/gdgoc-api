@@ -69,7 +69,8 @@ export const current = query({
     const member = await membershipOf(ctx, access.user.id);
     const team = member && (await ctx.db.select().from(leagueTeams).where(eq(leagueTeams.id, member.teamId)))[0];
     if (!team) return null;
-    const rows = (await requestsOf(ctx, team.id)).filter((row) => row.state === "waiting" || row.state === "refused").sort((a, b) => Number(b.state === "waiting") - Number(a.state === "waiting") || b.createdAt - a.createdAt || b.creationTime - a.creationTime);
+    const rows = (await requestsOf(ctx, team.id)).filter((row) => row.state === "waiting" || row.state === "refused")
+      .sort((a, b) => b.createdAt - a.createdAt || b.creationTime - a.creationTime || Number(b.state === "waiting") - Number(a.state === "waiting"));
     const view = async (row: typeof records.$inferSelect | undefined) => row ? {
       id: row.id, state: row.state as "waiting" | "refused", reason: row.reason ?? null, askedAt: row.checkedAt ?? row.createdAt, decidedAt: row.decidedAt ?? null,
       by: await profileName(ctx, row.ownerId), own: row.ownerId === access.user.id, file: row.ownerId === access.user.id ? { name: row.name, size: row.size } : null,
