@@ -3,10 +3,12 @@ Description=Build, migrate, switch and check GDGoC IPB API
 
 [Service]
 Type=oneshot
+RuntimeDirectory=gdgoc-api-deploy
 Environment=PATH=%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=%h/credentials/gdgoc-api/runtime.env
 EnvironmentFile=%h/.config/gdgoc-api/target.env
 ExecStart=/usr/bin/flock -n %h/gdgoc-api/deploy.lock %h/.bun/bin/bun %h/.local/bin/gdgoc-api-deploy.ts ${DEPLOY_TARGET}
+ExecStopPost=%h/.bun/bin/bun %h/.local/bin/gdgoc-api-deploy.ts ${DEPLOY_TARGET} --post-stop
 TimeoutStartSec=30min
 Nice=10
 UMask=0077

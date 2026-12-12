@@ -105,15 +105,40 @@ export async function deploy(root: string, target: Target, ops: Operations) {
   }
 }
 
+/** Only systemctl needs the user manager's connection details. Builds must not inherit runtime settings. */
+export function commandEnv(command: string, env: Record<string, string | undefined>) {
+  const { HOME, PATH, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } = env;
+  return command === "systemctl" ? { HOME, PATH, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } : { HOME, PATH };
+}
+
+/** Normal nonzero exits already report the failed phase and rollback outcome in deploy(). */
+export async function reportInterruption(target: Target, result: string | undefined, alert: Operations["alert"]) {
+  if (result && ["timeout", "signal", "core-dump", "oom-kill", "watchdog"].includes(result)) {
+    await alert(`gdgoc-api ${target} deployment interrupted (${result}); check service state and recovery`);
+  }
+}
+
 if (import.meta.main) {
   const target = process.argv[2];
   if (target !== "production" && target !== "staging") throw new Error("Expected production or staging");
-  const { HOME, PATH, PORT = "3340", INCIDENT_WEBHOOK_URL } = process.env;
+  const { HOME, PORT = "3340", INCIDENT_WEBHOOK_URL } = process.env;
   if (!HOME || !/^\d+$/.test(PORT)) throw new Error("Missing HOME or invalid PORT");
-  await deploy(join(HOME, "gdgoc-api"), target, {
+  async function alert(message: string) {
+    if (!INCIDENT_WEBHOOK_URL?.startsWith("https://")) return;
+    const response = await fetch(INCIDENT_WEBHOOK_URL, {
+      method: "POST", headers: { "content-type": "application/json" }, redirect: "error",
+      body: JSON.stringify({ content: message, allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error("Alert failed");
+  }
+  if (process.argv[3] === "--post-stop") {
+    await reportInterruption(target, process.env.SERVICE_RESULT, alert).catch(() => console.error("Could not send deployment alert"));
+  } else await deploy(join(HOME, "gdgoc-api"), target, {
+    alert,
     async run(cwd, args, runtime) {
       // No app secrets in the fetch, archive or package install environment.
-      const child = Bun.spawn(args, { cwd, env: runtime ? process.env : { HOME, PATH }, stdout: "pipe", stderr: "ignore" });
+      const env = runtime ? process.env : commandEnv(args[0]!, process.env);
+      const child = Bun.spawn(args, { cwd, env, stdout: "pipe", stderr: "ignore" });
       const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
       if (code !== 0) throw new Error("Command failed");
       return output.trim();
@@ -127,14 +152,6 @@ if (import.meta.main) {
         await Bun.sleep(1000);
       }
       return false;
-    },
-    async alert(message) {
-      if (!INCIDENT_WEBHOOK_URL?.startsWith("https://")) return;
-      const response = await fetch(INCIDENT_WEBHOOK_URL, {
-        method: "POST", headers: { "content-type": "application/json" }, redirect: "error",
-        body: JSON.stringify({ content: message, allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(5000),
-      });
-      if (!response.ok) throw new Error("Alert failed");
     },
   });
 }

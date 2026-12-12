@@ -23,11 +23,13 @@ manage the pg-boss schema. Give staging its own database, private buckets and se
   Create `~/credentials/gdgoc-api/runtime.env` with the [runtime variables](../README.md#environment-variables)
   for the API and worker in systemd EnvironmentFile syntax. Keep the credentials directory mode 0700 and
   files 0600. Set `INCIDENT_WEBHOOK_URL` for incident notifications. Keep `DISCORD_ROLE_IDS` unset on staging.
-- Both processes need the same `MEMBER_PHOTOS_BUCKET` and R2 credentials. Scope the application token to
-  that bucket and `LEAGUE_SUBMISSIONS_BUCKET` only. Permit browser PUT with Content-Type from the site's
-  origin on the photo bucket. Keep backup credentials separate.
+- Both processes need the same `MEMBER_PHOTOS_BUCKET`, `LEAGUE_SUBMISSIONS_BUCKET`,
+  `ASSIGNMENT_SUBMISSIONS_BUCKET` and R2 credentials. Scope the application token to these private buckets
+  for reads, uploads and cleanup. Permit browser PUT with Content-Type from the corresponding frontend
+  origins. Keep backup credentials separate.
 - Install `deploy.ts` at `~/.local/bin/gdgoc-api-deploy.ts` and the service and timer files in
-  `~/.config/systemd/user/`. Refresh these copies when the templates change. The build supplies `migrate.ts`.
+  `~/.config/systemd/user/`. Refresh these copies together when the templates change. The build supplies
+  `migrate.ts` and `target.ts`. The API and worker also check the target before every start.
   Reload the user manager, start `gdgoc-api-deploy.service` once and check the journal, the API's local
   `/health` and worker readiness. Enable both services at boot after that first successful deployment.
   Enable and start `gdgoc-api-deploy.timer` only after testing a failed build on staging.
@@ -44,7 +46,10 @@ after registering its jobs. The API must return `{"ok":true}`, and both units mu
 
 On failure the release script restores the previous link and restarts both units. A first failure without a
 known-good release stops both units. A `switching` marker makes an interrupted activation recover before another
-deployment. If the rollback itself fails, inspect both journals and restore the last healthy services before
+deployment. While this marker exists, both units require the deploy service's runtime directory to start;
+after a reboot, run the deploy service to recover before starting either unit directly.
+Systemd's post-stop hook also reports timeouts and forced termination when the script cannot send its own alert.
+If the rollback itself fails, inspect both journals and restore the last healthy services before
 resuming the timer. A `failed` marker holds that commit until the branch advances or an operator resolves the
 cause and removes the marker. Preserve the active build and recent healthy builds when pruning older directories.
 

@@ -1,6 +1,16 @@
 import { expect, it } from "bun:test";
 import { testDatabase } from "../test/db";
 
+it("checks the deployment target even when services restart without a migration", async () => {
+  const start = (target: string, roles: string) => Bun.spawn([process.execPath, "--no-env-file", "deploy/target.ts"], {
+    env: { DEPLOY_TARGET: target, DISCORD_ROLE_IDS: roles }, stdout: "ignore", stderr: "ignore",
+  }).exited;
+  expect(await start("staging", "member=123")).toBe(1);
+  expect(await start("staging", "")).toBe(0);
+  expect(await start("production", "member=123")).toBe(0);
+  expect(await start("", "")).toBe(1);
+});
+
 it("accepts an already migrated test database and refuses staging role IDs", async () => {
   const fixture = await testDatabase();
   try {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it } from "bun:test";
 import { mkdtemp, readlink, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deploy } from "./deploy";
+import { commandEnv, deploy, reportInterruption } from "./deploy";
 
 // Real git archives, fresh build directories and atomic link swaps. No host account, service or webhook.
 let root: string;
@@ -49,6 +49,24 @@ function host(health: boolean[] = [true], failOnce = "") {
   };
 }
 const version = () => Bun.file(fixture("current/version")).text();
+
+it("keeps the session bus available to service control but out of builds and never forwards app settings", () => {
+  const paths = { HOME: root, PATH: "/bin" };
+  const session = { XDG_RUNTIME_DIR: root, DBUS_SESSION_BUS_ADDRESS: `unix:path=${root}/bus` };
+  const runtime = { ...paths, ...session, DATABASE_URL: "fixture" };
+  expect(commandEnv("systemctl", runtime)).toEqual({ ...paths, ...session });
+  for (const cmd of ["git", "tar", "bun"]) expect(commandEnv(cmd, runtime)).toEqual(paths);
+});
+
+it("alerts on forced termination without echoing unknown results or duplicating ordinary failures", async () => {
+  const { alert, alerts } = host();
+  for (const outcome of ["success", "exit-code", "private", undefined]) await reportInterruption("staging", outcome, alert);
+  expect(alerts).toEqual([]);
+  for (const outcome of ["timeout", "signal", "core-dump", "oom-kill", "watchdog"]) {
+    await reportInterruption("staging", outcome, alert);
+    expect(alerts.at(-1)).toContain(`staging deployment interrupted (${outcome})`);
+  }
+});
 
 it("deploys release to production, main to staging and skips a healthy tip", async () => {
   const prod = host();

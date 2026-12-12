@@ -109,7 +109,7 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `API_URL` | API | Its public origin, as incident alerts name it (`https://api.gdgocipb.com`) |
 | `INCIDENT_WEBHOOK_URL` | API, worker, deployment | Discord webhook of the incident channel; unset turns alerts off. A secret |
 | `PORT` | API, deployment | Port on 127.0.0.1, default 3340 |
-| `DEPLOY_TARGET` | Deployment | Required host choice in the deployment unit's target.env, either `staging` or `production` |
+| `DEPLOY_TARGET` | Deployment, API and worker units | Required host choice in target.env, either `staging` or `production` |
 | `NOTIFY_SOCKET` | Worker | Supplied by systemd for the worker's readiness notification |
 
 ## Deployment

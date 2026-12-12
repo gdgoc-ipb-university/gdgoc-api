@@ -1,12 +1,17 @@
 [Unit]
 Description=GDGoC IPB worker
 After=network-online.target
+# A pending activation must be recovered by the deploy service before autonomous starts.
+ConditionPathExists=|!%h/gdgoc-api/switching
+ConditionPathExists=|%t/gdgoc-api-deploy
 
 [Service]
 Type=notify
 NotifyAccess=all
 WorkingDirectory=%h/gdgoc-api/current
 EnvironmentFile=%h/credentials/gdgoc-api/runtime.env
+EnvironmentFile=%h/.config/gdgoc-api/target.env
+ExecStartPre=%h/.bun/bin/bun deploy/target.ts
 ExecStart=%h/.bun/bin/bun src/worker.ts
 TimeoutStartSec=90s
 TimeoutStopSec=45s

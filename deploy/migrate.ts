@@ -1,10 +1,9 @@
 import { migrate } from "drizzle-orm/bun-sql/migrator";
 import { loadConfig } from "../src/config";
 import { createDb } from "../src/db/client";
+import { checkTarget } from "./target";
 
-const target = process.argv[2];
-if (target !== "staging" && target !== "production") throw new Error("Expected production or staging");
-if (target === "staging" && process.env.DISCORD_ROLE_IDS?.trim()) throw new Error("Keep DISCORD_ROLE_IDS unset on staging");
+checkTarget(process.argv[2], process.env.DISCORD_ROLE_IDS);
 const config = loadConfig(process.env);
 const db = createDb(config.databaseUrl, { max: 1 });
 try {
