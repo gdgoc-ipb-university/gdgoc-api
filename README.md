@@ -94,7 +94,8 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `AUTH_FORWARD_KEY` | API | Shared with gdgoc-web's `/api/auth` forward so the member's IP it sends is believed. A secret |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` | API, worker | Discord linking and the server join; all four or Discord stays off. The secret and token are secrets |
 | `DISCORD_ROLE_IDS` | API, worker | The Discord roles the site manages, as gdgoc-web reads it; the member page says whether the role sync is on |
-| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `LEAGUE_SUBMISSIONS_BUCKET` | API | Private league files: sign five-minute download URLs. Use the deployment’s own bucket and credentials. Without a complete configuration downloads are off. |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `LEAGUE_SUBMISSIONS_BUCKET` | API, worker | Private league files. Use a dedicated bucket per deployment. The API needs read/write access and browser PUT CORS for `Content-Type`; the worker needs delete access. Missing configuration disables uploads and downloads and fails purge jobs. |
+| `ASSIGNMENT_SUBMISSIONS_BUCKET` | API, worker | Private bucket for assignment files, using the shared R2 credentials. A missing bucket disables assignment uploads and downloads. |
 | `MEMBER_PHOTOS_BUCKET` | API, worker | Members' profile photos, with the same R2 credentials: presigned uploads, one-hour photo URLs, deletes by the worker. Without it, photo uploads are off and the Google photo shows |
 | `R2_ENDPOINT` | API | Optional S3-compatible endpoint in place of the R2 account endpoint |
 | `APPRECIATION_ADMIN_EMAILS` | API | Owners' emails, comma-separated; a verified one holds every permission |

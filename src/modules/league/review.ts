@@ -159,7 +159,7 @@ export const decide = mutation({
     const [document] = await ctx.db.select().from(leagueDocuments).where(eq(leagueDocuments.id, documentId));
     const team = document && (await ctx.db.select().from(leagueTeams).where(eq(leagueTeams.id, document.teamId)))[0];
     if (!document || !team || document.status !== "stored") fail("NOT_FOUND", "Dokumen ini sudah diganti atau dihapus. Muat ulang antrean.");
-    const own = await membershipOf(ctx, user.id);
+    const own = await membershipOf(ctx, user.id, team.season);
     if (own?.teamId === team.id) fail("FORBIDDEN", "Dokumen timmu sendiri diperiksa pemeriksa lain.");
     const why = decision === "again" ? (reason ?? "").trim().replace(/\s+/g, " ") : null;
     if (decision === "again" && !why) fail("VALIDATION", "Tulis alasan supaya tim tahu apa yang perlu diperbaiki.");
@@ -181,9 +181,9 @@ export const acceptMember = mutation({
   handler: async (ctx, { teamId, ownerId }) => {
     const { user } = await requirePermission(ctx, "league.documents.review");
     const [team] = await ctx.db.select().from(leagueTeams).where(eq(leagueTeams.id, teamId));
-    const member = team && await membershipOf(ctx, ownerId);
+    const member = team && await membershipOf(ctx, ownerId, team.season);
     if (!team || member?.teamId !== teamId) fail("NOT_FOUND", "Anggota ini sudah tidak ada di tim. Muat ulang halaman.");
-    const own = await membershipOf(ctx, user.id);
+    const own = await membershipOf(ctx, user.id, team.season);
     if (own?.teamId === team.id) fail("FORBIDDEN", "Dokumen timmu sendiri diperiksa pemeriksa lain.");
     const waiting = (await storedDocuments(ctx, teamId)).filter((row) => row.ownerId === ownerId && (row.review ?? "waiting") === "waiting");
     const now = Date.now();

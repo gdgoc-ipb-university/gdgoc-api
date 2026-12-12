@@ -154,6 +154,25 @@ describe("league team registration window", () => {
     expect(await late.query(mine, {})).toMatchObject({ eligible: true, openEarly: false, team: null });
   });
 
+  it("rejects both concurrent joins before opening, after closing and during maintenance without changing the roster", async () => {
+    const { t, teamId, code } = await world(await setup({
+      LEAGUE_MAINTENANCE: "registration", LEAGUE_MAINTENANCE_FROM: "2026-12-11T12:00:00+07:00",
+      LEAGUE_MAINTENANCE_UNTIL: "2026-12-11T13:00:00+07:00",
+    }));
+    const entrants = [await account(t, "satu@example.com"), await account(t, "dua@example.com")];
+    const before = await rowsOf(t, teamId);
+    for (const [time, error] of [
+      ["2026-12-07T13:59:59+07:00", "CLOSED"],
+      ["2026-12-11T12:00:00+07:00", "MAINTENANCE"],
+      ["2027-01-05T00:00:00+07:00", "CLOSED"],
+    ]) {
+      at(time);
+      const results = await Promise.allSettled(entrants.map((entrant) => entrant.mutation(join, { code })));
+      for (const result of results) expect(result).toMatchObject({ status: "rejected", reason: { code: error } });
+      expect(await rowsOf(t, teamId)).toEqual(before);
+    }
+  });
+
   it("opens early only on the staging switch and respects a maintenance window", async () => {
     at("2026-12-07T13:59:59+07:00");
     const t = await setup({ LEAGUE_TEAMS_OPEN: "1" });

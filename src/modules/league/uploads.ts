@@ -1,7 +1,8 @@
 import { and, count, eq, gt } from "drizzle-orm";
 import { t } from "elysia";
 import { leagueUploads } from "../../db/schema/league";
-import { action, mutation, query } from "../../functions";
+import { action, mutation, query, type ActionCtx } from "../../functions";
+import { copyArg, keepCopy, putPrivate, reserveCopy, temporaryKey } from "./objects";
 import { myTeam } from "./manage";
 import { fail, writer } from "./writer";
 import {
@@ -39,7 +40,7 @@ export const claim = mutation({
       .where(and(eq(leagueUploads.teamId, team.id), gt(leagueUploads.createdAt, now - submissionLimits.windowMs)));
     if (recent.total >= submissionLimits.uploadsPerHour) fail("RATE_LIMITED", "Timmu terlalu sering mengunggah. Coba lagi sebentar lagi.");
     const format = formatOf(field, args.type)!;
-    const key = `${leagueSeason.replace(/\W+/g, "-")}/${team.code}/${field.key}/${crypto.randomUUID()}.${fileFormats[format].extension}`;
+    const key = await temporaryKey(ctx, "incoming");
     const name = Array.from(args.name).filter((ch) => ch.charCodeAt(0) >= 32).join("").trim().slice(0, 200) || `${field.key}.${fileFormats[format].extension}`;
     const [{ uploadId }] = await ctx.db.insert(leagueUploads).values({ teamId: team.id, season: leagueSeason, field: field.key, format, key, name, type: args.type, size: args.size, status: "pending", createdBy: user.id, createdAt: now }).returning({ uploadId: leagueUploads.id });
     return { uploadId, key };
@@ -78,7 +79,7 @@ export const pending = query({
  * format, and a picture's pixel size where the field asks one. Returns the size and SHA-256 the server saw, or why the
  * file is refused. The registration documents (leagueDocuments.ts) pass through here too.
  */
-export async function readBack(config: BucketConfig, field: FileField, upload: { key: string; format: FileFormat; size: number }): Promise<{ size: number; sha256: string } | { error: string }> {
+export async function readBack(ctx: ActionCtx, config: BucketConfig, field: FileField, upload: { key: string; format: FileFormat; size: number }) {
   let response: Response;
   try { response = await fetch(await presign(config, { method: "GET", key: upload.key, expiresIn: 60, now: Date.now() })); } catch { fail("RETRY", "Penyimpanan berkas tidak menjawab. Coba lagi."); }
   if (response.status === 404) fail("RETRY", "Berkasmu belum sampai. Unggah ulang.");
@@ -91,7 +92,10 @@ export async function readBack(config: BucketConfig, field: FileField, upload: {
   if (!matchesFormat(upload.format, bytes)) return { error: `Isi berkas ini bukan ${fileFormats[upload.format].label}. Simpan ulang dalam format itu, lalu unggah lagi.` };
   const picture = imageProblem(field, field.image ? imageFacts(bytes) : null);
   if (picture) return { error: picture };
-  return { size: bytes.length, sha256: await sha256Hex(bytes) };
+  // Never copy from the writable key after validation: the browser can still replace it.
+  const copy = await ctx.runMutation(reserveCopy, {});
+  await putPrivate(config, copy.key, bytes, fileFormats[upload.format].type);
+  return { size: bytes.length, sha256: await sha256Hex(bytes), copy };
 }
 
 /**
@@ -106,25 +110,26 @@ export const confirm = action({
     if (upload.status !== "pending") return upload.file ? { file: upload.file } : { error: "Berkas ini ditolak. Unggah ulang." };
     const config = ctx.config.leagueBucket;
     if (!config) fail("UPLOADS_OFF", notReady);
-    return ctx.runMutation(settle, { uploadId, ...(await readBack(config, fileField(upload.track, upload.field), upload)) });
+    return ctx.runMutation(settle, { uploadId, ...(await readBack(ctx, config, fileField(upload.track, upload.field), upload)) });
   },
 });
 
 /** Records what `confirm` found. A file is stored only for the captain, inside the window; the save decides whether it is handed in. */
 export const settle = mutation({
   internal: true,
-  args: t.Object({ uploadId: t.String(), size: t.Optional(t.Number()), sha256: t.Optional(t.String()), error: t.Optional(t.String()) }),
-  handler: async (ctx, { uploadId, size, sha256, error }): Promise<Settled> => {
+  args: t.Object({ uploadId: t.String(), copy: copyArg, size: t.Optional(t.Number()), sha256: t.Optional(t.String()), error: t.Optional(t.String()) }),
+  handler: async (ctx, { uploadId, copy, size, sha256, error }): Promise<Settled> => {
     const [upload] = await ctx.db.select().from(leagueUploads).where(eq(leagueUploads.id, uploadId));
     if (!upload || upload.status !== "pending") return upload?.status === "stored" ? { file: storedFile(upload) } : { error: error ?? "Berkas ini ditolak. Unggah ulang." };
     const now = Date.now();
-    if (error || size === undefined || !sha256) {
+    if (error || size === undefined || !sha256 || !copy) {
       await ctx.db.update(leagueUploads).set({ status: "rejected", error: error ?? "Tidak terbaca.", checkedAt: now }).where(eq(leagueUploads.id, uploadId));
       return { error: error ?? "Berkas ini tidak terbaca. Unggah ulang." };
     }
     const { team } = await writer(ctx);
     if (upload.teamId !== team.id) fail("NOT_FOUND", "Unggahan ini tidak ditemukan.");
-    await ctx.db.update(leagueUploads).set({ status: "stored", size, sha256, checkedAt: now }).where(eq(leagueUploads.id, uploadId));
+    const key = await keepCopy(ctx, copy);
+    await ctx.db.update(leagueUploads).set({ status: "stored", key, size, sha256, checkedAt: now }).where(eq(leagueUploads.id, uploadId));
     return { file: storedFile({ ...upload, status: "stored", size, sha256, checkedAt: now }) };
   },
 });

@@ -5,7 +5,9 @@ import { leagueSeason, type LeagueTrack } from "../../../packages/shared/src/lib
 import { sha256Hex } from "../../../packages/shared/src/lib/s3-sign";
 import type { ApiTest as Test } from "../../../test/api";
 import { leagueTeamMembers, leagueTeams, leaguePayments, leagueUploads, leagueSubmissions, leagueSubmissionVersions } from "../../db/schema";
-import { fileTests, code, pdf, png, put } from "./files.testing";
+import { fileTests, code, pdf, png, put, objectKey, purgeAll } from "./files.testing";
+import { uploadDownload } from "./downloads";
+import { current } from "./submissions";
 import { account } from "./teams.testing";
 import { request, confirm } from "./uploads";
 
@@ -27,13 +29,14 @@ async function team(t: Test, track: LeagueTrack = "software", paid = true) {
 const proposal = (size = 2048) => ({ field: "proposal", name: "SoftDev_Tim_Kapten_Proposal.pdf", type: "application/pdf", size });
 
 describe("Tech League submission files", () => {
-  it("signs a five-minute upload address under the team's code, for one type and one size", async () => {
+  it("signs a five-minute upload without the judging code, for one type and one size", async () => {
     const t = await setup();
     const { captain, teamId } = await team(t);
     const { url, uploadId } = await captain.action(request, proposal());
     const address = new URL(url);
     expect(address.origin).toBe(store().env.R2_ENDPOINT!);
-    expect(address.pathname).toMatch(/^\/league-submissions\/2026-27\/K7M2Q9XA\/proposal\/[0-9a-f-]{36}\.pdf$/);
+    expect(url).not.toContain("K7M2Q9XA");
+    expect(await captain.query(current, {})).toMatchObject({ uploadsReady: true, draft: null });
     expect(Object.fromEntries(address.searchParams)).toMatchObject({ "X-Amz-Expires": "300", "X-Amz-SignedHeaders": "content-length;content-type;host", "X-Amz-Credential": "test-key/20261222/auto/s3/aws4_request" });
     // The database keeps the key and what was declared, pending until the server has read the object; nothing is handed in.
     expect(await t.run((db) => db.select().from(leagueUploads).where(eq(leagueUploads.id, uploadId)).then(([row]) => row))).toMatchObject({ teamId, field: "proposal", format: "pdf", name: "SoftDev_Tim_Kapten_Proposal.pdf", type: "application/pdf", size: 2048, status: "pending", createdBy: captain.id });
@@ -58,6 +61,7 @@ describe("Tech League submission files", () => {
     const t = await setup({ R2_SECRET_ACCESS_KEY: "" });
     const { captain } = await team(t);
     await expect(captain.action(request, proposal())).rejects.toMatchObject({ code: "UPLOADS_OFF", message: expect.stringContaining("belum siap") });
+    expect(await captain.query(current, {})).toMatchObject({ uploadsReady: false });
   });
 
   it("stores a file only after reading it back, its size, its bytes and its hash, and hands it in only when a save names it", async () => {
@@ -69,7 +73,18 @@ describe("Tech League submission files", () => {
     const bytes = pdf();
     await put(first.url, bytes);
     const stored = { file: { field: "proposal", uploadId: first.uploadId, name: "SoftDev_Tim_Kapten_Proposal.pdf", size: 2048, type: "application/pdf", sha256: await sha256Hex(bytes), uploadedAt: Date.now() } };
-    expect(await captain.action(confirm, { uploadId: first.uploadId })).toEqual(stored);
+    const args = { uploadId: first.uploadId };
+    expect(await Promise.all([captain.action(confirm, args), captain.action(confirm, args)])).toEqual([stored, stored]);
+    await put(first.url, new Uint8Array(bytes.length));
+    expect(await code(t.action(uploadDownload, args))).toBe("NOT_FOUND");
+    const url = await mate.action(uploadDownload, args);
+    expect(url).not.toContain("K7M2Q9XA");
+    expect(Object.fromEntries(new URL(url).searchParams)).toMatchObject({ "X-Amz-Expires": "300", "X-Amz-SignedHeaders": "host",
+      "response-content-disposition": 'attachment; filename="SoftDev_Tim_Kapten_Proposal.pdf"' });
+    await purgeAll(t, store());
+    expect([...store().objects.keys()]).toEqual([objectKey(url)]);
+    expect(new Uint8Array(await (await fetch(url)).arrayBuffer())).toEqual(bytes);
+    expect(await mate.query(current, {})).toMatchObject({ draft: null, final: null, changed: false });
 
     // Confirming again answers the same and reads nothing more.
     store().objects.clear();
@@ -97,6 +112,23 @@ describe("Tech League submission files", () => {
     expect(await upload(poster, png(1350, 1350))).toEqual(rejected(/4:5/));
     expect(await t.run(async (db) => (await db.select().from(leagueUploads)).filter((row) => row.status === "stored"))).toEqual([]);
     expect(await upload(poster, png(1080, 1350))).toEqual([undefined, "stored"]);
+  });
+
+  it("opens a legacy coded key through a temporary team copy, leaving the original available to staff", async () => {
+    const t = await setup();
+    const { captain, mate, teamId } = await team(t);
+    const key = "2026-27/K7M2Q9XA/proposal/legacy.pdf";
+    const bytes = pdf();
+    store().objects.set(key, { body: bytes, type: "application/pdf" });
+    const [args] = await t.run((db) => db.insert(leagueUploads).values({ ...proposal(), teamId, season: leagueSeason,
+      format: "pdf", key, status: "stored", createdBy: captain.id, createdAt: Date.now() }).returning({ uploadId: leagueUploads.id }));
+    const url = await mate.action(uploadDownload, args);
+    expect(url).not.toContain("K7M2Q9XA");
+    expect(new Uint8Array(await (await fetch(url)).arrayBuffer())).toEqual(bytes);
+    await purgeAll(t, store());
+    expect([...store().objects.keys()]).toEqual([key]);
+    const staff = await account(t, "owner@example.com");
+    expect(objectKey(await staff.action(uploadDownload, args))).toBe(key);
   });
 
   it("limits how many upload addresses a team gets in an hour", async () => {
