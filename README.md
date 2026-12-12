@@ -112,6 +112,10 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `DEPLOY_TARGET` | Deployment, API and worker units | Required host choice in target.env, either `staging` or `production` |
 | `NOTIFY_SOCKET` | Worker | Supplied by systemd for the worker's readiness notification |
 
+## Migration checks
+
+Run [the read comparator](tools/migration/README.md) against two isolated rehearsal copies with matching data.
+
 ## Deployment
 
 The [user units and deployment guide](deploy/README.md) cover #17. The timer builds a revision in its own
