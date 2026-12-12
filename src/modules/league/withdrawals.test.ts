@@ -6,23 +6,16 @@ import { decide, staffList } from "./decisions";
 import { describe, it, expect, setSystemTime } from "bun:test";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import type { ApiTest as Test } from "../../../test/api";
-import { testConfig } from "../../../test/config";
 import { leaguePaymentLog, leagueDocuments, leagueWithdrawals, accessLog, leagueTeamMembers, leagueTeams, leaguePayments } from "../../db/schema";
-import { jobHandlers } from "../../jobs/handlers";
 import { account, type Account } from "./teams.testing";
-import { fileTests, code, put } from "./files.testing";
+import { fileTests, code, put, purgeAll, objectKey } from "./files.testing";
 import { handOver, leave } from "./manage";
 import { withdrawalDownload } from "./downloads";
 import { current, request, confirm, cancel } from "./withdrawals";
 
 const { setup, store } = fileTests("2026-12-20T10:00:00+07:00");
 
-async function settle(t: Test) {
-  const config = testConfig({ ...store().env, LEAGUE_SUBMISSIONS_BUCKET: "league-submissions" });
-  for (const data of await t.sent("leagueDocuments.purge")) {
-    await jobHandlers["leagueDocuments.purge"]!({ db: t.database.db, config, signal: new AbortController().signal }, data);
-  }
-}
+const settle = (t: Test) => purgeAll(t, store());
 
 /** A team of a captain and two teammates: paid (so locked) unless `paid` is false. */
 async function team(t: Test, { tag = "a", paid = true } = {}) {
@@ -47,11 +40,12 @@ async function ask(who: Account, kind: "member" | "team", bytes = pdf()) {
   return { url, withdrawalId: withdrawalId as string };
 }
 describe("Tech League withdrawals", () => {
-  it("takes a member's signed statement under the team's code, and the request then waits for staff", async () => {
+  it("takes a member's signed statement without exposing the judging code, then waits for staff", async () => {
     const t = await setup();
     const { captain, bima, citra } = await team(t);
     const { url, withdrawalId } = await ask(bima, "member");
-    expect(decodeURIComponent(new URL(url).pathname)).toMatch(/^\/league-submissions\/2026-27\/K7M2Q9XA\/pengunduran\/anggota\/[0-9a-f-]{36}\.pdf$/);
+    expect(url).not.toContain("K7M2Q9XA");
+    await put(url, new Uint8Array(4096));
     // The one who asked sees the request and its file; teammates do not see a member's request.
     expect(await bima.query(current, {})).toMatchObject({ locked: true, captain: false, withdrawnAt: null, member: { id: withdrawalId, state: "waiting", own: true, file: { name: "pernyataan.pdf", size: 4096 } }, team: null });
     expect(await citra.query(current, {})).toMatchObject({ member: null, team: null });
@@ -60,8 +54,11 @@ describe("Tech League withdrawals", () => {
     expect(await t.run((db) => db.select().from(leagueTeamMembers))).toHaveLength(3);
     // One waiting request at a time, and only its owner opens the statement.
     expect(await code(bima.action(request, statement("member")))).toBe("OPEN");
-    expect(new URL(await bima.mutation(withdrawalDownload, { withdrawalId })).searchParams.get("X-Amz-Expires")).toBe("300");
-    expect(await code(captain.mutation(withdrawalDownload, { withdrawalId }))).toBe("NOT_FOUND");
+    const own = await bima.action(withdrawalDownload, { withdrawalId });
+    expect(own).not.toContain("K7M2Q9XA");
+    expect(new URL(own).searchParams.get("X-Amz-Expires")).toBe("300");
+    expect(new Uint8Array(await (await fetch(own)).arrayBuffer())).toEqual(pdf());
+    expect(await code(captain.action(withdrawalDownload, { withdrawalId }))).toBe("NOT_FOUND");
   });
 
   it("is for a locked team: the captain hands over first, only the captain withdraws the team, and an unregistered team just leaves", async () => {
@@ -96,13 +93,14 @@ describe("Tech League withdrawals", () => {
   it("lets the one who asked take a waiting request back, which deletes the statement", async () => {
     const t = await setup();
     const { captain, bima, citra } = await team(t);
-    const { url, withdrawalId } = await ask(captain, "team");
+    const { withdrawalId } = await ask(captain, "team");
+    const url = await captain.action(withdrawalDownload, { withdrawalId });
     // Every member sees that the team asked to withdraw, and who asked; the file is the captain's.
     expect(await citra.query(current, {})).toMatchObject({ team: { state: "waiting", own: false, file: null, by: "Nama kapten-a" } });
     expect(await code(bima.mutation(cancel, { withdrawalId }))).toBe("NOT_FOUND");
     await captain.mutation(cancel, { withdrawalId });
     await settle(t);
-    expect(store().objects.has(decodeURIComponent(new URL(url).pathname.slice("/league-submissions/".length)))).toBe(false);
+    expect(store().objects.has(objectKey(url))).toBe(false);
     expect(await captain.query(current, {})).toMatchObject({ team: null });
     // Taken back, the captain may ask again.
     await ask(captain, "team");
@@ -132,10 +130,12 @@ describe("Withdrawal decisions", () => {
     expect(await code(captain.query(staffList, allRequests))).not.toBe("OK");
     expect(await code(citra.mutation(decide, { withdrawalId, decision: "confirmed" }))).not.toBe("OK");
     expect((await owner.query(staffList, allRequests)).rows).toMatchObject([{ id: withdrawalId, kind: "member", state: "waiting", member: "Nama bima-a", team: { name: "Tim a", code: "K7M2Q9XA", paid: true, members: 3 } }]);
-    expect(new URL(await owner.mutation(withdrawalDownload, { withdrawalId })).searchParams.get("response-content-disposition")).toContain("K7M2Q9XA_PENGUNDURAN-ANGGOTA_Nama-bima-a.pdf");
+    expect(new URL(await owner.action(withdrawalDownload, { withdrawalId })).searchParams.get("response-content-disposition")).toContain("K7M2Q9XA_PENGUNDURAN-ANGGOTA_Nama-bima-a.pdf");
     await owner.mutation(decide, { withdrawalId, decision: "confirmed" });
     await settle(t);
     // Bima is out, the documents went with them, and the team keeps its captain.
+    const retained = await bima.action(withdrawalDownload, { withdrawalId });
+    expect(new Uint8Array(await (await fetch(retained)).arrayBuffer())).toEqual(pdf());
     expect((await t.run((db) => db.select().from(leagueTeamMembers))).map((row) => row.ownerId).sort()).toEqual([captain.id, citra.id].sort());
     expect(await t.run((db) => db.select().from(leagueDocuments))).toEqual([]);
     expect(await t.sent("leagueDocuments.purge")).toContainEqual({ trigger: "job", keys: [`2026-27/K7M2Q9XA/dokumen/${bima.id}/pelajar/x.jpg`] });
@@ -299,9 +299,10 @@ describe("a captain's request to remove a member of a registered team (#672, D28
     expect((await bima.query(current, {}))!.removals).toEqual([]);
 
     const again = await askRemoval(captain, await rowOf(t, citra.id));
+    const copy = await captain.action(withdrawalDownload, { withdrawalId: again.withdrawalId });
     await captain.mutation(cancel, { withdrawalId: again.withdrawalId });
     await settle(t);
-    expect(store().objects.has(decodeURIComponent(new URL(again.url).pathname.slice("/league-submissions/".length)))).toBe(false);
+    expect(store().objects.has(objectKey(copy))).toBe(false);
   });
 
   it("is for registered teams only, waits on a member's own request, and goes stale when the member or the captain changes", async () => {

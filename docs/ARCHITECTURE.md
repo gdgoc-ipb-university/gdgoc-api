@@ -126,7 +126,9 @@ with the version that was open. Identical retries return the same receipt.
 Registration documents use `/leagueDocuments`. Reviewers accept them or ask for a replacement with a reason.
 Statements for withdrawals and removals use `/leagueWithdrawals`. Each staff queue has its own review
 permission. The API publishes query names to `staff:documents`, `staff:withdrawals` and the team's topic
-inside the transaction. The worker deletes superseded objects through `leagueDocuments.purge`.
+inside the transaction. Browser PUTs write only to temporary objects. The API saves the verified bytes
+under a new private key; reusing a PUT cannot change accepted files. The worker deletes superseded files,
+temporary objects and abandoned verification copies through `leagueDocuments.purge`.
 
 ## Live updates
 
