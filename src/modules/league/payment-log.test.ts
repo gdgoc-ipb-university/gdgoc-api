@@ -1,3 +1,7 @@
+import { noLogFilters } from "../../../packages/shared/src/lib/league-payment-log";
+import { scanCap, teams, events as eventList, timeline } from "./payment-reads";
+import { summary } from "./staff";
+import { account } from "./teams.testing";
 import { beforeEach, describe, expect, it, setSystemTime } from "bun:test";
 import { eq } from "drizzle-orm";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
@@ -119,5 +123,139 @@ describe("rebuilding the payment log (#838)", () => {
   it("keeps only a VA number's first and last four digits", () => {
     expect(maskVa("8808 1234 5678 9012")).toBe("8808••••••••9012");
     expect(maskVa("12345")).toBe("••••2345");
+  });
+});
+
+/**
+ * Five teams and a webhook no attempt knows, rebuilt into the log. Latest activity first: hujan paid by VA BNI, kabut's
+ * attempt expired but it withdrew, angin's expired, badai's failed on a mismatch, petir only pressed "Daftar".
+ */
+async function season(t: Test) {
+  const hujan = await team(t, "hujan", [{ status: "paid", paymentTransactionId: "tx-h", method: "va", bank: "bni", vaNumber: "8808123456789012", paidAt: now - 2 * minute, checkedAt: now - minute, confirmedVia: "webhook" }]);
+  const kabut = await team(t, "kabut", [{ status: "expired", paymentTransactionId: "tx-k", expiresAt: now - 5 * minute, checkedAt: now - 3 * minute }], { withdrawn: true });
+  const angin = await team(t, "angin", [{ status: "expired", reference: "TL-ANGIN-7Q2X", paymentTransactionId: "tx-a", expiresAt: now - 5 * minute, checkedAt: now - 4 * minute }]);
+  const badai = await team(t, "badai", [{ status: "failed", paymentTransactionId: "tx-b", error: "Ngonlenin mencatat lunas Rp69.000, bukan Rp71.281." }]);
+  const petir = await team(t, "petir");
+  // Captains are accounts, so a search by email reads theirs.
+  for (const [name, { teamId }] of Object.entries({ hujan, kabut, angin, badai, petir })) {
+    const captain = await account(t, `kapten.${name}@example.com`);
+    await t.run((db) => db.update(leagueTeams).set({ captainId: captain.id }).where(eq(leagueTeams.id, teamId)));
+  }
+  await t.run(async (db) => {
+    await db.insert(leaguePaymentEvents).values({ paymentTransactionId: "tx-lost", receivedAt: now - 30 * minute, outcome: "unmatched", amount: 69000 });
+  });
+  await backfill(t);
+  return { hujan, kabut, angin, badai, petir, owner: await account(t, "owner@example.com") };
+}
+const list = (filters: Partial<typeof noLogFilters> = {}, page = 1, pageSize = 25) => ({ ...noLogFilters, ...filters, page, pageSize });
+
+describe("the payment log for staff (#838)", () => {
+
+  it("groups the log by team, latest first, with each team's status, problems and the counts", async () => {
+    const t = await setup();
+    const { owner, hujan, badai } = await season(t);
+    const grouped = await owner.query(teams, list());
+    expect(grouped.rows.map((row) => row.code)).toEqual(["HUJAN", "KABUT", "ANGIN", "BADAI", "PETIR"]);
+    expect(grouped.rows[0]).toMatchObject({ teamId: hujan.teamId, status: "paid", attempts: 1, events: 4, amount: 71281, problems: [], lastKind: "paid", matches: null });
+    expect(grouped.rows.find((row) => row.teamId === badai.teamId)).toMatchObject({ status: "failed", problems: ["mismatch", "failed"], amount: 69000 });
+    expect(grouped.rows.map((row) => row.problems)).toEqual([[], [], ["expired"], ["mismatch", "failed"], []]);
+    expect(grouped.rows.find((row) => row.code === "KABUT")).toMatchObject({ status: "expired", withdrawn: true });
+    expect(grouped.counts).toEqual({ all: 5, paid: 1, waiting: 0, expired: 2, failed: 1, none: 1 });
+    expect(grouped).toMatchObject({ problems: 2, totals: { teams: 5, events: 18, unmatched: 1 }, total: 5, pageCount: 1, capped: false });
+    // Semua kejadian counts the same teams for its tabs, whatever status it shows, and the staff page's tab the same events.
+    expect(await owner.query(eventList, list({ status: "paid" }))).toMatchObject({ counts: grouped.counts, problems: 2 });
+    expect((await owner.query(summary, {})).payments.log).toBe(18);
+
+    expect((await owner.query(teams, list({ status: "expired" }))).rows.map((row) => row.code)).toEqual(["KABUT", "ANGIN"]);
+    expect((await owner.query(teams, list({ problems: "only" }))).rows.map((row) => row.code)).toEqual(["ANGIN", "BADAI"]);
+    // A page past the last shows the last; the size is kept within bounds.
+    const paged = await owner.query(teams, list({}, 9, 2));
+    expect(paged).toMatchObject({ page: 3, pageCount: 3, total: 5 });
+    expect(paged.rows.map((row) => row.code)).toEqual(["PETIR"]);
+    expect((await owner.query(teams, list({}, 1, 1000))).pageSize).toBe(100);
+  });
+
+  it("finds a team by name, code, captain's email, our reference or Ngonlenin's id, and by what happened when", async () => {
+    const t = await setup();
+    const { owner } = await season(t);
+    const codes = async (filters: Partial<typeof noLogFilters>) => (await owner.query(teams, list(filters))).rows.map((row) => row.code);
+    expect(await codes({ search: "Bada" })).toEqual(["BADAI"]);
+    expect(await codes({ search: "kapten.hujan@" })).toEqual(["HUJAN"]);
+    expect(await codes({ search: "tl-angin-7q2x" })).toEqual(["ANGIN"]);
+    expect(await codes({ search: "tx-b" })).toEqual(["BADAI"]);
+    expect(await codes({ search: "tidak ada" })).toEqual([]);
+    expect(await codes({ kind: "expired" })).toEqual(["KABUT", "ANGIN"]);
+    expect(await codes({ method: "va:bni" })).toEqual(["HUJAN"]);
+    expect(await codes({ method: "va:bri" })).toEqual([]);
+    expect(await codes({ wave: "early", status: "none" })).toEqual(["PETIR"]);
+    expect(await codes({ track: "uiux" })).toEqual([]);
+    expect(await codes({ track: "software", search: "hujan" })).toEqual(["HUJAN"]);
+    // Only the locks happened yesterday (WIB); today's events are everyone else's.
+    const yesterday = new Date(now - day + 7 * 3_600_000).toISOString().slice(0, 10);
+    const today = new Date(now + 7 * 3_600_000).toISOString().slice(0, 10);
+    const byDay = await owner.query(teams, list({ from: today, to: today }));
+    expect(byDay.rows.map((row) => [row.code, row.matches])).toEqual([["HUJAN", 1], ["KABUT", 1], ["ANGIN", 1]]);
+    expect((await owner.query(teams, list({ kind: "locked", from: yesterday, to: yesterday }))).total).toBe(5);
+  });
+
+  it("lists every event newest first, a page at a time, from either end of the log", async () => {
+    const t = await setup();
+    const { owner } = await season(t);
+    const all = await owner.query(eventList, list({}, 1, 100));
+    expect(all).toMatchObject({ total: 18, pageCount: 1, capped: false });
+    expect(all.rows.map((row) => row.at)).toEqual([...all.rows.map((row) => row.at)].sort((a, b) => b - a));
+    expect(all.rows[0]).toMatchObject({ kind: "paid", team: { code: "HUJAN", name: "hujan" }, method: "va", bank: "bni", transactionId: "tx-h", rebuilt: true });
+    expect(all.rows.find((row) => row.kind === "created" && row.bank === "bni")).toMatchObject({ vaNumber: "8808••••••••9012" });
+    // Pages of five read the same events whether from the newest end or the oldest.
+    const pages = await Promise.all([1, 2, 3, 4].map((page) => owner.query(eventList, list({}, page, 5))));
+    expect(pages.flatMap((page) => page.rows.map((row) => row.id))).toEqual(all.rows.map((row) => row.id));
+    const locks = await owner.query(eventList, list({ kind: "locked" }, 2, 3));
+    expect(locks).toMatchObject({ total: 5, page: 2, pageCount: 2 });
+    expect(locks.rows.every((row) => row.kind === "locked" && row.actor === "captain")).toBe(true);
+  });
+
+  it("keeps the events that need a person, those of the teams found, and the webhook a search names", async () => {
+    const t = await setup();
+    const { owner } = await season(t);
+    const events = async (filters: Partial<typeof noLogFilters>) => (await owner.query(eventList, list(filters))).rows.map((row) => [row.team?.code ?? null, row.kind, row.problem]);
+    expect(await events({ problems: "only" })).toEqual([["ANGIN", "expired", "expired"], [null, "webhook", "unmatched"], ["BADAI", "failed", "mismatch"]]);
+    expect(await events({ search: "tx-lost" })).toEqual([[null, "webhook", "unmatched"]]);
+    expect(await events({ search: "tx-lost", status: "all", wave: "early" })).toEqual([]);
+    expect(await events({ status: "paid", kind: "created" })).toEqual([["HUJAN", "created", null]]);
+    expect(await events({ method: "qris", kind: "expired" })).toEqual([["KABUT", "expired", null], ["ANGIN", "expired", "expired"]]);
+    expect((await events({ search: "petir" }))).toEqual([["PETIR", "locked", null]]);
+  });
+
+  it("says when a filter met more events than one load reads", async () => {
+    const t = await setup();
+    const { owner, petir } = await season(t);
+    await t.run(async (db) => {
+      for (let index = 0; index <= scanCap; index++) {
+        await db.insert(leaguePaymentLog).values({ season: leagueSeason, teamId: petir.teamId, kind: "claimed", at: now + index, actor: "captain", source: "captain", method: "va", rebuilt: false });
+      }
+    });
+    const read = await owner.query(eventList, list({ method: "qris" }));
+    expect(read).toMatchObject({ capped: true, total: 0 });
+    // The plain list reads only its page, so it is never cut short.
+    expect(await owner.query(eventList, list({ kind: "claimed" }, 1, 10))).toMatchObject({ capped: false });
+  });
+
+  it("shows one team's timeline a page at a time", async () => {
+    const t = await setup();
+    const { owner, angin } = await season(t);
+    const first = await owner.query(timeline, { teamId: angin.teamId, page: 1, pageSize: 3 });
+    expect(first).toMatchObject({ total: 4, pageCount: 2 });
+    expect(first.rows.map((row) => [row.kind, row.problem])).toEqual([["expired", "expired"], ["created", null], ["claimed", null]]);
+    expect((await owner.query(timeline, { teamId: angin.teamId, page: 2, pageSize: 3 })).rows.map((row) => row.kind)).toEqual(["locked"]);
+  });
+
+  it("is refused without league.view", async () => {
+    const t = await setup();
+    const { angin } = await season(t);
+    const member = await account(t, "anggota@example.com");
+    await expect(member.query(teams, list())).rejects.toThrow();
+    await expect(member.query(eventList, list())).rejects.toThrow();
+    await expect(member.query(timeline, { teamId: angin.teamId, page: 1, pageSize: 10 })).rejects.toThrow();
+    await expect(t.query(teams, list())).rejects.toThrow();
   });
 });
