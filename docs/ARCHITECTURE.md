@@ -206,3 +206,5 @@ refetches the named queries only. Pending payments poll every five seconds while
 The last unmount cancels polling and reconnect timers and closes the tab's socket.
 
 Staff with `gogo.manage` can inspect the sync status and manage facts and rules under `/gogo`. Editing requires the version the form opened with. A stale edit returns `CHANGED`.
+
+The first `/gogo/saveChannel` makes the dashboard settings authoritative. `/gogo/resetChannels` returns control to the bot environment. `/gogo/activity` reports counts for the last 7, 14 or 30 WIB days.
