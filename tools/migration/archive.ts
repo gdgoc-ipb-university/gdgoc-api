@@ -76,7 +76,7 @@ export class Snapshot {
   }
 
   async *documents(table: string) {
-    if (!this.tables.includes(table) || table.endsWith("_tables")) throw new Error("Unknown document table");
+    if (!this.tables.includes(table) || table === "_tables" || table === component + "_tables") throw new Error("Unknown document table");
     for await (const row of this.lines(table)) {
       if (typeof row._id !== "string" || !/^[a-zA-Z0-9_-]+$/.test(row._id) || !Number.isFinite(row._creationTime)) {
         throw new Error(`Invalid system fields in ${table}`);

@@ -40,9 +40,10 @@ it("plans inserts, updates, deletes, component data and verified storage both wa
 
 it("keeps target-only changes, recognizes convergence and reports simultaneous edits and deletions", async () => {
   const original = [doc("keep"), doc("deleted"), doc("conflict"), doc("same")];
-  const base = await fixture.archive({ items: original });
-  const incoming = await fixture.archive({ items: [doc("keep"), doc("conflict", { x: 2 }), doc("same", { x: 1 })] });
-  const current = await fixture.archive({ items: [doc("keep", { x: 1 }), doc("deleted", { x: 2 }), doc("conflict", { y: 1 }), doc("same", { x: 1 })] });
+  const snapshot = (items: object[]) => fixture.archive({ [component + "user"]: [], items });
+  const base = await snapshot(original);
+  const incoming = await snapshot([doc("keep"), doc("conflict", { x: 2 }), doc("same", { x: 1 })]);
+  const current = await snapshot([doc("keep", { x: 1 }), doc("deleted", { x: 2 }), doc("conflict", { y: 1 }), doc("same", { x: 1 })]);
   const output = fixture.root + "/plan";
   expect(await plan(base, incoming, current, output, () => {})).toBe(2);
   const rows = (await Bun.file(output).text()).trim().split("\n").map((line) => JSON.parse(line));
@@ -53,11 +54,24 @@ it("keeps target-only changes, recognizes convergence and reports simultaneous e
   expect([...changes(map, map, map)]).toEqual([]);
 });
 
+it("includes ordinary tables whose names end like the system manifest", async () => {
+  const base = await fixture.archive({ [component + "user"]: [], audit_tables: [] });
+  const source = await fixture.archive({ [component + "user"]: [], audit_tables: [doc("added")] });
+  const output = fixture.root + "/audit";
+  await plan(base, source, base, output, () => {});
+  expect(JSON.parse((await Bun.file(output).text()).split("\n")[0]!)).toMatchObject({
+    table: "audit_tables", id: "added", operation: "insert",
+  });
+});
+
 it("rejects partial, ambiguous or damaged inputs without writing a completed plan", async () => {
-  const base = await fixture.archive({ items: [] });
+  const tables = { [component + "user"]: [], items: [] };
+  const base = await fixture.archive(tables);
   const missing = await fixture.archive({});
   await expect(plan(base, missing, base, fixture.root + "/missing")).rejects.toThrow("inventories");
-  const corrupt = await fixture.archive({ items: [], _storage: [file("blob", "expected")] }, { "_storage/blob": "altered" });
+  await expect(plan(missing, missing, missing, fixture.root + "/no-auth")).rejects.toThrow("Better Auth");
+  expect(await Bun.file(fixture.root + "/no-auth").exists()).toBe(false);
+  const corrupt = await fixture.archive({ ...tables, _storage: [file("blob", "expected")] }, { "_storage/blob": "altered" });
   const bad = fixture.root + "/corrupt";
   await expect(plan(base, corrupt, base, bad, () => {})).rejects.toThrow("verification");
   expect(await Bun.file(bad).text()).not.toContain("complete");
