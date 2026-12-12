@@ -24,10 +24,15 @@ afterEach(async () => { await database.drop(); });
 
 async function world() {
   const { db } = database;
-  const fake = { down: false, calls: [] as { url: string; body: unknown }[] };
+  const fake = { down: false, stalled: false, calls: [] as { url: string; body: unknown }[] };
   const voyage = (async (url: RequestInfo | URL, init: RequestInit) => {
     const body = JSON.parse(String(init.body));
     fake.calls.push({ url: String(url), body });
+    if (fake.stalled) {
+      const { promise, reject } = Promise.withResolvers<Response>();
+      init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+      return promise;
+    }
     if (fake.down) return new Response("down", { status: 503 });
     return Response.json({ data: body.input.map((text: string, index: number) => ({ index, embedding: vectorFor(text) })) });
   }) as typeof fetch;
@@ -103,6 +108,14 @@ describe("POST /bot/v1/memory/search", () => {
     const body = await (await search({ query: "Jumat", limit: 10 })).json() as SearchResult;
     expect(body.matches.map((match) => match.text)).toEqual(["Komunitas sepakat ngoding bareng tiap Jumat sore di perpustakaan"]);
   });
+
+  it("answers with words before the bot's five-second deadline when embeddings stall", async () => {
+    const { search, fake, ids } = await world();
+    fake.stalled = true;
+    const body = await (await search({ query: "imphnen" })).json() as SearchResult;
+    expect(body.meaning).toBe(false);
+    expect(body.matches).toMatchObject([{ id: ids.taught, match: "words" }]);
+  }, 5_000);
 
   it("falls back to words when Voyage is down or unset, and logs no query text", async () => {
     const { search, fake, ids, config } = await world();

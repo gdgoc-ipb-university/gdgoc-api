@@ -73,7 +73,9 @@ async function search(deps: FunctionDeps, request: Request, fetchImpl: typeof fe
   let byMeaning = false;
   if (key) {
     try {
-      const [vector] = await embed([parsed.query], "query", key, fetchImpl);
+      // The bot gives the whole request five seconds. Leave room for SQL and the words-only fallback.
+      const queryFetch = ((url, init) => fetchImpl(url, { ...init, signal: AbortSignal.timeout(3_000) })) as typeof fetch;
+      const [vector] = await embed([parsed.query], "query", key, queryFetch);
       meaning = await runQuery(deps, null, nearest, { vector });
       byMeaning = true;
     } catch (error) {
