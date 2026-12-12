@@ -6,6 +6,7 @@ import { testConfig } from "../../../test/config";
 import { type FakeBucket, fakeBucket } from "../../../test/r2";
 import { authUser } from "../../db/schema/auth";
 import { accessLog, memberProfiles, roleAssignments, roles } from "../../db/schema/members";
+import { cleanupUploads } from "../programs/assignment-jobs";
 import { photoUrl, purgePhotos, remove, removeFor, set, uploadUrl } from "./photos";
 
 // convex/photos.test.ts, against a stand-in R2 bucket (test/r2.ts). The cases through the member card come with the
@@ -84,6 +85,27 @@ async function purged() {
 const profileOf = (ownerId: string) => t.run(async (tx) => (await tx.select().from(memberProfiles).where(eq(memberProfiles.ownerId, ownerId)))[0]!);
 
 describe("profile photos", () => {
+  it("sweeps abandoned photo uploads and rechecks claims before deleting", async () => {
+    const { member } = await world();
+    const kept = await upload(member);
+    const send = async () => {
+      const body = png(800, 800);
+      const { key, url } = await member.mutation(uploadUrl, { type: "image/png", size: body.length });
+      expect((await fetch(url, { method: "PUT", headers: { "content-type": "image/png" }, body })).ok).toBe(true);
+      return key;
+    };
+    const stray = await send();
+    const late = await send();
+    for (const data of await t.sent("assignments.cleanupUploads")) await t.mutation(cleanupUploads, { key: String(data.key) });
+    expect((await t.sent("photos.purge")).length).toBe(2);
+    expect(bucket.objects.has(kept.key)).toBe(true);
+    await member.action(set, { key: late });
+    await purged();
+    expect(bucket.objects.has(stray)).toBe(false);
+    expect(bucket.objects.has(late)).toBe(true);
+    expect(bucket.objects.has(kept.key)).toBe(false);
+  });
+
   it("puts an upload ahead of the Google photo, and replacing it deletes the old file", async () => {
     const { member } = await world();
     expect(await photoUrl(config(), await profileOf(member.id), google)).toBe(google);

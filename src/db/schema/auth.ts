@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { bigint, boolean, index, integer, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 
 // Better Auth's own tables (#3), in the shape its Drizzle adapter expects, with the fields and indexes of the Convex
@@ -53,6 +54,8 @@ export const authAccount = pgTable("auth_account", {
   // One account per provider identity. Better Auth checks it before linking, but two members linking the same Discord
   // account at once both pass that check; this settles the race in Postgres (#3). The component held no duplicates.
   uniqueIndex("auth_account_provider_id_account_id").on(t.providerId, t.accountId),
+  // Two concurrent Discord callbacks for different identities must not leave one owner with two linked accounts.
+  uniqueIndex("auth_account_discord_owner").on(t.userId).where(sql`${t.providerId} = 'discord'`),
   index("auth_account_provider_id_user_id").on(t.providerId, t.userId),
   index("auth_account_user_id").on(t.userId),
 ]);
