@@ -122,6 +122,20 @@ it("unlinks on either path, keeps Google and ignores joins and callbacks for a r
   expect(await linkRow(user.id)).toBeUndefined();
 });
 
+it("does not add someone who unlinks while Discord identifies their account", async () => {
+  const user = await account(t, "anggota@example.com");
+  await link(user.id);
+  const calls: string[] = [];
+  spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL) => {
+    calls.push(new URL(String(input)).pathname);
+    await user.mutation(unlink, {});
+    return Response.json({ id: "111", username: "temanuji" });
+  }) as typeof fetch);
+  await run();
+  expect(calls).toEqual(["/api/v10/users/@me"]);
+  expect(await linkRow(user.id)).toBeUndefined();
+});
+
 it("deletes the link and both provider accounts with the user and keeps the counts", async () => {
   const owner = await account(t, "owner@example.com"), user = await account(t, "anggota@example.com");
   await (await auth().$context).internalAdapter.linkAccount({ userId: user.id, providerId: "google", accountId: "g" });
