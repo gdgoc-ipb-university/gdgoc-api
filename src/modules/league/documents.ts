@@ -4,11 +4,13 @@ import { leagueDocuments as records, leagueTeamMembers, leagueTeams } from "../.
 import { action, mutation, query, type MutationCtx } from "../../functions";
 import type { JobCtx } from "../../jobs/handlers";
 import { participantAccess } from "../access/permissions";
+import { exactStorageKey } from "../members/photos";
 import { profileName } from "./file-context";
 import { myTeam } from "./manage";
 import { documentsOf, storedDocuments } from "./mine";
 import { membersOf, membershipOf, notifyTeam, notify } from "./teams";
 import { readBack } from "./uploads";
+import { copyArg, keepCopy, temporaryKey } from "./objects";
 import { fail, isRegistered } from "./writer";
 import { documentKind, documentLimits, documentsClosed, documentsWindow, leagueDocuments } from "../../../packages/shared/src/lib/league-document";
 import { fileFormats, fileProblem, formatOf, signedUrlSeconds, type FileFormat } from "../../../packages/shared/src/lib/league-submission";
@@ -17,7 +19,7 @@ import { presign } from "../../../packages/shared/src/lib/s3-sign";
 
 export async function notifyDocuments(ctx: MutationCtx, teamId: string) {
   await notifyTeam(ctx, teamId, ["leagueDocuments.current", "leagueSubmissions.current"]);
-  await notify(ctx, "staff:documents", ["leagueDocuments.reviewTeams", "leagueDocuments.reviewTeam", "leagueStaff.summary"]);
+  await notify(ctx, "staff:documents", ["leagueDocuments.reviewTeams", "leagueDocuments.reviewTeam", "leagueStaff.teams", "leagueStaff.summary"]);
 }
 
 const notReady = "Unggahan berkas belum siap. Coba lagi nanti.";
@@ -108,7 +110,7 @@ export const claim = mutation({
       .where(and(eq(records.teamId, team.id), gt(records.createdAt, now - documentLimits.windowMs)));
     if (recent.total >= documentLimits.uploadsPerHour) fail("RATE_LIMITED", "Timmu terlalu sering mengunggah. Coba lagi sebentar lagi.");
     const format = formatOf(kind, args.type)!;
-    const key = `${leagueSeason.replace(/\W+/g, "-")}/${team.code}/dokumen/${member.id}/${kind.key}/${crypto.randomUUID()}.${fileFormats[format].extension}`;
+    const key = await temporaryKey(ctx, "incoming");
     const name = Array.from(args.name).filter((ch) => ch.charCodeAt(0) >= 32).join("").trim().slice(0, 200) || `${kind.key}.${fileFormats[format].extension}`;
     const [{ documentId }] = await ctx.db.insert(records).values({
       teamId: team.id, season: leagueSeason, ownerId: member.ownerId, kind: kind.key, format, key, name, type: args.type, size: args.size, status: "pending", createdBy: user.id, createdAt: now,
@@ -156,19 +158,19 @@ export const confirm = action({
     if (upload.status !== "pending") return upload.status === "rejected" ? { error: "Berkas ini ditolak. Unggah ulang." } : {};
     const config = ctx.config.leagueBucket;
     if (!config) fail("UPLOADS_OFF", notReady);
-    return ctx.runMutation(settle, { documentId, ...(await readBack(config, kindOf(upload.kind), upload)) });
+    return ctx.runMutation(settle, { documentId, ...(await readBack(ctx, config, kindOf(upload.kind), upload)) });
   },
 });
 
 /** Records what `confirm` found. A stored file takes the place of the member's document of that kind, by the captain, inside the window. */
 export const settle = mutation({
   internal: true,
-  args: t.Object({ documentId: t.String(), size: t.Optional(t.Number()), sha256: t.Optional(t.String()), error: t.Optional(t.String()) }),
-  handler: async (ctx, { documentId, size, sha256, error }): Promise<{ error?: string }> => {
+  args: t.Object({ documentId: t.String(), copy: copyArg, size: t.Optional(t.Number()), sha256: t.Optional(t.String()), error: t.Optional(t.String()) }),
+  handler: async (ctx, { documentId, copy, size, sha256, error }): Promise<{ error?: string }> => {
     const [document] = await ctx.db.select().from(records).where(eq(records.id, documentId));
     if (!document || document.status !== "pending") return document?.status === "rejected" || !document ? { error: error ?? "Berkas ini ditolak. Unggah ulang." } : {};
     const now = Date.now();
-    if (error || size === undefined || !sha256) {
+    if (error || size === undefined || !sha256 || !copy) {
       await ctx.db.update(records).set({ status: "rejected", error: error ?? "Tidak terbaca.", checkedAt: now }).where(eq(records.id, documentId));
       return { error: error ?? "Berkas ini tidak terbaca. Unggah ulang." };
     }
@@ -182,7 +184,8 @@ export const settle = mutation({
       await ctx.db.update(records).set({ status: "replaced", review: null }).where(eq(records.id, old.id));
       await ctx.scheduler.runAfter(0, "leagueDocuments.purge", { keys: [old.key] });
     }
-    await ctx.db.update(records).set({ status: "stored", size, sha256, checkedAt: now, review: "waiting" }).where(eq(records.id, documentId));
+    const key = await keepCopy(ctx, copy);
+    await ctx.db.update(records).set({ status: "stored", key, size, sha256, checkedAt: now, review: "waiting" }).where(eq(records.id, documentId));
     await notifyDocuments(ctx, team.id);
     return {};
   },
@@ -215,9 +218,10 @@ export const remove = mutation({
 // pg-boss retries transient failures. DELETE is safe to repeat if an earlier key already went away.
 export async function purgeDocuments({ config, signal }: JobCtx, data: Record<string, unknown>) {
   const bucket = config.leagueBucket;
-  if (!bucket || !Array.isArray(data.keys)) return;
+  if (!Array.isArray(data.keys)) throw new Error("Missing league object keys");
   for (const key of data.keys) {
-    if (typeof key !== "string") continue;
+    if (typeof key !== "string" || !exactStorageKey(key)) throw new Error("Invalid league object key");
+    if (!bucket) throw new Error("LEAGUE_SUBMISSIONS_BUCKET is not configured for the league purge");
     const url = await presign(bucket, { method: "DELETE", key, expiresIn: 60, now: Date.now() });
     const response = await fetch(url, { method: "DELETE", signal });
     if (!response.ok && response.status !== 404) throw new Error(`R2 answered ${response.status} deleting a document`);
