@@ -262,7 +262,7 @@ it("lets reviewers accept a document or ask for it again with a reason, oldest f
   expect(await granted.query(viewer, {})).toMatchObject({ role: "member", permissions: expect.arrayContaining(["league.documents.review"]) });
   const { rows: teams } = await granted.query(reviewTeams, waiting);
   expect(teams.map((row) => [row.name, row.documents.waiting, row.paid])).toEqual([["Tim a", 2, true]]);
-  expect((await granted.query(reviewTeam, { code: teams[0].code }))!.members[1].documents.map((item) => item.file?._id ?? null)).toEqual([first.documentId, null, second.documentId]);
+  expect((await granted.query(reviewTeam, { code: teams[0].code }))!.members[1].documents.map((item) => item.file?.id ?? null)).toEqual([first.documentId, null, second.documentId]);
   await granted.mutation(decide, { documentId: first.documentId, decision: "accepted" });
   expect(await code(granted.mutation(decide, { documentId: second.documentId, decision: "again", reason: "  " }))).toBe("VALIDATION");
   await granted.mutation(decide, { documentId: second.documentId, decision: "again", reason: " Tangkapan layarnya   terpotong. " });

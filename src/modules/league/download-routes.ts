@@ -7,7 +7,10 @@ import { current, save, staffSubmissions } from "./submissions";
 import * as documents from "./documents";
 import * as review from "./review";
 import * as withdrawals from "./withdrawals";
+import * as decisions from "./decisions";
 export const downloadRoutes = (deps: RouteDeps) => new Elysia()
+  .post("/leagueWithdrawals/staffList", serve(deps, decisions.staffList), { body: decisions.staffList.args, detail: { tags: ["League"] } })
+  .post("/leagueWithdrawals/decide", serve(deps, decisions.decide), { body: decisions.decide.args, detail: { tags: ["League"] } })
   .post("/leagueWithdrawals/current", serve(deps, withdrawals.current), { body: withdrawals.current.args, detail: { tags: ["League"] } })
   .post("/leagueWithdrawals/request", serve(deps, withdrawals.request), { body: withdrawals.request.args, detail: { tags: ["League"] } })
   .post("/leagueWithdrawals/confirm", serve(deps, withdrawals.confirm), { body: withdrawals.confirm.args, detail: { tags: ["League"] } })

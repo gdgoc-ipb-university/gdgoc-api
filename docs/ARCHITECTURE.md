@@ -120,7 +120,13 @@ through `/league/importRegistrations`, which looks up the current captains again
 
 For submitted works, the captain gets a signed PUT from `/leagueUploads/request` and calls
 `/leagueUploads/confirm` after the upload. The API verifies the bytes and records the hash. The work
-remains unsubmitted until the captain saves it. The existing audited download serves the team and staff.
+remains unsubmitted until the captain saves it. The existing audited download serves the team and staff. The captain submits the whole form to `/leagueSubmissions/save`
+with the version that was open. Identical retries return the same receipt.
+
+Registration documents use `/leagueDocuments`. Reviewers accept them or ask for a replacement with a reason.
+Statements for withdrawals and removals use `/leagueWithdrawals`. Each staff queue has its own review
+permission. The API publishes query names to `staff:documents`, `staff:withdrawals` and the team's topic
+inside the transaction. The worker deletes superseded objects through `leagueDocuments.purge`.
 
 ## Live updates
 

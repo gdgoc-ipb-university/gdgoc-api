@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { serializeSignedCookie } from "better-call";
 import type { PgBoss } from "pg-boss";
 import { leagueSeason } from "../packages/shared/src/lib/league-team";
-import { leagueDocuments, leagueTeams, leagueTeamMembers } from "./db/schema/league";
+import { leagueWithdrawals, leagueDocuments, leagueTeams, leagueTeamMembers } from "./db/schema/league";
 import { chapterPeriod } from "../packages/shared/src/lib/chapter";
 import { normalizePermissions, permissions, type Permission } from "../packages/shared/src/lib/permissions";
 import { testConfig } from "../test/config";
@@ -30,6 +30,8 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "leagueDocuments.reviewTeam": ["league.documents.review"],
   "leagueDocuments.decide": ["league.documents.review"],
   "leagueDocuments.acceptMember": ["league.documents.review"],
+  "leagueWithdrawals.staffList": ["league.withdrawals.review"],
+  "leagueWithdrawals.decide": ["league.withdrawals.review"],
   "leagueStaff.teams": ["league.view"],
   "leagueStaff.summary": ["league.view"],
   "leagueStaff.exportTeams": ["league.view"],
@@ -169,6 +171,15 @@ async function documentMember() {
   return { teamId, ownerId };
 }
 
+async function withdrawalDecision() {
+  const { teamId, ownerId } = await documentMember();
+  const [{ id: withdrawalId }] = await database.db.insert(leagueWithdrawals).values({
+    teamId, ownerId, season: leagueSeason, kind: "team", key: "test", name: "statement.pdf",
+    size: 2048, state: "waiting", createdAt: 1,
+  }).returning({ id: leagueWithdrawals.id });
+  return { withdrawalId, decision: "refused", reason: "Statement incomplete" };
+}
+
 async function documentDecision() {
   const { teamId, ownerId } = await documentMember();
   const [{ id: documentId }] = await database.db.insert(leagueDocuments).values({
@@ -259,6 +270,8 @@ const ARGS: Record<string, () => Promise<object>> = {
   "leagueDocuments.reviewTeam": async () => ({ code: "NO-TEAM" }),
   "leagueDocuments.decide": async () => (await documentDecision()),
   "leagueDocuments.acceptMember": async () => (await documentMember()),
+  "leagueWithdrawals.staffList": async () => ({ search: "", state: "all", page: 1, pageSize: 25 }),
+  "leagueWithdrawals.decide": async () => (await withdrawalDecision()),
   "leagueStaff.teams": async () => ({ search: "", track: "all", standing: "all", registration: "all", page: 1, pageSize: 20 }),
   "leagueStaff.summary": async () => ({}),
   "leagueStaff.exportTeams": async () => ({}),
