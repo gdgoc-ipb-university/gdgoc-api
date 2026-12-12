@@ -53,6 +53,8 @@ The API keeps the paths production's consumers call today, so the switch moves t
 
 `GET /bot/v1/gogo/changes?since=0` uses `BOT_SYNC_KEY` with its own rate limit. Pull again from the returned version while `more` is true. Replace local state on `reset` and check the store ID before resuming against a different deployment.
 
+Use `POST /bot/v1/gogo/facts` and `POST /bot/v1/gogo/teachers` to send changes (256 KiB maximum). Use the version from the last pull as the next cursor. A push can return per-change conflicts or refusals.
+
 Routes for the frontend are grouped by module under the names of today's Convex functions (`POST /league/mine` for `league.mine`) and called through Eden Treaty with the `App` type.
 
 Members submit and read their own requests at `/techSupport/submit` and `/techSupport/mine`.
