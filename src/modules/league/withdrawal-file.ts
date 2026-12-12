@@ -17,7 +17,7 @@ export async function withdrawalFile(ctx: MutationCtx, caller: AccountAccess, id
   if (!row || (!own && !caller.permissions.has("league.withdrawals.review"))) {
     throw new ApiError("NOT_FOUND", "Pengajuan ini tidak ditemukan.", 404);
   }
-  if (own && !viewing) return { key: row.key, name: row.name, audit: null };
+  if (own && !viewing) return { key: row.key, code: row.code, name: row.name, audit: null };
 
   // On a removal the captain owns the statement, but the audit and staff filename identify the member leaving.
   const targetId = (row.kind === "removal" ? row.targetId : null) ?? row.ownerId;
@@ -26,5 +26,5 @@ export async function withdrawalFile(ctx: MutationCtx, caller: AccountAccess, id
   const name = own ? row.name : withdrawalFileName(row.code, row.kind, targetId === row.ownerId ? owner : removed!);
   const from = row.kind === "removal" ? `Pengeluaran anggota · ${removed} oleh kapten ${owner}, tim “${row.teamName}”`
     : `Pengunduran diri ${kinds[row.kind].who} · ${owner}, tim “${row.teamName}”`;
-  return { key: row.key, name, audit: { change: "leagueWithdrawalDownload", targetId, from } };
+  return { key: row.key, code: row.code, name, audit: { change: "leagueWithdrawalDownload", targetId, from } };
 }

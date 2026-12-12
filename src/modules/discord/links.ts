@@ -5,8 +5,7 @@ import type { MutationCtx } from "../../functions";
 /**
  * Asks for the roles the site manages to come off a Discord account that is no longer linked. One row per account keeps
  * the latest request: a newer one replaces a removal still waiting. While DISCORD_ROLE_IDS is malformed the row keeps
- * the problem and no job runs; with Discord or the role map unset there is nothing to remove. From convex/discordLinks.ts;
- * the removal itself comes with #13.
+ * the problem and no job runs; with Discord or the role map unset there is nothing to remove. From convex/discordLinks.ts.
  */
 export async function scheduleRoleRemoval({ db, config, scheduler }: MutationCtx, discordId: string) {
   const { map, problem } = config.discordRoles;
