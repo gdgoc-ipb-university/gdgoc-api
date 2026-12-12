@@ -64,10 +64,16 @@ export async function insertFact(ctx: MutationCtx, fact: Fact, extra: { pinned: 
   return { id: row.id, version };
 }
 
-export async function updateFact(ctx: MutationCtx, row: FactRow, fact: Fact, pinned: boolean) {
+export function changedFields(row: FactRow, after: Fact & { pinned: boolean }) {
   const fields = ["kind", "text", "topic", "source", "teacherId", "triggers", "pinned"] as const;
+  return fields.filter((field) => field === "triggers"
+    ? row.triggers.length !== after.triggers.length || row.triggers.some((value, index) => value !== after.triggers[index])
+    : row[field] !== after[field]);
+}
+
+export async function updateFact(ctx: MutationCtx, row: FactRow, fact: Fact, pinned: boolean) {
   const after = { ...fact, pinned };
-  const changed = fields.filter((field) => JSON.stringify(row[field]) !== JSON.stringify(after[field]));
+  const changed = changedFields(row, after);
   if (!changed.length) return null;
   const version = await nextVersion(ctx);
   await ctx.db.update(gogoFacts).set({ ...after, version }).where(eq(gogoFacts.id, row.id));

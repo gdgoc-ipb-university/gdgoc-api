@@ -58,6 +58,28 @@ describe("POST facts", () => {
     expect((await audits(t)).map((row) => [row.via, row.discordId, row.action, row.detail])).toEqual([["chat", null, "factAdded", "fact"]]);
   });
 
+  it("rejects a fact containing NUL without blocking other outbox changes", async () => {
+    const t = await setup();
+    const create = { op: "create", ref: "aaaaaaaa", fact: dated, by: chat };
+    const { body } = await post(t, "facts", { changes: [
+      create, { ...create, ref: "bbbbbbbb", fact: { ...dated, text: "bad\0text" } },
+      { op: "touch", id: "bad\0id", lastUsedAt: 50 },
+    ] });
+    expect(statuses(body.results)).toEqual(["created", "invalid_text", "gone"]);
+    expect((await pull(t, 0)).facts.map((row) => row.ref)).toEqual(["aaaaaaaa"]);
+  });
+
+  it("does not rebase a queued delete onto a dashboard edit after a lost create reply", async () => {
+    const t = await setup();
+    const create = { op: "create", ref: "aaaaaaaa", fact: dated, by: chat };
+    const { id } = (await post(t, "facts", { changes: [create] })).body.results[0];
+    const version = await staffEdit(t, id, { pinned: true });
+    const retry = await post(t, "facts", { changes: [create, { op: "delete", ref: create.ref, baseVersion: 0, reason: "removed", by: staff }] });
+    expect(statuses(retry.body.results)).toEqual(["conflict", "conflict"]);
+    for (const result of retry.body.results) expect(result.fact).toMatchObject({ id, version, pinned: true });
+    expect((await pull(t, 0)).facts).toMatchObject([{ id, version, pinned: true }]);
+  });
+
   it("doesn't take by, source or pinned on trust", async () => {
     const t = await setup();
     const create = (ref: string, fact: object, by: object) => ({ op: "create", ref, fact, by });
