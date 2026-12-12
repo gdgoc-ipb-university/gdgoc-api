@@ -2,9 +2,11 @@ import { and, desc, eq } from "drizzle-orm";
 import { t } from "elysia";
 import { authUser, leaguePayments, leagueTeams, leagueParticipants } from "../../db/schema";
 import { action, query, mutation, runAction, type QueryCtx } from "../../functions";
+import { unique } from "../../db/unique";
 import type { JobHandler } from "../../jobs/handlers";
 import { participantAccess } from "../access/permissions";
 import { logPayment } from "./payment-log";
+import { paidAttempt } from "./mine";
 import { myTeam } from "./manage";
 import { notifyPayment, settle } from "./ngonlenin";
 import { membershipOf, requireNoMaintenance } from "./teams";
@@ -87,7 +89,7 @@ export const createRequest = query({
     if (row?.status !== "claimed" || (row.method !== "qris" && row.method !== "va")) return null;
     const [participant, account] = await Promise.all([
       ctx.db.select().from(leagueParticipants).where(and(eq(leagueParticipants.ownerId, row.startedBy),
-        eq(leagueParticipants.season, row.season))).limit(1).then(([person]) => person),
+        eq(leagueParticipants.season, row.season))).limit(2).then((rows) => unique(rows, "participant for account and season")),
       ctx.db.select({ name: authUser.name, email: authUser.email }).from(authUser).where(eq(authUser.id, row.startedBy)).then(([user]) => user),
     ]);
     if (!account?.email) return null;
@@ -119,6 +121,18 @@ export const earlier = query({
       .filter((attempt) => attempt.createdAt > row.createdAt - 86_400_000 && readable(attempt))
       .slice(0, 5)
       .map((attempt) => ({ id: attempt.id, paymentTransactionId: attempt.paymentTransactionId ?? null, reference: attempt.reference }));
+  },
+});
+
+// Earlier payment reads can take longer than a claim. Check again just before sending,
+// including on merchant retries, in case a webhook or another device won the race.
+const canSend = query({
+  internal: true,
+  args: t.Object({ paymentId: t.String() }),
+  handler: async (ctx, { paymentId }) => {
+    const row = await attemptOf(ctx, paymentId);
+    if (!row || row.status !== "claimed" || !isLive(row, Date.now())) return false;
+    return !(await paidAttempt(ctx, row.teamId));
   },
 });
 
@@ -156,6 +170,10 @@ export const create = action({
         await ctx.runMutation(release, { paymentId, error: `Tidak dibuat: pembayaran ${row.reference} ternyata sudah lunas.` });
         return;
       }
+    }
+    if (!await ctx.runQuery(canSend, { paymentId })) {
+      await ctx.runMutation(release, { paymentId, error: "Percobaan kedaluwarsa atau tim sudah lunas." });
+      return;
     }
     const result = await createPayment(config, request);
     const again = config.api === "merchant" && tries < createRetries && (result.ok ? paymentState(result.data.status) === "processing" : retryable(result));

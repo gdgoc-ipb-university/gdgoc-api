@@ -1,4 +1,4 @@
-import { and, eq, gt, gte } from "drizzle-orm";
+import { and, desc, eq, gt, gte } from "drizzle-orm";
 import { t } from "elysia";
 import { accessLog, leaguePaymentLog, leaguePaymentEvents, leaguePayments, leagueTeams, leagueWithdrawals } from "../../db/schema";
 import { mutation, action, type MutationCtx } from "../../functions";
@@ -36,6 +36,14 @@ const defined = <T extends object>(value: T) => Object.fromEntries(Object.entrie
  */
 export async function logPayment(ctx: MutationCtx, { attempt, ...entry }: LogEntry, { summarize = true } = {}) {
   const event = { season: leagueSeason, at: Date.now(), rebuilt: false, ...(attempt ? defined(factsOf(attempt)) : {}), ...defined(entry) } as Event;
+  // Several changes can share a millisecond, including a replay immediately after settlement.
+  // Keep their actual write order inside the same serializable transaction as the summary.
+  if (event.teamId && !event.rebuilt) {
+    const [previous] = await ctx.db.select({ time: leaguePaymentLog.creationTime }).from(leaguePaymentLog)
+      .where(and(eq(leaguePaymentLog.teamId, event.teamId), eq(leaguePaymentLog.at, event.at)))
+      .orderBy(desc(leaguePaymentLog.creationTime)).limit(1);
+    if (previous) event.creationTime = Math.max(Date.now(), previous.time + 0.001);
+  }
   await ctx.db.insert(leaguePaymentLog).values(event);
   if (event.teamId && summarize) await summarizeTeam(ctx, event.teamId);
 }

@@ -57,9 +57,11 @@ export const staffPayments = query({
     const term = search.slice(0, 80);
     const [{ rows, teamOf }, events] = await Promise.all([
       seasonPayments(ctx),
-      ctx.db.select().from(leaguePaymentEvents).where(inArray(leaguePaymentEvents.outcome, ["unmatched", "mismatch"])),
+      ctx.db.select({ event: leaguePaymentEvents, teamId: leaguePayments.teamId, expected: leaguePayments.amount })
+        .from(leaguePaymentEvents).leftJoin(leaguePayments, eq(leaguePayments.id, leaguePaymentEvents.paymentId))
+        .where(inArray(leaguePaymentEvents.outcome, ["unmatched", "mismatch"]))
+        .orderBy(desc(leaguePaymentEvents.receivedAt), desc(leaguePaymentEvents.creationTime), desc(leaguePaymentEvents.id)),
     ]);
-    const attempts = new Map(rows.map((row) => [row.id, row]));
     const paid = rows.filter((row) => row.status === "paid");
     const paidTimes = new Map<string, number>();
     for (const row of paid) paidTimes.set(row.teamId, (paidTimes.get(row.teamId) ?? 0) + 1);
@@ -76,13 +78,9 @@ export const staffPayments = query({
       total: matching.length, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount,
       summary: { attempts: rows.length, paid: paid.length, price: paid.reduce((sum, row) => sum + chargeOf({ amount: row.amount, price: row.price ?? undefined, fee: row.fee ?? undefined }).price, 0) },
       twice: [...paidTimes].filter(([, times]) => times > 1).flatMap(([teamId]) => teamOf(teamId) ?? []),
-      unmatched: await Promise.all(events.sort((a, b) => b.receivedAt - a.receivedAt).map((event) => {
-        const attempt = event.paymentId ? attempts.get(event.paymentId) : null;
-        return {
-          id: event.id, paymentTransactionId: event.paymentTransactionId, receivedAt: event.receivedAt, outcome: event.outcome,
-          amount: event.readAmount ?? event.amount ?? null, status: event.readStatus ?? null, team: attempt ? teamOf(attempt.teamId) : null,
-          expected: attempt?.amount ?? null,
-        };
+      unmatched: events.map(({ event, teamId, expected }) => ({
+        id: event.id, paymentTransactionId: event.paymentTransactionId, receivedAt: event.receivedAt, outcome: event.outcome,
+        amount: event.readAmount ?? event.amount ?? null, status: event.readStatus, team: teamId ? teamOf(teamId) : null, expected,
       })),
     };
   },

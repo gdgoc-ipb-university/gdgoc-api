@@ -1,3 +1,4 @@
+import { unique } from "../../db/unique";
 import { and, desc, eq, gte, inArray, isNull, lt, or } from "drizzle-orm";
 import { t } from "elysia";
 import { emailsOf } from "../../auth/accounts";
@@ -62,8 +63,10 @@ async function teamsFound(ctx: QueryCtx, facts: Fact[], filters: LogFilters) {
     const emails = await emailsOf(ctx.db, rest.map((fact) => fact.team!.captainId!));
     for (const fact of rest) if (emails.get(fact.team!.captainId!)?.toLowerCase().includes(term)) found.add(fact.summary.teamId);
   }
-  const attempts = await ctx.db.select({ teamId: leaguePayments.teamId }).from(leaguePayments).where(or(
-    eq(leaguePayments.reference, search.toUpperCase()), eq(leaguePayments.paymentTransactionId, search)));
+  const attempts = await Promise.all([
+    eq(leaguePayments.reference, search.toUpperCase()), eq(leaguePayments.paymentTransactionId, search),
+  ].map((condition) => ctx.db.select({ teamId: leaguePayments.teamId }).from(leaguePayments)
+    .where(condition).orderBy(leaguePayments.creationTime, leaguePayments.id).limit(1).then(([first]) => first)));
   const keptIds = new Set(kept.map((fact) => fact.summary.teamId as string));
   for (const attempt of attempts) if (attempt && keptIds.has(attempt.teamId)) found.add(attempt.teamId);
   return found;
@@ -113,10 +116,10 @@ function namesOf(ctx: QueryCtx) {
     if (!ownerId) return Promise.resolve(null);
     if (!names.has(ownerId)) {
       names.set(ownerId, (async () => {
-        const [participant] = await ctx.db.select({ name: leagueParticipants.fullName }).from(leagueParticipants)
-          .where(and(eq(leagueParticipants.ownerId, ownerId), eq(leagueParticipants.season, leagueSeason))).limit(1);
+        const participant = unique(await ctx.db.select({ name: leagueParticipants.fullName }).from(leagueParticipants)
+          .where(and(eq(leagueParticipants.ownerId, ownerId), eq(leagueParticipants.season, leagueSeason))).limit(2), "participant for account and season");
         if (participant) return participant.name;
-        const [member] = await ctx.db.select({ name: memberProfiles.fullName }).from(memberProfiles).where(eq(memberProfiles.ownerId, ownerId)).limit(1);
+        const member = unique(await ctx.db.select({ name: memberProfiles.fullName }).from(memberProfiles).where(eq(memberProfiles.ownerId, ownerId)).limit(2), "profile for account");
         return member?.name ?? null;
       })());
     }
@@ -228,7 +231,7 @@ export const timeline = query({
     await requirePermission(ctx, "league.view");
     const [events, summary, team] = await Promise.all([
       ctx.db.select().from(log).where(eq(log.teamId, teamId)).orderBy(...newest),
-      ctx.db.select().from(summariesTable).where(eq(summariesTable.teamId, teamId)).limit(1).then(([row]) => row),
+      ctx.db.select().from(summariesTable).where(eq(summariesTable.teamId, teamId)).limit(2).then((rows) => unique(rows, "payment summary for team")),
       ctx.db.select().from(leagueTeams).where(eq(leagueTeams.id, teamId)).limit(1).then(([row]) => row ?? null),
     ]);
     const paid = (summary?.paid ?? 0) > 0 || Boolean(team?.registration?.paid);
