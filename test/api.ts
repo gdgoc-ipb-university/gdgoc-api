@@ -2,7 +2,7 @@ import type { Static, TSchema } from "@sinclair/typebox";
 import type { PgBoss } from "pg-boss";
 import type { Tx } from "../src/db/client";
 import { write } from "../src/db/write";
-import { type Action, type Identity, type Mutation, type Query, runAction, runMutation, runQuery } from "../src/functions";
+import { type Action, type FunctionDeps, type Identity, type Mutation, type Query, runAction, runMutation, runQuery } from "../src/functions";
 import { createBoss, createQueues } from "../src/jobs/worker";
 import { testConfig } from "./config";
 import { type TestDatabase, testDatabase } from "./db";
@@ -17,6 +17,9 @@ type Caller = {
 };
 
 export type ApiTest = Caller & {
+  /** Runs a worker handler or Better Auth hook against the same database and send-only queue as a member. */
+  deps: FunctionDeps;
+  config: ReturnType<typeof testConfig>;
   /** Seeds or inspects the database in one transaction, like convex-test's `t.run`. */
   run<T>(work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Calls as this account, like `t.withIdentity`. */
@@ -47,7 +50,7 @@ export async function apiTest(env: Record<string, string> = {}, { queue = false 
     action: (fn, args) => runAction(deps, identity, fn, args),
   });
   return {
-    ...as(null),
+    ...as(null), deps, config: deps.config,
     run: (work) => write(database.db, work),
     withIdentity: (identity) => as(identity),
     database: {

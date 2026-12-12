@@ -6,17 +6,29 @@ import { authFunctionRoutes } from "./auth/functions";
 import { authServer } from "./auth/server";
 import type { Config } from "./config";
 import type { Db } from "./db/client";
+import { liveRoutes } from "./live/routes";
 import { rolesRoutes } from "./modules/access/roles";
 import { viewAsRoutes } from "./modules/access/view-routes";
 import { bogorRunRoutes } from "./modules/bogor-run/routes";
+import { discordLinking } from "./modules/discord/linking";
+import { discordRoleRoutes } from "./modules/discord/staff";
+import { discordRoutes } from "./modules/discord/routes";
 import { dashboardRoutes } from "./modules/dashboard/routes";
 import { downloadRoutes } from "./modules/league/download-routes";
-import { paymentRoutes } from "./modules/league/payments";
+import { leagueRoutes, staffRoutes } from "./modules/league/routes";
+import { webhook, webhookPath } from "./modules/league/ngonlenin";
+import { logRoutes, paymentRoutes } from "./modules/league/payments";
 import { cardPrintRoutes } from "./modules/members/card-print";
 import { cardsRoutes } from "./modules/members/cards";
 import { membersRoutes } from "./modules/members/members";
 import { memberOprecRoutes } from "./modules/members/oprec";
 import { photosRoutes } from "./modules/members/photos";
+import { techSupportRoutes } from "./modules/programs/tech-support";
+import { appreciationsRoutes } from "./modules/programs/appreciations";
+import { gatheringsRoutes } from "./modules/programs/gatherings";
+import { cohortsRoutes } from "./modules/programs/cohorts";
+import { flagsRoutes } from "./modules/programs/flags";
+import { assignmentsRoutes } from "./modules/programs/assignments";
 import { errorAnswer, type RouteDeps } from "./routes";
 
 /**
@@ -24,7 +36,7 @@ import { errorAnswer, type RouteDeps } from "./routes";
  * (the reader) and /openapi/json (the document), which is the API spec CONTRIBUTING.md points to.
  */
 export function createApp({ db, config, boss }: { db: Db; config: Config; boss?: PgBoss }) {
-  const auth = authServer(db, config);
+  const auth = authServer(db, config, discordLinking({ db, config, boss }));
   const deps: RouteDeps = { db, config, boss, identityOf: auth.identityOf };
   return new Elysia()
     // The site and the league call the API from the browser with the member's cookie (AUTH_COOKIE_DOMAIN).
@@ -55,18 +67,32 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
       response: t.Object({ ok: t.Literal(true) }),
       detail: { summary: "Whether the API process is up", tags: ["Health"] },
     })
+    .use(liveRoutes(deps))
     .use(auth.routes)
     .use(authFunctionRoutes(deps))
     .use(rolesRoutes(deps))
     .use(viewAsRoutes(deps))
     .use(bogorRunRoutes(deps))
     .use(downloadRoutes(deps))
+    .use(leagueRoutes(deps))
+    .use(staffRoutes(deps))
+    // Verify the exact bytes sent by the provider before any JSON parser runs.
+    .post(webhookPath, ({ request }) => webhook(deps, request), { parse: "none", detail: { tags: ["League"] } })
     .use(paymentRoutes(deps))
+    .use(logRoutes(deps))
     .use(membersRoutes(deps))
     .use(memberOprecRoutes(deps))
     .use(photosRoutes(deps))
     .use(cardsRoutes(deps))
     .use(cardPrintRoutes(deps))
+    .use(techSupportRoutes(deps))
+    .use(appreciationsRoutes(deps))
+    .use(gatheringsRoutes(deps))
+    .use(cohortsRoutes(deps))
+    .use(flagsRoutes(deps))
+    .use(assignmentsRoutes(deps))
+    .use(discordRoutes(deps))
+    .use(discordRoleRoutes(deps))
     .use(dashboardRoutes(deps));
 }
 

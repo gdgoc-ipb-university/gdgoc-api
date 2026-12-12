@@ -1,4 +1,10 @@
 import { type DiscordSettings, discordSettings } from "../packages/shared/src/lib/discord";
+import { type DiscordRoleMap, discordRoleMap } from "../packages/shared/src/lib/discord-roles";
+import { documentsClosesAt } from "../packages/shared/src/lib/league-document";
+import { type LeagueMaintenance, maintenanceFrom } from "../packages/shared/src/lib/league-maintenance";
+import { submissionClosesAt } from "../packages/shared/src/lib/league-submission";
+import { closeOverride } from "../packages/shared/src/lib/league-time";
+import { ngonleninConfig } from "../packages/shared/src/lib/ngonlenin";
 import { bucketConfig, type BucketConfig } from "../packages/shared/src/lib/s3-sign";
 
 // Every environment variable the API reads, checked once at startup. A missing or malformed one stops the process with
@@ -27,9 +33,13 @@ export type Config = {
   authForwardKey?: string;
   /** Discord linking and the server join: all four DISCORD_ variables, or null and Discord stays off, as in Convex. */
   discord: DiscordSettings | null;
+  /** DISCORD_ROLE_IDS, the roles the site manages (#13): null and a problem while it is malformed, null alone while unset. */
+  discordRoles: { map: DiscordRoleMap | null; problem: string | null };
   leagueBucket: BucketConfig | null;
   /** Members' own photos (#7): the R2 credentials with MEMBER_PHOTOS_BUCKET, or null and uploads are off. */
   photoBucket: BucketConfig | null;
+  /** Assignments use a private bucket separate from photos and Tech League. */
+  assignmentBucket: BucketConfig | null;
   /** Owners' verified emails, lower case (APPRECIATION_ADMIN_EMAILS); they hold every permission. */
   ownerEmails: string[];
   /**
@@ -37,6 +47,14 @@ export type Config = {
    * development deployment behind staging only; production never sets it.
    */
   leagueTeamsOpen: boolean;
+  leagueMaintenance: LeagueMaintenance | null;
+  leaguePaymentConfigured: boolean;
+  ngonlenin: ReturnType<typeof ngonleninConfig>;
+  ngonleninWebhookSecret?: string;
+  leaguePaymentTest: boolean;
+  leagueSubmissionsOpen: boolean;
+  leagueSubmissionsClosesAt: number;
+  leagueDocumentsClosesAt: number;
 };
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -74,10 +92,19 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     port, databaseUrl: databaseUrl!, apiUrl, incidentWebhookUrl, siteUrl: siteUrl!, leagueUrl: url("LEAGUE_URL"),
     authCookieDomain: value("AUTH_COOKIE_DOMAIN"), betterAuthSecret: betterAuthSecret!,
     google: googleId && googleSecret ? { clientId: googleId, clientSecret: googleSecret } : undefined,
-    authForwardKey: value("AUTH_FORWARD_KEY"), discord: discordSettings(env),
+    authForwardKey: value("AUTH_FORWARD_KEY"), discord: discordSettings(env), discordRoles: discordRoleMap(env),
     leagueBucket: bucketConfig(env),
+    assignmentBucket: bucketConfig({ ...env, LEAGUE_SUBMISSIONS_BUCKET: env.ASSIGNMENT_SUBMISSIONS_BUCKET }),
     photoBucket: bucketConfig({ ...env, LEAGUE_SUBMISSIONS_BUCKET: env.MEMBER_PHOTOS_BUCKET }),
     ownerEmails: (env.APPRECIATION_ADMIN_EMAILS ?? "").split(",").map((email) => email.trim().toLowerCase()).filter(Boolean),
+    leagueMaintenance: maintenanceFrom(env),
+    leaguePaymentConfigured: ngonleninConfig(env) !== null,
+    ngonlenin: ngonleninConfig(env),
+    ngonleninWebhookSecret: env.NGONLENIN_WEBHOOK_SECRET?.trim() || undefined,
+    leaguePaymentTest: env.LEAGUE_PAYMENT_TEST === "true",
+    leagueSubmissionsOpen: env.LEAGUE_SUBMISSIONS_OPEN === "true",
+    leagueSubmissionsClosesAt: closeOverride(env.LEAGUE_SUBMISSIONS_CLOSES_AT) ?? submissionClosesAt,
+    leagueDocumentsClosesAt: closeOverride(env.LEAGUE_DOCUMENTS_CLOSES_AT) ?? documentsClosesAt,
     leagueTeamsOpen: env.LEAGUE_TEAMS_OPEN === "true",
   };
 }
