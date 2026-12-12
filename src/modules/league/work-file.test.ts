@@ -7,7 +7,7 @@ import { accessLog, memberProfiles, roleAssignments, roles } from "../../db/sche
 import { uploadDownload } from "./downloads";
 
 let api: ApiTest;
-const open = (subject: string, uploadId: string) => api.withIdentity({ subject }).mutation(uploadDownload, { uploadId });
+const open = (subject: string, uploadId: string) => api.withIdentity({ subject }).action(uploadDownload, { uploadId });
 const refused = { code: "NOT_FOUND", status: 404, message: "Berkas ini tidak ditemukan." };
 
 beforeAll(async () => {

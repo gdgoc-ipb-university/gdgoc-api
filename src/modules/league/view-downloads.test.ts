@@ -19,7 +19,7 @@ it("signs only the viewed account's files, with the real actor on every successf
     await db.insert(authUser).values(["staff", "entrant"].map(id => ({ id, name: id, email: `${id}@example.org`, emailVerified: true, createdAt: now, updatedAt: now })));
     await db.insert(memberProfiles).values({ ownerId: "staff", fullName: "Staff", campus: "IPB", studyProgram: "IT", nextStep: 6, completedAt: 1, revision: 1, updatedAt: 1 });
     await db.insert(authSession).values({ id: "support", token: "support", userId: "staff", expiresAt: new Date(now.getTime() + 86_400_000), createdAt: now, updatedAt: now });
-    await db.insert(leagueTeams).values({ id: "team", name: "Team", season: "2026", track: "software", code: "A", inviteToken: "invite", captainId: "entrant", createdBy: "entrant", createdAt: 1, updatedAt: 1 });
+    await db.insert(leagueTeams).values({ id: "team", name: "Team", season: "2026", track: "software", code: "A", inviteToken: "invite", captainId: "captain", createdBy: "captain", createdAt: 1, updatedAt: 1 });
     await db.insert(leagueTeamMembers).values({ teamId: "team", ownerId: "entrant", season: "2026", joinedAt: 1 });
     const fields = { teamId: "team", season: "2026", createdBy: "entrant", createdAt: 1, format: "pdf", size: 20, type: "application/pdf", status: "stored" as const };
     await db.insert(leagueUploads).values({ ...fields, id: "work", key: "stored/work", name: "work.pdf", field: "proposal" });
@@ -45,7 +45,7 @@ it("signs only the viewed account's files, with the real actor on every successf
       const url = new URL(await response.json() as string);
       expect(url.pathname).toBe(`/league-test/stored/${key}`);
       const rows = await db.select().from(accessLog).where(eq(accessLog.change, change));
-      expect(rows).toMatchObject([{ actorId: "staff", targetId: "entrant", to: `${key}.pdf`, viewAs: { id: view!.id, targetId: "entrant", detail: "user" } }]);
+      expect(rows).toMatchObject([{ actorId: "staff", targetId: key === "work" ? "captain" : "entrant", to: `${key}.pdf`, viewAs: { id: view!.id, targetId: "entrant", detail: "user" } }]);
     }
     expect((await post("/roles/create", { name: "X", description: "", permissions: [], tagDivision: null })).status).toBe(403);
     const unavailable = createApp({ db, config: { ...config, leagueBucket: null } });
