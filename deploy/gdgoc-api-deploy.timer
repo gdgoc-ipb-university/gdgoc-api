@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the GDGoC IPB API deployment branch
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
