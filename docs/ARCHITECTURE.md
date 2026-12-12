@@ -113,6 +113,15 @@ teammates by name and the caller’s submitted work or locked Challenge points.
 
 ## Live updates
 
+The API process listens on PostgreSQL channel `live` before accepting requests. Use
+`await notify(ctx.db, topic, ["module.query"])` from `src/live/notices.ts` inside a mutation.
+The browser sends `{"type":"subscribe","topic":"team:42"}` or the corresponding `unsubscribe`.
+The server replies with `subscribed` or `refused` for each subscribe. Changes carry only
+`{"topic":"team:42","queries":["league.mine"]}`. Reconnect and resubscribe when the socket closes,
+including session renewal every five minutes. A `{"type":"refresh"}` message after the database
+listener reconnects means refetch every active live query, as a socket reconnect does.
+
+
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.
 2. A write names the topics it changes inside its transaction (`notify(topic, queries)`), which runs `pg_notify`. Postgres delivers it only if the transaction commits.
 3. Every API process listens and forwards the notice to its own sockets.

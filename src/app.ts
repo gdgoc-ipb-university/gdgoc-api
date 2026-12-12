@@ -6,6 +6,7 @@ import { authFunctionRoutes } from "./auth/functions";
 import { authServer } from "./auth/server";
 import type { Config } from "./config";
 import type { Db } from "./db/client";
+import { liveRoutes } from "./live/routes";
 import { rolesRoutes } from "./modules/access/roles";
 import { viewAsRoutes } from "./modules/access/view-routes";
 import { dashboardRoutes } from "./modules/dashboard/routes";
@@ -60,6 +61,7 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
       response: t.Object({ ok: t.Literal(true) }),
       detail: { summary: "Whether the API process is up", tags: ["Health"] },
     })
+    .use(liveRoutes(deps))
     .use(auth.routes)
     .use(authFunctionRoutes(deps))
     .use(rolesRoutes(deps))
