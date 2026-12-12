@@ -9,7 +9,7 @@ export type Edit = { id: string; before?: Row; after?: Row; file?: FileRef };
 export type Edits = Map<string, Edit[]>;
 
 /** Include missing optionals as null, both to compare against Postgres and to clear fields on update. */
-function mapped(name: string, row?: Document) {
+export function mapped(name: string, row?: Document) {
   if (!row) return undefined;
   const values = convertRow(name, row);
   for (const field of Object.keys(getTableColumns(tables.get(name)!))) {

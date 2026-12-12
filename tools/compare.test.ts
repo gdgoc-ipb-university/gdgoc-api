@@ -32,7 +32,8 @@ it("compares the same inputs, confines keys to their callers and unwraps only Co
       const serverTime = start + (url.hostname === "localhost" ? 1 : 0);
       return Response.json({ serverTime, next: url.pathname === "/bot/v1/changes" ? serverTime - changesOverlapMs : undefined });
     }
-    const value = { id: "example" };
+    const value = url.pathname === "/members/profile" || (url.pathname === "/api/query" &&
+      (await request.clone().json() as { path: string }).path === "members:profile") ? null : { id: "example" };
     return Response.json(url.hostname === "convex.example" ? { status: "success", value } : value);
   }, (line) => lines.push(line));
   expect(ok).toBe(true);
