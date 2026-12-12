@@ -41,7 +41,10 @@ it("purges tombstones after 30 days, raising the floor, audit rows after a year 
   await jobHandlers["gogo.purge"]!({ db, config: testConfig(), signal: new AbortController().signal }, {});
   expect((await db.select().from(gogoFacts).orderBy(gogoFacts.version)).map((row) => row.version)).toEqual([9, 10]);
   expect(await db.select().from(gogoTeachers)).toEqual([]);
-  expect(await db.select().from(gogoState)).toMatchObject([{ floor: 8, version: 10 }]);
+  // A bot already at version 10 must replace its channel map. A second purge deletes nothing.
+  expect(await db.select().from(gogoState)).toMatchObject([{ floor: 11, version: 11 }]);
+  await t.mutation(purge, {});
+  expect(await db.select().from(gogoState)).toMatchObject([{ floor: 11, version: 11 }]);
   expect(await db.select().from(gogoAudit)).toMatchObject([{ target: "y" }]);
   expect(await db.select().from(gogoActivity)).toMatchObject([{ day: wibDay(now - 90 * day) }]);
   expect(await db.select().from(gogoDays)).toHaveLength(1);

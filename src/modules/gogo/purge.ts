@@ -4,7 +4,7 @@ import { wibDay } from "../../../packages/shared/src/lib/gathering";
 import { ACTIVITY_MS, AUDIT_MS, TOMBSTONE_MS } from "../../../packages/shared/src/lib/gogo";
 import { gogoActivity, gogoAudit, gogoChannels, gogoDays, gogoFacts, gogoTeachers } from "../../db/schema/gogo";
 import { mutation } from "../../functions";
-import { gogoState, patchState } from "./store";
+import { gogoState, nextVersion, patchState } from "./store";
 
 // The next daily run takes the rest. Move the reset floor only past tombstones we actually deleted.
 export const purge = mutation({
@@ -21,9 +21,16 @@ export const purge = mutation({
       .where(and(gte(gogoTeachers.removedAt, 0), lt(gogoTeachers.removedAt, cutoff)))
       .orderBy(gogoTeachers.removedAt, gogoTeachers.creationTime, gogoTeachers.id).limit(500);
     const teachers = await db.delete(gogoTeachers).where(inArray(gogoTeachers.id, oldTeachers)).returning({ version: gogoTeachers.version });
-    const state = await gogoState(ctx);
-    const floor = Math.max(state.floor, ...[...facts, ...teachers].map((row) => row.version));
-    if (floor > state.floor) await patchState(ctx, { floor });
+    const channels = await db.delete(gogoChannels).where(and(eq(gogoChannels.gone, true), lt(gogoChannels.goneAt, now - ACTIVITY_MS)))
+      .returning({ id: gogoChannels.id });
+    if (channels.length) {
+      // No channel tombstones on the wire: reset even a bot that pulled the last version before this purge.
+      await patchState(ctx, { floor: await nextVersion(ctx) });
+    } else if (facts.length || teachers.length) {
+      const state = await gogoState(ctx);
+      const floor = Math.max(state.floor, ...[...facts, ...teachers].map((row) => row.version));
+      if (floor > state.floor) await patchState(ctx, { floor });
+    }
 
     const oldAudit = db.select({ id: gogoAudit.id }).from(gogoAudit).where(lt(gogoAudit.at, now - AUDIT_MS))
       .orderBy(gogoAudit.at, gogoAudit.creationTime, gogoAudit.id).limit(500);
@@ -35,7 +42,6 @@ export const purge = mutation({
     const oldDays = db.select({ id: gogoDays.id }).from(gogoDays).where(lt(gogoDays.day, oldDay))
       .orderBy(gogoDays.day, gogoDays.creationTime, gogoDays.id).limit(500);
     await db.delete(gogoDays).where(inArray(gogoDays.id, oldDays));
-    await db.delete(gogoChannels).where(and(eq(gogoChannels.gone, true), lt(gogoChannels.goneAt, now - ACTIVITY_MS)));
     return null;
   },
 });
