@@ -2,7 +2,7 @@ import { leagueCategories } from "../../packages/shared/src/lib/league-categorie
 
 type Env = Record<string, string | undefined>;
 type Input = { url: string; headers: Record<string, string>; body?: object };
-export type Pair = { name: string; convex: Input; api: Input; query?: boolean; clock?: string[]; signedIn?: boolean };
+export type Pair = { name: string; convex: Input; api: Input; query?: boolean; clock?: string[]; signedIn?: boolean; photoBucket?: string };
 
 function required(env: Env, name: string) {
   const value = env[name]?.trim();
@@ -10,17 +10,18 @@ function required(env: Env, name: string) {
   return value;
 }
 
-function origin(env: Env, name: string) {
+function origin(env: Env, name: string, bucket = false) {
   const raw = required(env, name);
   const url = URL.canParse(raw) ? new URL(raw) : null;
-  if (!url || url.username || url.password || url.search || url.hash || url.pathname !== "/" ||
+  if (!url || url.username || url.password || url.search || url.hash ||
+    (bucket ? !/^\/[a-zA-Z0-9_-]+(?:[.][a-zA-Z0-9_-]+)*\/?$/.test(url.pathname) : url.pathname !== "/") ||
     !(url.protocol === "https:" || (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))) {
     throw new Error(`${name} must be an HTTPS origin or a local HTTP origin`);
   }
-  return url.origin;
+  return bucket ? url.origin + url.pathname.replace(/\/$/, "") : url.origin;
 }
 
-/** The plan is deliberately closed. No URL, write endpoint or request header comes from fixture data. */
+/** The plan is deliberately closed. Only explicitly trusted storage origins can serve photo comparisons. */
 export function reads(env: Env): Pair[] {
   const site = origin(env, "COMPARE_CONVEX_SITE"), backend = origin(env, "COMPARE_CONVEX_URL"), target = origin(env, "COMPARE_API_URL");
   if (site === target || backend === target) throw new Error("Use distinct Convex and API origins");
@@ -31,6 +32,7 @@ export function reads(env: Env): Pair[] {
   const actor = required(env, "COMPARE_ACTOR");
   if (!["guest", "member", "staff"].includes(actor)) throw new Error("COMPARE_ACTOR must be guest, member or staff");
 
+  const photoBucket = env.COMPARE_PHOTO_BUCKET_URL ? origin(env, "COMPARE_PHOTO_BUCKET_URL", true) : undefined;
   const pairs: Pair[] = [];
   function bot(name: string, path: string, body?: object) {
     const key = name === "gogo/changes" ? syncKey : readKey;
@@ -55,7 +57,7 @@ export function reads(env: Env): Pair[] {
   }
   function query(name: string, args: object = {}) {
     pairs.push({
-      name, query: true, signedIn: name === "auth:viewer" && actor !== "guest",
+      name, query: true, photoBucket, signedIn: name === "auth:viewer" && actor !== "guest",
       convex: { url: backend + "/api/query", headers: convexHeaders, body: { path: name, args, format: "json" } },
       api: { url: target + "/" + name.replace(":", "/"), headers: apiHeaders, body: args },
     });

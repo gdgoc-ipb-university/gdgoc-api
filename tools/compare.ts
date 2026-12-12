@@ -1,5 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import { changesOverlapMs } from "../packages/shared/src/lib/bot-api";
-import { differences } from "./migration/diff";
+import { type Document, Snapshot } from "./migration/archive";
+import { differences, photoIndex, samePhoto } from "./migration/diff";
+import { mapped } from "./migration/pg-changes";
 import { type Pair, reads } from "./migration/reads";
 
 type Send = (request: Request) => Promise<Response>;
@@ -37,10 +40,27 @@ function clockMatches(pair: Pair, body: unknown, start: number, end: number) {
   return pair.name !== "bot/changes" || ("next" in body && body.next === body.serverTime - changesOverlapMs);
 }
 
+function viewer(value: unknown) {
+  return value && typeof value === "object" && "id" in value && typeof value.id === "string" && value.id.length > 0;
+}
+
+// A profile is a raw row on both sides. Check the same mapping as the import, including every absent optional.
+function sameProfile(left: unknown, right: unknown) {
+  if (left === null) return right === null;
+  if (!left || typeof left !== "object" || !("_id" in left) || typeof left._id !== "string" || !left._id ||
+    !("_creationTime" in left) || typeof left._creationTime !== "number" || !Number.isFinite(left._creationTime)) return false;
+  try {
+    return isDeepStrictEqual(mapped("memberProfiles", left as Document), right);
+  } catch {
+    return false;
+  }
+}
+
 /** Run one pair at a time, so the bot's read budget is shared at a predictable rate. */
-export async function compare(plan: Pair[], request: Send = fetch, log: (line: string) => void = console.log) {
-  let failures = 0, different = 0, clocks = 0;
+export async function compare(plan: Pair[], request: Send = fetch, log: (line: string) => void = console.log, snapshot?: Snapshot) {
+  let failures = 0, different = 0, clocks = 0, mappedFields = 0, photos = 0;
   if (!plan.length) throw new Error("No reads configured");
+  const index = snapshot && await photoIndex(snapshot);
   for (const pair of plan) {
     const start = Date.now();
     const [left, right] = await Promise.all([send(pair.convex, Boolean(pair.query), request), send(pair.api, false, request)]);
@@ -50,7 +70,8 @@ export async function compare(plan: Pair[], request: Send = fetch, log: (line: s
       failures++;
       continue;
     }
-    if (pair.signedIn && (!left.value || !right.value)) {
+    const previousFailures = failures;
+    if (pair.signedIn && (!viewer(left.value) || !viewer(right.value))) {
       log(`${pair.name} expected a signed-in viewer`);
       failures++;
     }
@@ -59,21 +80,34 @@ export async function compare(plan: Pair[], request: Send = fetch, log: (line: s
       log(`${pair.name} invalid clock or changes cursor`);
       failures++;
     }
-    const before = different + clocks;
-    for (const { pointer, kind } of differences(left.value, right.value)) {
-      const expected = validClock && pair.clock?.includes(pointer);
-      if (expected) clocks++;
-      else different++;
-      log(`${pair.name} ${JSON.stringify(pointer)} ${kind}${expected ? " (clock)" : ""}`);
+    const profile = pair.name === "members:profile";
+    const converted = profile && sameProfile(left.value, right.value);
+    if (profile && !converted) {
+      log(`${pair.name} invalid profile mapping`);
+      failures++;
     }
-    if (before === different + clocks && (!pair.clock || validClock) && (!pair.signedIn || (left.value && right.value))) log(pair.name + " matched");
+    let matched = true;
+    for (const { pointer, kind } of differences(left.value, right.value)) {
+      matched = false;
+      let reason = "";
+      if (validClock && pair.clock?.includes(pointer)) { clocks++; reason = " (clock)"; }
+      else if (converted) { mappedFields++; reason = " (profile mapping)"; }
+      else if (kind === "value" && await samePhoto(pair, pointer, left.value, right.value, request, index)) {
+        photos++;
+        reason = " (verified photo)";
+      } else different++;
+      log(`${pair.name} ${JSON.stringify(pointer)} ${kind}${reason}`);
+    }
+    if (matched && failures === previousFailures) log(pair.name + " matched");
   }
-  log(`${plan.length} pairs, ${failures} failed checks, ${different} differences, ${clocks} clock differences`);
+  log(`${plan.length} pairs, ${failures} failed checks, ${different} differences, ${clocks} clock differences, ${mappedFields} mapped fields, ${photos} verified photos`);
   return failures === 0 && different === 0;
 }
 
 if (import.meta.main) {
   const plan = reads(process.env);
-  try { if (!await compare(plan)) process.exitCode = 1; }
-  catch { console.error("Comparison aborted"); process.exitCode = 1; }
+  try {
+    const snapshot = process.env.COMPARE_EXPORT ? await Snapshot.open(process.env.COMPARE_EXPORT) : undefined;
+    if (!await compare(plan, fetch, console.log, snapshot)) process.exitCode = 1;
+  } catch { console.error("Comparison aborted"); process.exitCode = 1; }
 }
