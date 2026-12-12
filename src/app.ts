@@ -9,6 +9,7 @@ import type { Db } from "./db/client";
 import { liveRoutes } from "./live/routes";
 import { rolesRoutes } from "./modules/access/roles";
 import { viewAsRoutes } from "./modules/access/view-routes";
+import { botRoutes } from "./modules/bot/read";
 import { bogorRunRoutes } from "./modules/bogor-run/routes";
 import { discordLinking } from "./modules/discord/linking";
 import { discordRoleRoutes } from "./modules/discord/staff";
@@ -72,6 +73,7 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
     .use(liveRoutes(deps))
     .use(auth.routes)
     .use(syncRoutes(deps))
+    .use(botRoutes(deps))
     .use(memoryRoutes(deps))
     .use(authFunctionRoutes(deps))
     .use(rolesRoutes(deps))
