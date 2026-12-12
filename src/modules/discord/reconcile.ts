@@ -1,11 +1,11 @@
-import { and, eq, gt, isNull, or } from "drizzle-orm";
+import { and, eq, getTableColumns, gt, isNull, or } from "drizzle-orm";
 import { t } from "elysia";
 import { authAccount } from "../../db/schema/auth";
 import { discordLinks as links, discordRoleRemovals as removals } from "../../db/schema/discord";
 import { mutation, type MutationCtx, type QueryCtx, runMutation } from "../../functions";
 import type { JobHandler } from "../../jobs/handlers";
 import { roleSettings } from "./apply-roles";
-import { discordAccount, recordLink } from "./linking";
+import { matchesProvider, recordLink } from "./linking";
 import { removeLink } from "./links";
 import { requestRoleSync } from "./sync";
 
@@ -16,10 +16,11 @@ export const cursor = t.Object({ creationTime: t.Number(), id: t.String() });
 
 /** Page in creation order, breaking ties on the primary key even when the preceding row has disappeared. */
 export async function linkPage(ctx: QueryCtx, after?: { creationTime: number; id: string } | null) {
-  const rows = await ctx.db.select().from(links).where(after ? or(
-    gt(links.creationTime, after.creationTime),
-    and(eq(links.creationTime, after.creationTime), gt(links.id, after.id)),
-  ) : undefined).orderBy(links.creationTime, links.id).limit(reconcilePage + 1);
+  const rows = await ctx.db.select({ ...getTableColumns(links), providerAccountId: authAccount.accountId }).from(links)
+    .leftJoin(authAccount, matchesProvider).where(after ? or(
+      gt(links.creationTime, after.creationTime),
+      and(eq(links.creationTime, after.creationTime), gt(links.id, after.id)),
+    ) : undefined).orderBy(links.creationTime, links.id).limit(reconcilePage + 1);
   const page = rows.slice(0, reconcilePage);
   const last = page.at(-1)!;
   return { page, next: rows.length > reconcilePage ? { creationTime: last.creationTime, id: last.id } : null };
@@ -62,8 +63,7 @@ const page = mutation({
     let delayMs = !cursor && roleSettings(ctx.config) ? await retryRemovals(ctx) : 0;
     const { page, next } = await linkPage(ctx, cursor);
     for (const link of page) {
-      const account = await discordAccount(ctx, link.ownerId);
-      if (account?.accountId !== link.discordId) await removeLink(ctx, link.ownerId);
+      if (link.providerAccountId === null) await removeLink(ctx, link.ownerId);
       else if (await requestRoleSync(ctx, link, { delayMs })) delayMs += reconcileSpacingMs;
     }
     if (next) await ctx.scheduler.runAfter(delayMs, "discordRoles.reconcile", { cursor: next });
