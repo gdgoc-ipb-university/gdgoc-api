@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "auth_account_discord_owner" ON "auth_account" USING btree ("user_id") WHERE "auth_account"."provider_id" = 'discord';
