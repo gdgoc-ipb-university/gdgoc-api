@@ -45,6 +45,9 @@ it("maps all 62 app tables and five Better Auth models, excluding worker state a
   expect(() => convertRow("memberProfiles", { ...profile, nextStep: "6" })).toThrow("Wrong type");
   expect(() => convertRow("memberProfiles", { ...profile, ownerId: "../" })).toThrow("Invalid file");
   expect(() => convertRow(component + "user", { ...user, createdAt: "yesterday" })).toThrow("timestamp");
+  expect(() => convertRow(component + "user", { ...user, username: false })).toThrow("Unmapped");
+  expect(() => convertRow("gogoFactVectors", { ...data.gogoFactVectors[0], embedding: ["1"] })).toThrow("Wrong type");
+  expect(() => convertRow("discordLinks", doc("link", { roles: [1] }))).toThrow("Wrong type");
 });
 
 async function isolated(test: (db: TestDatabase["db"]) => Promise<void>) {
@@ -111,6 +114,17 @@ it("rejects an unknown nonempty table and rolls back earlier batches", async () 
     await expect(convert(db, snapshot, { save: async () => {}, log: () => {} })).rejects.toThrow("newFeature");
     const suffixed = await fixture.archive({ [component + "user"]: [user], audit_tables: [doc("new")] });
     await expect(convert(db, suffixed, { save: async () => {}, log: () => {} })).rejects.toThrow();
+    expect(await db.select().from(authUser)).toEqual([]);
+  });
+});
+
+it("stops on unrecognized document streams and ambiguous or private counters before rebuilding stats", async () => {
+  await expect(fixture.archive(data, { ...files, "hidden/rows.jsonl": "{}" })).rejects.toThrow("Unexpected JSONL");
+  const stats = doc("counts", { counts: [{ key: "members", count: 1 }], rebuiltAt: 2 });
+  expect(() => convertRow("memberStats", { ...stats, counts: [{ key: "private", count: 1 }] })).toThrow("Invalid member counter");
+  await isolated(async (db) => {
+    const snapshot = await fixture.archive({ ...data, memberStats: [stats, { ...stats, _id: "duplicate" }] }, files);
+    await expect(convert(db, snapshot, { log: () => {} })).rejects.toThrow("Multiple member stats");
     expect(await db.select().from(authUser)).toEqual([]);
   });
 });

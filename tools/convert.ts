@@ -22,6 +22,7 @@ async function load(db: Tx, snapshot: Snapshot, name: string) {
     count++;
     if (name === component + "jwks") continue; // Convex-only keys, deliberately retired with its JWTs.
     if (!table) throw new Error(`No mapping for nonempty table ${name}`);
+    if (name === "memberStats" && count > 1) throw new Error("Multiple member stats rows");
     batch.push(convertRow(name, row));
     if (batch.length === 250) {
       await db.insert(table).values(batch);
