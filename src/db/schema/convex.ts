@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { type AnyPgColumn, check, customType, doublePrecision, type ExtraConfigColumn, index, text } from "drizzle-orm/pg-core";
-import { newId } from "../id";
+import { rowId } from "../id";
 
 // How a Convex table becomes a Postgres one (mapping table on #2). The helpers keep all 63 tables to the same rules.
 
@@ -13,10 +13,10 @@ export const jsonObject = customType<{ data: object; driverData: object | string
 });
 
 /** Every table's first two columns, as Convex had them: `_id` and `_creationTime` (ms, a float like every number). */
-export const system = {
-  id: text().primaryKey().$defaultFn(newId),
+export const system = (table: string) => ({
+  id: text().primaryKey().$defaultFn(() => rowId(table)),
   creationTime: doublePrecision().notNull().$defaultFn(() => Date.now()),
-};
+});
 
 /**
  * A Convex index: `<table>_<name>` on its fields, then `creation_time`, which Convex orders every index by last, so
