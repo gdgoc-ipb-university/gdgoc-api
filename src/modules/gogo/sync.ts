@@ -132,7 +132,16 @@ async function route(deps: FunctionDeps, request: Request): Promise<Answer> {
   const bytes = await request.arrayBuffer();
   if (bytes.byteLength > maxBody) return { status: 413, body: { error: "too_large" } };
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(bytes)); } catch { return bad("the body must be JSON"); }
+  const text = new TextDecoder().decode(bytes);
+  let invalidName = false;
+  try {
+    // Names and categories go directly into Postgres. Fact content has per-change refusals instead.
+    body = JSON.parse(text, text.includes("\\u0000") ? (key, value) => {
+      if ((key === "name" || key === "category") && typeof value === "string" && value.includes("\0")) invalidName = true;
+      return value;
+    } : undefined);
+  } catch { return bad("the body must be JSON"); }
+  if (invalidName) return bad("names and categories cannot contain NUL");
   return push(deps, body);
 }
 

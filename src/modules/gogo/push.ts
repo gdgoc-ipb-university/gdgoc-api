@@ -254,7 +254,11 @@ export const importAll = mutation({
     }
     const batch = await newBatch(ctx);
     const facts: FactResult[] = [];
-    for (const { ref, fact } of body.facts) facts.push(await createFromBot(ctx, { op: "create", ref, fact, by: { kind: "gogo", discordId: null } }, batch, true));
+    for (const { ref, fact } of body.facts) {
+      const result = await createFromBot(ctx, { op: "create", ref, fact, by: { kind: "gogo", discordId: null } }, batch, true);
+      // Import accepts only created/rejected, unlike the incremental push.
+      facts.push(result.status === "gone" ? { status: "rejected", ref, reason: "not_allowed" } : result);
+    }
     let teachers = 0;
     for (const teacher of body.teachers) if ((await allowFromBot(ctx, teacher.discordId, teacher.name, teacher.by, teacher.allowedAt)).status === "allowed") teachers++;
     await patchState(ctx, { importedAt: Date.now() });

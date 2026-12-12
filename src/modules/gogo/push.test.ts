@@ -256,6 +256,28 @@ describe("POST activity", () => {
 });
 
 describe("POST import", () => {
+  it("reports an existing tombstone as a rejected import, never as a push-only gone result", async () => {
+    const t = await setup();
+    const ref = "aaaaaaaa";
+    await post(t, "facts", { changes: [
+      { op: "create", ref, fact: dated, by: chat },
+      { op: "delete", ref, baseVersion: 0, reason: "removed", by: staff },
+    ] });
+    const result = await post(t, "import", { facts: [{ ref, fact: dated }], teachers: [] });
+    expect(result.status).toBe(200);
+    expect(result.body.facts).toEqual([{ ref, status: "rejected", reason: "not_allowed" }]);
+    expect((await pull(t, 0)).facts).toEqual([]);
+  });
+
+  it("rejects unmappable channel and teacher names before applying the report", async () => {
+    const t = await setup();
+    const channel = { id: teacherId, name: "komunitas", category: "bad\0name", position: 1, envChat: true };
+    expect((await post(t, "channels", { channels: [channel] })).status).toBe(400);
+    const teacher = { discordId: teacherId, name: "bad\0name", allowedAt: 1 };
+    expect((await post(t, "import", { facts: [], teachers: [teacher] })).status).toBe(400);
+    expect((await post(t, "import", { facts: [], teachers: [] })).status).toBe(200);
+  });
+
   it("brings the bot's facts and teachers once, keeping their dates, and answers 409 after with the ids it has", async () => {
     const t = await setup();
     const body = {
