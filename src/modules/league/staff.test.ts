@@ -6,6 +6,7 @@ import { leagueDocuments, leagueParticipants, leaguePaymentEvents, leaguePayment
   leagueTeams, leagueWithdrawals, memberProfiles, roleAssignments, roles } from "../../db/schema";
 import { deleteAccount } from "../dashboard/delete-account";
 import { importRegistrations } from "./import";
+import { handOver } from "./manage";
 import { teams, summary, exportTeams } from "./staff";
 import { create, join } from "./teams";
 import { account as player, leagueTests, rowsOf, teamOf, world } from "./teams.testing";
@@ -214,6 +215,23 @@ describe("registration import and team deletion", () => {
     expect(await owner.mutation(importRegistrations, { rows: [{ email: "kapten@example.com" }] })).toMatchObject({ unchanged: 1 });
     expect(await owner.mutation(importRegistrations, { rows: [{ email: "kapten@example.com", paid: true }] })).toMatchObject({ updated: 1 });
     expect((await owner.query(teams, list)).rows[0].registration).toBe("paid");
+  });
+
+  it("matches a mixed-case captain address after handover, not the former captain's address", async () => {
+    const { t, captain, code } = await world(await setup());
+    const owner = await player(t, "owner@example.com");
+    const next = await player(t, "Baru@Example.com", { member: false });
+    await next.mutation(join, { code });
+    const member = (await teamOf(next)).members.find((row) => row.you)!;
+    await captain.mutation(handOver, { memberId: member.id });
+    expect(await owner.mutation(importRegistrations, { rows: [
+      { email: "kapten@example.com", paid: false },
+      { email: " baru@example.com ", paid: true },
+      { email: "BARU@example.com" },
+    ] })).toEqual({ registered: 1, updated: 0, unchanged: 1, unmatched: ["kapten@example.com"] });
+    expect((await owner.query(exportTeams, {}))[0]).toMatchObject({
+      captain: { email: "Baru@Example.com" }, registration: { paid: true },
+    });
   });
 
   it("takes a deleted member out of their team: a deleted captain's team gets a new captain, a registered empty team is flagged", async () => {

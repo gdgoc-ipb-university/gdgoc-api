@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { t } from "elysia";
 import { normalizeEmail } from "../../../packages/shared/src/lib/cohort";
 import { registrationBatch } from "../../../packages/shared/src/lib/league-import";
@@ -14,11 +14,14 @@ export const importRegistrations = mutation({
   handler: async (ctx, { rows }) => {
     const { user } = await requirePermission(ctx, "league.manage");
     if (rows.length > registrationBatch) throw new ApiError("VALIDATION", `Maksimal ${registrationBatch} baris sekali kirim.`);
-    const teams = await ctx.db.select({ team: leagueTeams, email: authUser.email }).from(leagueTeams)
-      .innerJoin(authUser, eq(leagueTeams.captainId, authUser.id))
-      .where(and(eq(leagueTeams.season, leagueSeason), inArray(authUser.email, rows.map((row) => normalizeEmail(row.email)))));
-    const byEmail = new Map(teams.map(({ team, email }) => [normalizeEmail(email), team]));
     const result = { registered: 0, updated: 0, unchanged: 0, unmatched: [] as string[] };
+    if (!rows.length) return result;
+    // A stored address can have mixed case. Match both sides with the same rules as the import preview.
+    const teams = await ctx.db.select({
+      team: { id: leagueTeams.id, registration: leagueTeams.registration }, email: authUser.email,
+    }).from(leagueTeams).innerJoin(authUser, eq(leagueTeams.captainId, authUser.id))
+      .where(eq(leagueTeams.season, leagueSeason)).orderBy(leagueTeams.creationTime, leagueTeams.id);
+    const byEmail = new Map(teams.map(({ team, email }) => [normalizeEmail(email), team]));
     const now = Date.now();
     for (const row of rows) {
       const team = byEmail.get(normalizeEmail(row.email));
@@ -29,7 +32,7 @@ export const importRegistrations = mutation({
       const registration = { paid, importedAt: now, importedBy: user.id };
       await ctx.db.update(leagueTeams).set({ registration, updatedAt: now }).where(eq(leagueTeams.id, team.id));
       await notifyTeam(ctx, team.id);
-      byEmail.set(normalizeEmail(row.email), { ...team, registration });
+      team.registration = registration;
     }
     return result;
   },
