@@ -36,6 +36,13 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "leaguePaymentLog.teams": ["league.view"],
   "leaguePaymentLog.events": ["league.view"],
   "leaguePaymentLog.timeline": ["league.view"],
+  "leaguePayments.staffPayments": ["league.view"],
+  "leaguePayments.exportAttempts": ["league.view"],
+  "leaguePayments.markPaid": ["league.manage"],
+  "leaguePayments.extendPayBy": ["league.manage"],
+  "leaguePayments.payByExtendable": ["league.manage"],
+  "leaguePayments.extendPayByAll": ["league.manage"],
+  "leaguePayments.exportPayments": ["league.manage"],
   "leagueStaff.teams": ["league.view"],
   "leagueStaff.summary": ["league.view"],
   "leagueStaff.exportTeams": ["league.view"],
@@ -168,6 +175,15 @@ let app: App;
 /** Send-only, so a mutation that schedules a job answers as it does in production; nothing works the jobs. */
 let boss: PgBoss;
 
+async function lockedTeam() {
+  const [{ id }] = await database.db.insert(leagueTeams).values({
+    season: leagueSeason, name: "Registration", code: crypto.randomUUID(), inviteToken: crypto.randomUUID(), track: "software",
+    captainId: "rania", createdBy: "rania", createdAt: 1, updatedAt: 1,
+    registrationLock: { wave: "early", price: 69000, lockedBy: "rania", lockedAt: 1, payBy: Date.now(), termsAcceptedAt: 1 },
+  }).returning({ id: leagueTeams.id });
+  return id;
+}
+
 async function documentMember() {
   const ownerId = crypto.randomUUID();
   const [{ id: teamId }] = await database.db.insert(leagueTeams).values({
@@ -282,6 +298,13 @@ const ARGS: Record<string, () => Promise<object>> = {
   "leaguePaymentLog.teams": async () => ({ ...noLogFilters, page: 1, pageSize: 25 }),
   "leaguePaymentLog.events": async () => ({ ...noLogFilters, page: 1, pageSize: 25 }),
   "leaguePaymentLog.timeline": async () => ({ teamId: "missing", page: 1, pageSize: 25 }),
+  "leaguePayments.staffPayments": async () => ({ search: "", status: "all", page: 1, pageSize: 25 }),
+  "leaguePayments.exportAttempts": async () => ({}),
+  "leaguePayments.markPaid": async () => ({ teamId: await lockedTeam(), amount: 69000, reason: "Fixture" }),
+  "leaguePayments.extendPayBy": async () => ({ teamId: await lockedTeam(), days: 1, reason: "Fixture" }),
+  "leaguePayments.payByExtendable": async () => ({}),
+  "leaguePayments.extendPayByAll": async () => ({ teamIds: [await lockedTeam()], days: 1, reason: "Fixture" }),
+  "leaguePayments.exportPayments": async () => ({}),
   "leagueStaff.teams": async () => ({ search: "", track: "all", standing: "all", registration: "all", page: 1, pageSize: 20 }),
   "leagueStaff.summary": async () => ({}),
   "leagueStaff.exportTeams": async () => ({}),
