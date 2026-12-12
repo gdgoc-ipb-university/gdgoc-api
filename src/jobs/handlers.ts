@@ -2,6 +2,8 @@ import { createPaymentJob } from "../modules/league/charge";
 import { poll } from "../modules/league/ngonlenin";
 import { type FunctionDeps, runAction, runMutation } from "../functions";
 import { expireAllDueViews } from "../modules/access/view-end";
+import { daily, embedMissing } from "../modules/gogo/memory";
+import { purge } from "../modules/gogo/purge";
 import { pruneAllRuns } from "../modules/bogor-run/prune";
 import { purgeFiles, runUploadCleanup } from "../modules/programs/assignment-jobs";
 import { rebuildBoard } from "../modules/programs/flags";
@@ -23,6 +25,9 @@ export type JobHandler = (ctx: JobCtx, data: Record<string, unknown>) => Promise
 
 /** Each module registers its crons' and jobs' handlers here when it ports them; schedule.ts names each cron's owner. */
 export const jobHandlers: Partial<Record<JobName, JobHandler>> = {
+  "gogo.purge": (ctx) => runMutation(ctx, null, purge, {}),
+  "gogoMemory.daily": (ctx) => daily(ctx),
+  "gogoMemory.embedMissing": embedMissing,
   "viewAs.expireDue": expireAllDueViews,
   "bogorRun.pruneRuns": pruneAllRuns,
   "memberCounts.rebuild": (ctx) => runMutation(ctx, null, rebuildMemberCounts, {}),

@@ -85,6 +85,7 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 
 | Variable | Used by | Purpose |
 | --- | --- | --- |
+| `VOYAGE_API_KEY` | API, worker | Secret. Enables Voyage embeddings for Gogo memory. Unset skips embedding and leaves word search available |
 | `DATABASE_URL` | API, worker, tests | Postgres connection string. Required |
 | `SITE_URL` | API | Where sign-in starts and Google returns: the site, which forwards `/api/auth` here (`https://www.gdgocipb.com`). Required |
 | `LEAGUE_URL` | API | Tech League's host, trusted as a sign-in origin (`https://league.gdgocipb.com`) |
