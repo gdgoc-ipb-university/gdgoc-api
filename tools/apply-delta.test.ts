@@ -91,6 +91,20 @@ it("keeps the entire database intact on a conflict, even one arising during a fi
   expect((await db.select().from(memberProfiles))[0].fullName).toBe("Destination write");
 });
 
+it("rejects lost storage metadata for unchanged references and unmapped writes on derived stats", async () => {
+  const stats = doc("stats", { counts: [], rebuiltAt: 10 });
+  const rows = { ...baseData, memberStats: [stats], memberProfiles: [{ ...profile, photoStorageId: "photo" }] };
+  const blobs = { "_storage/photo.png": "image" };
+  const data = { ...rows, _storage: [file("photo", "image")] };
+  const base = await fixture.archive(data, blobs);
+  await convert(database.db, base, { save, log: () => {} });
+  const missing = await fixture.archive({ ...rows, memberCards: [] });
+  await expect(delta(database.db, base, missing, save)).rejects.toThrow("Missing _storage metadata");
+  const unknown = await fixture.archive({ ...data, memberCards: [], memberStats: [{ ...stats, newField: 1 }] }, blobs);
+  await expect(delta(database.db, base, unknown, save)).rejects.toThrow("Unmapped field");
+  expect((await database.db.select().from(memberCards)).map(({ id }) => id)).toEqual(["old"]);
+});
+
 it("rolls back earlier writes if a later constraint fails", async () => {
   const { db } = database;
   const base = await seed();
