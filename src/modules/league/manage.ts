@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { t } from "elysia";
-import { inviteCodePattern, leagueSeason } from "../../../packages/shared/src/lib/league-team";
+import { inviteCodePattern } from "../../../packages/shared/src/lib/league-team";
 import { teamLocked } from "../../../packages/shared/src/lib/league-withdrawal";
 import { leagueParticipants, leagueTeamMembers, leagueTeams } from "../../db/schema/league";
 import { ApiError, mutation, type MutationCtx, type QueryCtx } from "../../functions";
@@ -69,7 +69,7 @@ export async function removeByCaptain(ctx: MutationCtx, team: Team, removed: Mem
   await edit(ctx, team, { inviteToken: await uniqueCode(ctx, "inviteToken") });
   const removal = { teamName: team.name, captainName: await profileName(ctx, captainId), at: Date.now() };
   await ctx.db.update(leagueParticipants).set({ removal })
-    .where(and(eq(leagueParticipants.ownerId, removed.ownerId), eq(leagueParticipants.season, leagueSeason)));
+    .where(and(eq(leagueParticipants.ownerId, removed.ownerId), eq(leagueParticipants.season, team.season)));
 }
 
 export const removeMember = mutation({

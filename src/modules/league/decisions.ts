@@ -98,7 +98,7 @@ export const decide = mutation({
     const team = row && (await ctx.db.select().from(leagueTeams).where(eq(leagueTeams.id, row.teamId)))[0];
     if (!row || !team) fail("NOT_FOUND", gone);
     if (row.state !== "waiting") fail("DECIDED", "Pengajuan ini sudah diputuskan atau dibatalkan. Muat ulang daftarnya.");
-    const own = await membershipOf(ctx, user.id);
+    const own = await membershipOf(ctx, user.id, team.season);
     if (own?.teamId === team.id) fail("FORBIDDEN", "Pengajuan timmu sendiri diputuskan panitia lain.");
     const why = decision === "refused" ? (reason ?? "").trim().replace(/\s+/g, " ") : null;
     if (decision === "refused" && !why) fail("VALIDATION", "Tulis alasan supaya pengaju tahu kenapa ditolak.");
@@ -106,13 +106,13 @@ export const decide = mutation({
     const now = Date.now();
     const label = await withdrawalLabel(ctx, row, team);
     if (decision === "confirmed" && row.kind === "member") {
-      const member = await membershipOf(ctx, row.ownerId);
+      const member = await membershipOf(ctx, row.ownerId, team.season);
       if (!member || member.teamId !== team.id) fail("STALE", "Anggota ini sudah tidak ada di tim itu. Tolak pengajuannya dengan alasan itu.");
       if (team.captainId === row.ownerId) fail("CAPTAIN", "Anggota ini sekarang kapten timnya. Ia perlu menyerahkan peran kapten dulu.");
       await removeRow(ctx, team, member);
     }
     if (decision === "confirmed" && row.kind === "removal") {
-      const member = row.targetId ? await membershipOf(ctx, row.targetId) : null;
+      const member = row.targetId ? await membershipOf(ctx, row.targetId, team.season) : null;
       if (!member || member.teamId !== team.id) fail("STALE", "Anggota ini sudah tidak ada di tim itu. Tolak pengajuannya dengan alasan itu.");
       if (team.captainId !== row.ownerId) fail("STALE", "Yang mengajukan sudah bukan kapten tim ini. Tolak pengajuannya dengan alasan itu.");
       await removeByCaptain(ctx, team, member, row.ownerId);

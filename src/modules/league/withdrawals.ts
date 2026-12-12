@@ -7,6 +7,7 @@ import { profileName } from "./file-context";
 import { isLocked, myTeam } from "./manage";
 import { notifyTeam, notify, membershipOf } from "./teams";
 import { readBack } from "./uploads";
+import { copyArg, keepCopy, temporaryKey } from "./objects";
 import { fail } from "./writer";
 import { fileProblem, signedUrlSeconds } from "../../../packages/shared/src/lib/league-submission";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
@@ -69,7 +70,8 @@ export const current = query({
     const member = await membershipOf(ctx, access.user.id);
     const team = member && (await ctx.db.select().from(leagueTeams).where(eq(leagueTeams.id, member.teamId)))[0];
     if (!team) return null;
-    const rows = (await requestsOf(ctx, team.id)).filter((row) => row.state === "waiting" || row.state === "refused").sort((a, b) => Number(b.state === "waiting") - Number(a.state === "waiting") || b.createdAt - a.createdAt || b.creationTime - a.creationTime);
+    const rows = (await requestsOf(ctx, team.id)).filter((row) => row.state === "waiting" || row.state === "refused")
+      .sort((a, b) => b.createdAt - a.createdAt || b.creationTime - a.creationTime || Number(b.state === "waiting") - Number(a.state === "waiting"));
     const view = async (row: typeof records.$inferSelect | undefined) => row ? {
       id: row.id, state: row.state as "waiting" | "refused", reason: row.reason ?? null, askedAt: row.checkedAt ?? row.createdAt, decidedAt: row.decidedAt ?? null,
       by: await profileName(ctx, row.ownerId), own: row.ownerId === access.user.id, file: row.ownerId === access.user.id ? { name: row.name, size: row.size } : null,
@@ -113,7 +115,7 @@ export const claim = mutation({
     const [recent] = await ctx.db.select({ total: count() }).from(records)
       .where(and(eq(records.teamId, team.id), gt(records.createdAt, now - withdrawalLimits.windowMs)));
     if (recent.total >= withdrawalLimits.uploadsPerHour) fail("RATE_LIMITED", "Timmu terlalu sering mengunggah. Coba lagi sebentar lagi.");
-    const key = `${leagueSeason.replace(/\W+/g, "-")}/${team.code}/pengunduran/${{ team: "tim", member: "anggota", removal: "pengeluaran" }[args.kind]}/${crypto.randomUUID()}.pdf`;
+    const key = await temporaryKey(ctx, "incoming");
     const name = Array.from(args.name).filter((ch) => ch.charCodeAt(0) >= 32).join("").trim().slice(0, 200) || "pernyataan.pdf";
     const [{ withdrawalId }] = await ctx.db.insert(records).values({
       teamId: team.id, season: leagueSeason, ownerId: user.id, kind: args.kind, key, name, size: args.size, state: "pending", createdAt: now, ...(target && { targetId: target.ownerId, captainReason }),
@@ -160,25 +162,26 @@ export const confirm = action({
     if (upload.state !== "pending") return upload.state === "rejected" ? { error: "Berkas ini ditolak. Unggah ulang." } : {};
     const config = ctx.config.leagueBucket;
     if (!config) fail("UPLOADS_OFF", notReady);
-    return ctx.runMutation(settle, { withdrawalId, ...(await readBack(config, withdrawalStatement, upload)) });
+    return ctx.runMutation(settle, { withdrawalId, ...(await readBack(ctx, config, withdrawalStatement, upload)) });
   },
 });
 
 /** Records what `confirm` found. A stored statement becomes a waiting request, if the one who asked still may. */
 export const settle = mutation({
   internal: true,
-  args: t.Object({ withdrawalId: t.String(), size: t.Optional(t.Number()), sha256: t.Optional(t.String()), error: t.Optional(t.String()) }),
-  handler: async (ctx, { withdrawalId, size, sha256, error }): Promise<{ error?: string }> => {
+  args: t.Object({ withdrawalId: t.String(), copy: copyArg, size: t.Optional(t.Number()), sha256: t.Optional(t.String()), error: t.Optional(t.String()) }),
+  handler: async (ctx, { withdrawalId, copy, size, sha256, error }): Promise<{ error?: string }> => {
     const [row] = await ctx.db.select().from(records).where(eq(records.id, withdrawalId));
     if (!row || row.state !== "pending") return row?.state === "rejected" || !row ? { error: error ?? "Berkas ini ditolak. Unggah ulang." } : {};
     const now = Date.now();
-    if (error || size === undefined || !sha256) {
+    if (error || size === undefined || !sha256 || !copy) {
       await ctx.db.update(records).set({ state: "rejected", error: error ?? "Tidak terbaca.", checkedAt: now }).where(eq(records.id, withdrawalId));
       return { error: error ?? "Berkas ini tidak terbaca. Unggah ulang." };
     }
     const { user, team } = await asker(ctx, row.kind, row.targetId ?? undefined);
     if (row.ownerId !== user.id || row.teamId !== team.id) fail("NOT_FOUND", gone);
-    await ctx.db.update(records).set({ state: "waiting", size, sha256, checkedAt: now }).where(eq(records.id, withdrawalId));
+    const key = await keepCopy(ctx, copy);
+    await ctx.db.update(records).set({ state: "waiting", key, size, sha256, checkedAt: now }).where(eq(records.id, withdrawalId));
     await notifyWithdrawals(ctx, row.teamId);
     return {};
   },
