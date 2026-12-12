@@ -236,6 +236,21 @@ describe("POST channels", () => {
 });
 
 describe("POST activity", () => {
+  it("stores queryable limit counters and replaces previously stringified limits on resend", async () => {
+    const t = await setup();
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(Date.now());
+    const use = { used: 1, cap: 10 };
+    const limits = { answers: { used: 47, cap: 300 }, chimeIns: use, digests: use, triage: use };
+    const sql = t.db.$client;
+    await post(t, "activity", { days: [{ day, channels: [], limits }] });
+    expect((await sql`select limits #>> '{answers,used}' as used from gogo_days`)[0].used).toBe("47");
+
+    await sql`update gogo_days set limits = to_jsonb(limits::text)`;
+    expect((await t.db.select().from(gogoDays))[0].limits).toEqual(limits);
+    await post(t, "activity", { days: [{ day, channels: [], limits: { ...limits, answers: { used: 51, cap: 300 } } }] });
+    expect((await sql`select limits #>> '{answers,used}' as used from gogo_days`)[0].used).toBe("51");
+  });
+
   it("replaces each day's totals, so a resend is safe, keeps limits a day doesn't send, and skips old days", async () => {
     const t = await setup();
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(Date.now());
