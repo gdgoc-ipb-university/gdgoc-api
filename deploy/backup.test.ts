@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { backup } from "./backup";
+import { backup, waitForPostgres } from "./backup";
 
 // Synthetic sources and in-memory stand-ins for R2 and Kuma. Nothing calls a host service.
 const destination = "fixture:backup-bucket/test-cluster";
@@ -21,6 +21,19 @@ function fake(failAt = "") {
     async success(kind: string) { completed.push(kind); },
   };
 }
+
+it("waits through startup and recovery but stops on invalid configuration or prolonged downtime", async () => {
+  let waits = 0;
+  const pause = async () => { waits++; };
+  const startup = [2, 1, 0];
+  await waitForPostgres(async () => startup.shift()!, pause);
+  expect(waits).toBe(2);
+  await expect(waitForPostgres(async () => 3, pause)).rejects.toThrow("not ready");
+  expect(waits).toBe(2);
+  waits = 0;
+  await expect(waitForPostgres(async () => 2, pause)).rejects.toThrow("not ready");
+  expect(waits).toBe(59);
+});
 
 it("checks a custom dump before upload, marks the backup last and removes the temporary output", async () => {
   const host = fake();

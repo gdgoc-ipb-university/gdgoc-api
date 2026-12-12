@@ -47,6 +47,16 @@ export async function backup(kind: Operation, { destination, run, success }: Bac
   }
 }
 
+/** Persistent timers can fire before PostgreSQL finishes crash recovery. Only retry readiness, never an upload. */
+export async function waitForPostgres(probe: () => Promise<number>, pause: () => Promise<void>) {
+  for (let attempt = 1; ; attempt++) {
+    const code = await probe();
+    if (code === 0) return;
+    if ((code !== 1 && code !== 2) || attempt === 60) throw new Error("PostgreSQL is not ready for backup");
+    await pause();
+  }
+}
+
 if (import.meta.main) {
   const [, , kind, path, file] = process.argv;
   if (kind !== "archive" && kind !== "dump" && kind !== "base") throw new Error("Expected dump, base or archive");
@@ -54,6 +64,12 @@ if (import.meta.main) {
   if (!GDGOC_BACKUP_REMOTE || !RCLONE_CONFIG) throw new Error("Missing backup destination or rclone configuration");
   if (kind !== "archive" && (!PGDATABASE || !PGUSER || !PGHOST || !PGPASSFILE || !KUMA_PUSH_URL?.startsWith("https://"))) {
     throw new Error("Missing database or monitoring configuration");
+  }
+  if (kind !== "archive") {
+    await waitForPostgres(
+      () => Bun.spawn(["pg_isready", "--quiet", "--timeout=2"], { stdout: "ignore", stderr: "ignore" }).exited,
+      () => Bun.sleep(2000),
+    );
   }
   await backup(kind, {
     destination: GDGOC_BACKUP_REMOTE,

@@ -37,6 +37,8 @@ Set access controls, retention, encryption and storage budgets before the first 
   files, PATH and the PostgreSQL unit match the host. Run each service on an isolated staging fixture before
   enabling timers. The nightly logical snapshot is scheduled at 19:00 UTC. The physical base backup runs
   Sundays at 22:00 UTC and needs two available WAL senders. Provide temporary disk space for complete backups.
+  On boot, catch-up jobs wait for local PostgreSQL readiness (up to 60 probes with two-second timeouts
+  and two-second intervals). After extended recovery, rerun any missed job and verify its completion marker.
 - Each run uploads to a unique prefix. Only a final `complete` marker qualifies it for restore. A successful
   upload triggers its Kuma heartbeat. Alert on a missing heartbeat with enough grace for that job's runtime.
   Retain the base backup and every WAL segment and timeline history file needed through each recovery target.
