@@ -6,6 +6,7 @@ import { purgeFiles, runUploadCleanup } from "../modules/programs/assignment-job
 import { rebuildBoard } from "../modules/programs/flags";
 import { rebuild as rebuildMemberCounts } from "../modules/members/counts";
 import { purgeDocuments } from "../modules/league/documents";
+import { join } from "../modules/discord/join";
 import { purgePhotos } from "../modules/members/photos";
 import type { JobName } from "./queues";
 
@@ -26,6 +27,7 @@ export const jobHandlers: Partial<Record<JobName, JobHandler>> = {
   "assignments.purgeFiles": purgeFiles,
   "assignments.cleanupUploads": runUploadCleanup,
   "flags.rebuildBoard": (ctx) => runMutation(ctx, null, rebuildBoard, {}),
+  "discord.join": join,
   "photos.purge": purgePhotos,
 };
 

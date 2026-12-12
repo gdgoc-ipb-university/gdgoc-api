@@ -130,6 +130,11 @@ inside the transaction. Browser PUTs write only to temporary objects. The API sa
 under a new private key; reusing a PUT cannot change accepted files. The worker deletes superseded files,
 temporary objects and abandoned verification copies through `leagueDocuments.purge`.
 
+The browser links Discord through Better Auth. A per-account bucket guards `/api/auth/link-social`, and the
+Discord callback queues `discord.join` after the provider account commits. The worker reads a fresh token through
+Better Auth, verifies the Discord ID and joins the server. `POST /discord/mine` reads that status,
+`/discord/retryJoin` retries a failed join and `/discord/unlink` removes the association without leaving the server.
+
 ## Live updates
 
 The API process listens on PostgreSQL channel `live` before accepting requests. Use
