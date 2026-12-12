@@ -7,9 +7,10 @@ import { mutation, query, runMutation, runQuery } from "../../functions";
 import type { JobHandler } from "../../jobs/handlers";
 import { accountAccess } from "../access/permissions";
 import { addGuildMember, currentUser, isRetryable, retryAfter, type DiscordFailure } from "./api";
-import { discordLinking, notSetUp } from "./linking";
+import { currentLinks, discordLinking, notSetUp } from "./linking";
 
 const busy = "Discord sedang sibuk. Kami mencoba lagi otomatis.";
+const inactive = "Akun ini sedang dinonaktifkan, jadi belum ditambahkan ke server.";
 
 /** A short reason the member can act on, or that tells them to ask staff. */
 export function joinFailure(failure: DiscordFailure) {
@@ -31,7 +32,7 @@ function afterFailure(failure: DiscordFailure, attempt: number) {
 export const joinTarget = query({
   internal: true, args: t.Object({ linkId: t.String() }),
   handler: async (ctx, { linkId }) => {
-    const [link] = await ctx.db.select().from(discordLinks).where(eq(discordLinks.id, linkId));
+    const [link] = await currentLinks(ctx).where(eq(discordLinks.id, linkId));
     if (!link || link.joinStatus !== "pending") return null;
     const access = await accountAccess(ctx, link.ownerId);
     return { ownerId: link.ownerId, discordId: link.discordId, active: access?.user.emailVerified && access.active, attempts: link.attempts };
@@ -48,7 +49,7 @@ export const recordJoin = mutation({
   internal: true,
   args: t.Object({ linkId: t.String(), attempt: t.Number(), attempts: t.Number(), outcome }),
   handler: async (ctx, { linkId, attempt, attempts, outcome }) => {
-    const [link] = await ctx.db.select().from(discordLinks).where(eq(discordLinks.id, linkId));
+    const [link] = await currentLinks(ctx).where(eq(discordLinks.id, linkId));
     if (!link || link.joinStatus !== "pending" || link.attempts !== attempts) return;
     const base = { username: outcome.username ?? link.username, attempts: attempts + 1 };
     if (outcome.kind === "joined") {
@@ -69,7 +70,7 @@ export const join: JobHandler = async (ctx, { linkId, attempt, attempts = 0 }) =
   const record = (outcome: Static<typeof recordJoin.args>["outcome"]) => runMutation(ctx, null, recordJoin, { linkId, attempt, attempts, outcome });
   const settings = ctx.config.discord;
   if (!settings) return record({ kind: "failed", error: notSetUp });
-  if (!target.active) return record({ kind: "failed", error: "Akun ini sedang dinonaktifkan, jadi belum ditambahkan ke server." });
+  if (!target.active) return record({ kind: "failed", error: inactive });
   let accessToken: string;
   try {
     const auth = createAuth(ctx.db, ctx.config, discordLinking(ctx));
@@ -82,6 +83,10 @@ export const join: JobHandler = async (ctx, { linkId, attempt, attempts = 0 }) =
   if (!me.ok) return record(afterFailure(me, attempt));
   const username = me.data.username;
   if (me.data.id !== target.discordId) return record({ kind: "failed", username, error: "Izin Discord ini milik akun lain. Putuskan, lalu hubungkan lagi." });
+  // The member may have unlinked while Better Auth refreshed the token or Discord answered /users/@me.
+  const current = await runQuery(ctx, null, joinTarget, { linkId });
+  if (!current || current.attempts !== attempts) return;
+  if (!current.active) return record({ kind: "failed", error: inactive });
   const added = await addGuildMember({ guildId: settings.guildId, userId: target.discordId, accessToken, botToken: settings.botToken });
   return record(added.ok ? { kind: "joined", username } : { ...afterFailure(added, attempt), username });
 };

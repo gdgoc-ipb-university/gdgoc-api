@@ -10,7 +10,7 @@ const previewPage = query({
   internal: true, args: t.Object({ cursor: t.Union([cursor, t.Null()]) }),
   handler: async (ctx, { cursor }) => {
     const { page, next } = await linkPage(ctx, cursor);
-    const links = await Promise.all(page.filter((row) => row.joinStatus === "joined").map(async (row) => ({
+    const links = await Promise.all(page.filter((row) => row.providerAccountId !== null && row.joinStatus === "joined").map(async (row) => ({
       discordId: row.discordId, username: row.username, wanted: await wantedFor(ctx, row.ownerId),
     })));
     return { links, cursor: next };
