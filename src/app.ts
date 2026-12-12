@@ -14,6 +14,7 @@ import { discordLinking } from "./modules/discord/linking";
 import { discordRoleRoutes } from "./modules/discord/staff";
 import { discordRoutes } from "./modules/discord/routes";
 import { dashboardRoutes } from "./modules/dashboard/routes";
+import { memoryRoutes } from "./modules/gogo/search";
 import { downloadRoutes } from "./modules/league/download-routes";
 import { leagueRoutes, staffRoutes } from "./modules/league/routes";
 import { webhook, webhookPath } from "./modules/league/ngonlenin";
@@ -69,6 +70,7 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
     })
     .use(liveRoutes(deps))
     .use(auth.routes)
+    .use(memoryRoutes(deps))
     .use(authFunctionRoutes(deps))
     .use(rolesRoutes(deps))
     .use(viewAsRoutes(deps))
