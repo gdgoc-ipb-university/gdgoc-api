@@ -3,7 +3,7 @@ import { Elysia, t } from "elysia";
 import { botRateLimit, parseSince, requestsAvailable } from "../../../packages/shared/src/lib/bot-api";
 import { gogoChannels, gogoFacts, gogoRequests, gogoTeachers } from "../../db/schema/gogo";
 import { type FunctionDeps, mutation, query, runMutation, runQuery } from "../../functions";
-import { parseFactPush, parseTeacherPush, type Parsed } from "../../../packages/shared/src/lib/gogo-sync";
+import { parseActivityPush, parseChannelPush, parseImport, parseFactPush, parseTeacherPush, type Parsed } from "../../../packages/shared/src/lib/gogo-sync";
 import * as gogoPush from "./push";
 import { rateLimited, reply, serveKey } from "../bot/access";
 import { factView, gogoState, liveFacts, patchState, type FactView } from "./store";
@@ -109,6 +109,15 @@ function push<T>(parse: (body: unknown) => Parsed<T>, apply: (ctx: FunctionDeps,
 const pushes: Record<string, Push> = {
   facts: push(parseFactPush, (ctx, changes) => runMutation(ctx, null, gogoPush.facts, { changes })),
   teachers: push(parseTeacherPush, (ctx, changes) => runMutation(ctx, null, gogoPush.teachers, { changes })),
+  channels: push(parseChannelPush, (ctx, channels) => runMutation(ctx, null, gogoPush.channels, { channels })),
+  activity: push((body) => parseActivityPush(body, Date.now()), (ctx, { days, skipped }) => runMutation(ctx, null, gogoPush.activity, { days, skipped })),
+  import: async (ctx, body) => {
+    const parsed = parseImport(body);
+    if (!parsed.ok) return bad(parsed.message);
+    const result = await runMutation(ctx, null, gogoPush.importAll, { body: parsed.value });
+    if (!result.imported) return { status: 409, body: { error: "already_imported", facts: result.facts } };
+    return { status: 200, body: { facts: result.facts, teachers: result.teachers } };
+  },
 };
 
 async function route(deps: FunctionDeps, request: Request): Promise<Answer> {
@@ -123,7 +132,16 @@ async function route(deps: FunctionDeps, request: Request): Promise<Answer> {
   const bytes = await request.arrayBuffer();
   if (bytes.byteLength > maxBody) return { status: 413, body: { error: "too_large" } };
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(bytes)); } catch { return bad("the body must be JSON"); }
+  const text = new TextDecoder().decode(bytes);
+  let invalidName = false;
+  try {
+    // Names and categories go directly into Postgres. Fact content has per-change refusals instead.
+    body = JSON.parse(text, text.includes("\\u0000") ? (key, value) => {
+      if ((key === "name" || key === "category") && typeof value === "string" && value.includes("\0")) invalidName = true;
+      return value;
+    } : undefined);
+  } catch { return bad("the body must be JSON"); }
+  if (invalidName) return bad("names and categories cannot contain NUL");
   return push(deps, body);
 }
 
