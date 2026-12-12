@@ -1,6 +1,20 @@
 import { afterEach, beforeEach } from "bun:test";
 import { fakeBucket, type FakeBucket } from "../../../test/r2";
 import { at, leagueTests } from "./teams.testing";
+import type { ApiTest } from "../../../test/api";
+import { testConfig } from "../../../test/config";
+import { jobHandlers } from "../../jobs/handlers";
+
+export const objectKey = (url: string) => decodeURIComponent(new URL(url).pathname.slice("/league-submissions/".length));
+
+/** Run even delayed cleanups, but never a reservation the winning settlement cancelled. */
+export async function purgeAll(t: ApiTest, bucket: FakeBucket) {
+  const config = testConfig({ ...bucket.env, LEAGUE_SUBMISSIONS_BUCKET: "league-submissions" });
+  const jobs = await t.database.db.$client`select data from pgboss.job where name = 'leagueDocuments.purge' and state = 'created'`;
+  for (const { data } of jobs) {
+    await jobHandlers["leagueDocuments.purge"]!({ db: t.database.db, config, signal: new AbortController().signal }, data);
+  }
+}
 
 export function fileTests(iso: string) {
   const init = leagueTests();
