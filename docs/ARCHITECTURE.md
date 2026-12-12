@@ -130,3 +130,28 @@ listener reconnects means refetch every active live query, as a socket reconnect
 ## Shared code
 
 `packages/shared` holds the rules the frontend also runs: league fees and rules, permissions, the Bogor Run engine. Until the switch it is a copy of `gdgoc-web/src/lib` files, listed in `packages/shared/files.txt`; CI fails when a copy differs from gdgoc-web's `main`. After the switch gdgoc-web imports the package instead.
+
+## Browser hook for live queries
+
+In gdgoc-web's client adapter, create the hook once at module scope. Pass React's own hooks so the
+browser uses the same React instance as the app. No connection opens during server rendering.
+
+```ts
+import { useEffect, useRef } from "react";
+import { createUseLive } from "gdgoc-api/packages/shared/live";
+
+export const useLive = createUseLive(apiUrl, { useEffect, useRef });
+```
+
+In a component with the corresponding TanStack Query results, pass their refetch functions.
+Use a null topic when the screen has no team. Set the last argument only while a payment code is live.
+
+```ts
+const topic = teamId ? `team:${teamId}` : null;
+useLive(topic, "league.mine", home.refetch);
+useLive(topic, "leaguePayments.current", payment.refetch, codeIsLive);
+```
+
+A subscription acknowledgement refetches the topic on initial connect and reconnect. A notice
+refetches the named queries only. Pending payments poll every five seconds while disconnected.
+The last unmount cancels polling and reconnect timers and closes the tab's socket.

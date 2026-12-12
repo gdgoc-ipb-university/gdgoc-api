@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, it } from "bun:test";
 import { serializeSignedCookie } from "better-call";
 import { eq, sql } from "drizzle-orm";
+import { createLiveClient } from "../../packages/shared/live";
 import { leagueSeason } from "../../packages/shared/src/lib/league-team";
 import { account } from "../../test/accounts";
 import { apiTest, type ApiTest } from "../../test/api";
@@ -32,9 +33,9 @@ afterEach(() => { for (const socket of sockets.splice(0)) socket.close(); });
 afterAll(async () => { await app.stop(true); await t.database.drop(); });
 
 const cookie = async (id: string) => (await serializeSignedCookie("better-auth.session_token", "t-" + id, config.betterAuthSecret)).split(";")[0]!;
+// The DOM overload hides Bun's client headers, needed to send the test session cookie.
+const Socket = WebSocket as typeof WebSocket & { new (url: string, options: Bun.WebSocketOptions): WebSocket };
 async function connect(id: string, origin = config.siteUrl, target = url) {
-  // The DOM overload hides Bun's client headers, needed to send the test session cookie.
-  const Socket = WebSocket as typeof WebSocket & { new (url: string, options: Bun.WebSocketOptions): WebSocket };
   const socket = new Socket(target, { headers: { origin, cookie: id ? await cookie(id) : "" } });
   sockets.push(socket);
   const opened = Promise.withResolvers<void>();
@@ -160,3 +161,31 @@ it("delivers a view ending over HTTP to a tab on a separate API process", async 
     await child.exited;
   }
 }, 15000);
+
+it("refetches through the browser client on acknowledgement, committed notice and reconnect", async () => {
+  const headers = { cookie: await cookie("ari"), origin: config.siteUrl };
+  const watch = createLiveClient(`http://127.0.0.1:${app.server!.port}`, {
+    connect(path) {
+      const socket = new Socket(path, { headers });
+      sockets.push(socket);
+      return socket;
+    },
+    after(ms, task) {
+      const timer = setTimeout(task, ms);
+      return () => clearTimeout(timer);
+    },
+  });
+  let read = Promise.withResolvers<void>();
+  const topic = "member:ari";
+  const stop = watch(topic, "viewAs.current", () => read.resolve());
+  try {
+    await read.promise;
+    read = Promise.withResolvers<void>();
+    await t.run((db) => notify(db, topic, ["viewAs.current"]));
+    await read.promise;
+    read = Promise.withResolvers<void>();
+    sockets[0]!.close(4001, "Refresh session");
+    await read.promise;
+    expect(sockets).toHaveLength(2);
+  } finally { stop(); }
+});
