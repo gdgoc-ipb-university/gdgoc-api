@@ -13,6 +13,7 @@ import {
 import { ApiError, mutation } from "../../functions";
 import { logAccess } from "../access/access-log";
 import { requireNotProtected, requirePermission } from "../access/permissions";
+import { notifyBoard } from "../bogor-run/notice";
 import { removeLink } from "../discord/links";
 import { deleteFlagRows } from "../flags/board";
 import { removeRow } from "../league/membership";
@@ -54,6 +55,7 @@ export const deleteAccount = mutation({
     if (files.length) await scheduler.runAfter(0, "assignments.purgeFiles", { keys: files.map(({ key }) => key) });
     const runs = await db.delete(gameRuns).where(eq(gameRuns.ownerId, ownerId)).returning({ id: gameRuns.id });
     const bests = await db.delete(gameBests).where(eq(gameBests.ownerId, ownerId)).returning({ id: gameBests.id });
+    if (bests.length) await notifyBoard(db);
     await db.delete(gamePlayers).where(eq(gamePlayers.ownerId, ownerId));
     const reviewerGrants = await db.update(assignments).set({ reviewers: sql`array_remove(${assignments.reviewers}, ${ownerId})` })
       .where(sql`${ownerId} = any(${assignments.reviewers})`).returning({ id: assignments.id });

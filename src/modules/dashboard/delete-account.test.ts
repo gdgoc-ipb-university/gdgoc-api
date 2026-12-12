@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
-import { count, eq, getTableColumns, getTableName, is } from "drizzle-orm";
+import { count, eq, getTableColumns, getTableName, is, sql } from "drizzle-orm";
 import { PgTable } from "drizzle-orm/pg-core";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import { type Account, account, giveRole, takeRole } from "../../../test/accounts";
@@ -38,6 +38,32 @@ beforeEach(async () => {
   await t.mutation(seedRoles, {});
 });
 afterAll(() => Promise.all(tests.map((each) => each.database.drop())));
+
+it("invalidates both Bogor Run boards on deactivation, reactivation and deletion, not no-ops", async () => {
+  const owner = await account(t, "owner@example.com");
+  const runner = await account(t, "runner@example.com", { name: "Pelari" });
+  const ownerId = runner.id;
+  await t.run((db) => db.insert(gameBests).values(["all", "2026-12-07"].map((period) => ({
+    period, ownerId, score: 10, name: "Pelari", achievedAt: 1, hidden: false,
+  }))));
+  const notices: unknown[] = [];
+  const drained = Promise.withResolvers<void>();
+  const listener = await t.database.db.$client.listen("live", (body) => {
+    if (body === "end-of-test") return drained.resolve();
+    const notice = JSON.parse(body);
+    if (notice.topic === "board:run") notices.push(notice);
+  });
+  try {
+    for (const active of [false, false, true]) await owner.mutation(setActive, { ownerId, active });
+    await owner.mutation(deleteAccount, { ownerId, confirmName: "Pelari" });
+    await t.run((db) => db.execute(sql`select pg_notify('live', 'end-of-test')`));
+    await drained.promise;
+    const board = { topic: "board:run", queries: ["bogorRun.leaderboard", "bogorRun.board"] };
+    expect(notices).toEqual([board, board, board]);
+  } finally {
+    await listener.unlisten();
+  }
+});
 
 const ownerTables = Object.values(schema).flatMap((table: unknown) => {
   if (!is(table, PgTable)) return [];
