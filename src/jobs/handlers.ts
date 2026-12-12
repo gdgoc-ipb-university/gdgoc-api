@@ -1,6 +1,11 @@
-import { type FunctionDeps, runMutation } from "../functions";
+import { createPaymentJob } from "../modules/league/charge";
+import { poll } from "../modules/league/ngonlenin";
+import { type FunctionDeps, runAction, runMutation } from "../functions";
 import { expireAllDueViews } from "../modules/access/view-end";
+import { purgeFiles, runUploadCleanup } from "../modules/programs/assignment-jobs";
+import { rebuildBoard } from "../modules/programs/flags";
 import { rebuild as rebuildMemberCounts } from "../modules/members/counts";
+import { purgeDocuments } from "../modules/league/documents";
 import { join } from "../modules/discord/join";
 import { purgePhotos } from "../modules/members/photos";
 import type { JobName } from "./queues";
@@ -16,6 +21,12 @@ export type JobHandler = (ctx: JobCtx, data: Record<string, unknown>) => Promise
 export const jobHandlers: Partial<Record<JobName, JobHandler>> = {
   "viewAs.expireDue": expireAllDueViews,
   "memberCounts.rebuild": (ctx) => runMutation(ctx, null, rebuildMemberCounts, {}),
+  "leaguePayments.create": createPaymentJob,
+  "ngonlenin.poll": (ctx) => runAction(ctx, null, poll, {}),
+  "leagueDocuments.purge": purgeDocuments,
+  "assignments.purgeFiles": purgeFiles,
+  "assignments.cleanupUploads": runUploadCleanup,
+  "flags.rebuildBoard": (ctx) => runMutation(ctx, null, rebuildBoard, {}),
   "discord.join": join,
   "photos.purge": purgePhotos,
 };

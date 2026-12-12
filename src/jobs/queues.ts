@@ -15,6 +15,7 @@ export type JobSpec = {
 };
 
 export const jobs = [
+  { name: "leaguePayments.create", what: "create one claimed payment at Ngonlenin", owner: "#11", retryLimit: 0 },
   { name: "discord.join", what: "join a linked Discord account to the server", owner: "#13", retryLimit: 3 },
   // Sent when a change gives a member other Discord roles (finishing onboarding, #7), in place of Convex's
   // `syncRolesOf`: the handler runs `requestRoleSync` for the member's link, if any. Waits in its queue until #13.
