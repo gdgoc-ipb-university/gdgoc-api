@@ -1,5 +1,6 @@
 import { Elysia, t } from "elysia";
 import { teams, events, timeline } from "./payment-reads";
+import { pay, current, banks } from "./charge";
 import { mutation } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
 
@@ -7,6 +8,9 @@ import { type RouteDeps, serve } from "../../routes";
 export const clock = mutation({ args: t.Object({}), handler: async () => Date.now() });
 
 export const paymentRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/leaguePayments" })
+  .post("/pay", serve(deps, pay), { body: pay.args, detail: { tags: ["League"] } })
+  .post("/current", serve(deps, current), { body: current.args, detail: { tags: ["League"] } })
+  .post("/banks", serve(deps, banks), { body: banks.args, detail: { tags: ["League"] } })
   .post("/clock", serve(deps, clock), { body: clock.args, detail: { tags: ["League"] },
     beforeHandle: ({ set }) => { set.headers["cache-control"] = "no-store"; },
   });

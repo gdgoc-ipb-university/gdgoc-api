@@ -1,3 +1,4 @@
+import { createPaymentJob } from "../modules/league/charge";
 import { poll } from "../modules/league/ngonlenin";
 import { type FunctionDeps, runAction, runMutation } from "../functions";
 import { expireAllDueViews } from "../modules/access/view-end";
@@ -19,6 +20,7 @@ export type JobHandler = (ctx: JobCtx, data: Record<string, unknown>) => Promise
 export const jobHandlers: Partial<Record<JobName, JobHandler>> = {
   "viewAs.expireDue": expireAllDueViews,
   "memberCounts.rebuild": (ctx) => runMutation(ctx, null, rebuildMemberCounts, {}),
+  "leaguePayments.create": createPaymentJob,
   "ngonlenin.poll": (ctx) => runAction(ctx, null, poll, {}),
   "leagueDocuments.purge": purgeDocuments,
   "assignments.purgeFiles": purgeFiles,
