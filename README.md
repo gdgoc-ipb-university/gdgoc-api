@@ -110,6 +110,10 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `INCIDENT_WEBHOOK_URL` | API | Discord webhook of the incident channel; unset turns alerts off. A secret |
 | `PORT` | API | Port on 127.0.0.1, default 3340 |
 
+## Migration checks
+
+Run [the read comparator](tools/migration/README.md) against two isolated rehearsal copies with matching data.
+
 ## Deployment
 
 Production deploys from `release` and staging from `main`, each by a timer on its host that builds, migrates, switches and health-checks, with a switch back on failure ([#17](https://github.com/gdgoc-ipb-university/gdgoc-api/issues/17)):
