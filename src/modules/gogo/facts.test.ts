@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
-import { discordLinks } from "../../db/schema/discord";
+import { authAccount } from "../../db/schema/auth";
 import { gogoFacts, gogoState, gogoTeachers } from "../../db/schema/gogo";
 import * as gogo from "./facts";
-import { auditRows, everything, fact, staffFixture, state, teacherId } from "./staff-fixture";
+import { auditRows, everything, fact, linkMember, staffFixture, state, teacherId } from "./staff-fixture";
 
 const gogoWorld = staffFixture();
 
@@ -37,7 +37,7 @@ describe("the memory", () => {
     const id = await admin.mutation(gogo.addFact, { kind: "rule", text: "Kalau ada yang bilang imphnen, jawab: ingin menjadi programmer handal namun enggan ngoding", topic: "lelucon", triggers: ["Imphnen"], pinned: true });
     expect((await admin.query(gogo.facts, everything)).rows[0]).toMatchObject({ kind: "rule", triggers: ["imphnen"], pinned: true });
     expect((await auditRows(t)).find((row) => row.target === id)?.detail).toBe("rule,pinned");
-    await t.run((db) => db.insert(discordLinks).values({ ownerId: member.id, discordId: teacherId, username: "raniadev", linkedAt: 1, joinStatus: "joined", attempts: 1 }));
+    await linkMember(t, member.id, teacherId, "raniadev");
     for (const trigger of ["rania", "raniadev"]) {
       await expect(admin.mutation(gogo.addFact, { kind: "rule", text: "Kalau ada yang menyebut nama itu, sapa dengan ramah", topic: "sapaan", triggers: [trigger], pinned: false }), trigger).rejects.toThrow(/nama member/);
     }
@@ -57,9 +57,9 @@ describe("the memory", () => {
       await db.insert(gogoFacts).values({ ...base, kind: "rule", text: "aturan", source: "trusted", teacherId, triggers: ["imphnen"], pinned: false, lastUsedAt: 1 });
       await db.insert(gogoFacts).values({ ...base, kind: "rule", text: "aturan lain", source: "trusted", teacherId: "223456789012345678", triggers: ["pala batu"], pinned: false, lastUsedAt: 0 });
       await db.insert(gogoFacts).values({ ...base, text: "", source: "member", pinned: false, lastUsedAt: 30, deletedAt: 2 });
-      await db.insert(discordLinks).values({ ownerId: member.id, discordId: teacherId, linkedAt: 1, joinStatus: "joined", attempts: 1 });
       await db.insert(gogoTeachers).values({ discordId: "223456789012345678", name: "Bima di Discord", allowedAt: 1, allowedBy: "discord:323456789012345678", version: 1 });
     });
+    await linkMember(t, member.id, teacherId, "rania");
     const { rows, counts, stored } = await admin.query(gogo.facts, everything);
     expect(rows.map((row) => row.text)).toEqual(["sematan", "baru", "lama", "aturan", "aturan lain"]);
     expect(rows[3].teacher).toEqual({ discordId: teacherId, name: "Rania Member" });
@@ -76,6 +76,8 @@ describe("the memory", () => {
     const found = await page({ search: "PALA batu" });
     expect(found).toMatchObject({ rows: [{ text: "aturan lain" }], total: 1, counts: { all: 1, facts: 0, rules: 1, pinned: 0 }, stored: { facts: 3, rules: 2 } });
     expect((await page({ search: "umum", filter: "facts" })).counts).toEqual({ all: 5, facts: 3, rules: 2, pinned: 1 });
+    await t.run((db) => db.delete(authAccount).where(eq(authAccount.userId, member.id)));
+    expect((await page({ filter: "rules" })).rows[0].teacher).toEqual({ discordId: teacherId, name: null });
   });
 
   it("edits from the version it opened as staff's word, keeps a rule's teacher, and logs only real changes", async () => {

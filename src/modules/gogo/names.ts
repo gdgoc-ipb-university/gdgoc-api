@@ -1,9 +1,10 @@
 import { eq } from "drizzle-orm";
-import { authUser } from "../../db/schema/auth";
+import { authAccount, authUser } from "../../db/schema/auth";
 import { discordLinks } from "../../db/schema/discord";
 import { gogoTeachers } from "../../db/schema/gogo";
 import { memberProfiles } from "../../db/schema/members";
 import type { QueryCtx } from "../../functions";
+import { matchesProvider } from "../discord/linking";
 
 function cached(read: (id: string) => Promise<string | null>) {
   const names = new Map<string, Promise<string | null>>();
@@ -16,6 +17,7 @@ function cached(read: (id: string) => Promise<string | null>) {
 export function discordNames({ db }: QueryCtx) {
   return cached(async (discordId) => {
     const [member] = await db.select({ name: memberProfiles.fullName }).from(discordLinks)
+      .innerJoin(authAccount, matchesProvider)
       .innerJoin(memberProfiles, eq(memberProfiles.ownerId, discordLinks.ownerId)).where(eq(discordLinks.discordId, discordId)).limit(1);
     if (member?.name) return member.name;
     const [teacher] = await db.select({ name: gogoTeachers.name }).from(gogoTeachers).where(eq(gogoTeachers.discordId, discordId)).limit(1);
@@ -36,6 +38,7 @@ export function accountNames({ db }: QueryCtx) {
 export async function knownNames({ db }: QueryCtx) {
   const names = new Set<string>();
   const members = await db.select({ username: discordLinks.username, fullName: memberProfiles.fullName }).from(discordLinks)
+    .innerJoin(authAccount, matchesProvider)
     .leftJoin(memberProfiles, eq(memberProfiles.ownerId, discordLinks.ownerId));
   for (const { username, fullName } of members) {
     if (username) names.add(username);
