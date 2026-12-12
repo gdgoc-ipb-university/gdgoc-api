@@ -30,7 +30,7 @@ export async function edits(base: Snapshot, source: Snapshot) {
   if (!base.tables.includes(component + "user") || !base.tables.includes("_storage")) throw new Error("Incomplete snapshots");
   const result: Edits = new Map();
   for (const name of base.tables) {
-    if (name.endsWith("_tables") || name === component + "jwks") continue;
+    if (name === "_tables" || name === component + "_tables" || name === component + "jwks") continue;
     const [before, after] = await Promise.all([base.rows(name), source.rows(name)]);
     if (name === "_storage") {
       // Storage IDs are immutable. Staff edits replace the reference instead of changing the file.

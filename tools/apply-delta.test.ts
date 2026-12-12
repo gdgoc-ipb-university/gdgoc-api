@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
 import { authUser } from "../src/db/schema/auth";
 import { gogoFactVectors } from "../src/db/schema/gogo";
+import { leagueSubmissions } from "../src/db/schema/league";
 import { memberCards, memberProfiles, memberStats } from "../src/db/schema/members";
 import { testDatabase, type TestDatabase } from "../test/db";
 import { delta } from "./apply-delta";
@@ -55,6 +56,25 @@ it("previews, applies, replays and reverses changes with target-only writes inta
   expect((await delta(db, next, base, save)).conflicts).toEqual([]);
   expect(await cards()).toEqual(["old", "target"]);
   expect((await db.select().from(memberProfiles))[0]).toMatchObject({ instagram: "test", completedAt: null });
+});
+
+it("reconciles League submission arrays and skips the committed edit on replay", async () => {
+  const work = doc("work", { teamId: "team", season: "test", revision: 1, links: [], files: [], updatedAt: 1, updatedBy: "user" });
+  const changed = { ...work, revision: 2, files: [{ field: "demo", uploadId: "file" }] };
+  const base = await fixture.archive({ ...baseData, leagueSubmissions: [work] });
+  const next = await fixture.archive({ ...baseData, leagueSubmissions: [changed] });
+  const { db } = database;
+  await convert(db, base, { save, log: () => {} });
+  expect((await delta(db, base, next, save)).conflicts).toEqual([]);
+  expect((await db.select().from(leagueSubmissions))[0]?.files).toEqual(changed.files);
+  expect((await delta(db, base, next)).pending.size).toBe(0);
+});
+
+it("stops instead of skipping an unmapped user table with a manifest suffix", async () => {
+  const base = await fixture.archive({ ...baseData, audit_tables: [] });
+  const next = await fixture.archive({ ...baseData, audit_tables: [doc("added")] });
+  await convert(database.db, await fixture.archive(baseData), { save, log: () => {} });
+  await expect(delta(database.db, base, next, save)).rejects.toThrow();
 });
 
 it("keeps the entire database intact on a conflict, even one arising during a file copy", async () => {
