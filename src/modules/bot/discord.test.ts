@@ -4,7 +4,7 @@ import { leagueSeason, type LeagueTrack } from "../../../packages/shared/src/lib
 import { testConfig } from "../../../test/config";
 import { testDatabase } from "../../../test/db";
 import { createApp } from "../../app";
-import { authUser } from "../../db/schema/auth";
+import { authAccount, authUser } from "../../db/schema/auth";
 import { botRequests, discordLinks } from "../../db/schema/discord";
 import { leagueTeamMembers, leagueTeams } from "../../db/schema/league";
 import { memberProfiles } from "../../db/schema/members";
@@ -15,7 +15,7 @@ let database: Awaited<ReturnType<typeof testDatabase>>;
 beforeAll(async () => { database = await testDatabase(); });
 afterAll(async () => { await database.drop(); });
 afterEach(async () => {
-  for (const table of [botRequests, discordLinks, authUser, memberProfiles, leagueTeamMembers, leagueTeams, assignments, assignmentSubmissions, cohorts, enrolments, flagSolves]) {
+  for (const table of [botRequests, discordLinks, authAccount, authUser, memberProfiles, leagueTeamMembers, leagueTeams, assignments, assignmentSubmissions, cohorts, enrolments, flagSolves]) {
     await database.db.delete(table);
   }
 });
@@ -40,7 +40,10 @@ async function account(t: T, email: string, { member = true, onboarded = true, d
       ownerId, fullName: `Nama ${email.split("@")[0]}`, campus: "IPB University", studyProgram: "Ilmu Komputer", nextStep: onboarded ? 6 : 3, revision: 1, updatedAt: Date.now(), memberType: "member",
       ...(onboarded ? { completedAt: Date.now() } : {}), ...(deactivated ? { deactivatedAt: Date.now() } : {}),
     });
-    if (discordId) await db.insert(discordLinks).values({ ownerId, discordId, username: `user${discordId}`, linkedAt: Date.now(), joinStatus: "joined", attempts: 1 });
+    if (discordId) {
+      await db.insert(authAccount).values({ id: `da-${ownerId}`, userId: ownerId, accountId: discordId, providerId: "discord", createdAt: new Date(), updatedAt: new Date() });
+      await db.insert(discordLinks).values({ ownerId, discordId, username: `user${discordId}`, linkedAt: Date.now(), joinStatus: "joined", attempts: 1 });
+    }
   });
   return ownerId;
 }
@@ -76,6 +79,20 @@ describe("GET /bot/v1/discord/<id>/status", () => {
     expect(Object.keys(body).sort()).toEqual(["serverTime", "status"]);
     return body.status;
   };
+
+  it("withholds status and private progress after a missed unlink or relink, before reconciliation", async () => {
+    const { t, member } = await world();
+    const hidden = async () => {
+      expect(await status(t, ids.member)).toEqual(notLinked);
+      const response = await get(t, `/bot/v1/discord/${ids.member}/member`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ member: null });
+    };
+    await t.db.update(authAccount).set({ accountId: ids.nobody }).where(eq(authAccount.userId, member));
+    await hidden();
+    await t.db.delete(authAccount).where(eq(authAccount.userId, member));
+    await hidden();
+  });
 
   it("says a linked member is a member, with no team", async () => {
     const { t } = await world();

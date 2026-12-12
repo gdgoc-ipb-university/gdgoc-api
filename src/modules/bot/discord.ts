@@ -8,11 +8,12 @@ import { memberProfiles } from "../../db/schema/members";
 import { assignmentSubmissions, cohorts, enrolments, flagSolves } from "../../db/schema/programs";
 import { unique } from "../../db/unique";
 import { query, type QueryCtx } from "../../functions";
+import { currentLinks } from "../discord/linking";
 import { roleFactsOf } from "../discord/role-facts";
 import { links, published, taskView } from "./tasks";
 
 async function account(ctx: QueryCtx, discordId: string) {
-  const link = unique(await ctx.db.select().from(discordLinks).where(eq(discordLinks.discordId, discordId)).limit(2), "Discord link");
+  const link = unique(await currentLinks(ctx).where(eq(discordLinks.discordId, discordId)).limit(2), "Discord link");
   if (!link) return null;
   const facts = await roleFactsOf(ctx, link.ownerId);
   return facts?.active ? { ownerId: link.ownerId, facts } : null;
