@@ -142,6 +142,10 @@ Keep `DISCORD_ROLE_IDS` unset on staging. Before adding a managed role in produc
 run `bun tools/discord-preview.ts <key> <roleId>` with the deployment settings. It only reads Discord
 and reports affected accounts by ID and username, so keep the output private.
 
+Bogor Run issues a signed seed at `POST /bogorRun/issueRun`. `POST /bogorRun/submitRun` replays the inputs with
+the shared engine and saves a verified score once. The worker prunes run records after 30 days, keeping bests and
+counts. Changes publish `board:run` on Postgres channel `live` for the bridge in #4.
+
 ## Live updates
 
 The API process listens on PostgreSQL channel `live` before accepting requests. Use

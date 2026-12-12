@@ -1,0 +1,17 @@
+[Unit]
+Description=GDGoC IPB PostgreSQL 17 (operator-initialized data directory)
+After=network-online.target
+
+[Service]
+Type=exec
+Environment=PATH=/usr/lib/postgresql/17/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/credentials/gdgoc-api/archive.env
+ExecStart=/usr/lib/postgresql/17/bin/postgres -D %h/gdgoc-api/pgdata -h 127.0.0.1
+KillSignal=SIGINT
+TimeoutStopSec=infinity
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+
+[Install]
+WantedBy=default.target
