@@ -37,18 +37,24 @@ plan() {
   binding=$(digest "$state/plan")
 }
 
-authorize() {
-  local gate=$state/approve now expires line route=cf
-  private "$gate" 600
+switch_window() {
+  local now day
   now=$(date +%s)
+  ((now < expires && expires <= now + 900))
+  if [[ $target == production && $action == switch ]]; then
+    day=$(TZ=Asia/Jakarta date +%Y%m%d%H)
+    [[ $day == 2026121701 || $day == 2027010701 ]]
+  fi
+}
+
+authorize() {
+  local gate=$state/approve line route=cf
+  private "$gate" 600
   read -r expires line <"$gate"
-  [[ $expires =~ ^[1-9][0-9]{9}$ ]] && ((expires >= now && expires <= now + 900)) || return 1
+  [[ $expires =~ ^[1-9][0-9]{9}$ ]]
+  switch_window
   if [[ $target == staging ]]; then
     route=webhook:$CUTOVER_SITE/league/payments/ngonlenin
-  elif [[ $action == switch ]]; then
-    local day
-    day=$(TZ=Asia/Jakarta date +%Y%m%d%H)
-    [[ $day == 2026121701 || ( $day > 2027010699 && $day == *01 ) ]]
   fi
   [[ $line == "$authority $target $action $binding $route" ]]
   attempt=$(mktemp -d "$state/attempt.XXXXXXXX")
