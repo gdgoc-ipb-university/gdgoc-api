@@ -3,6 +3,8 @@ import { Elysia, t } from "elysia";
 import { botRateLimit, parseSince, requestsAvailable } from "../../../packages/shared/src/lib/bot-api";
 import { gogoChannels, gogoFacts, gogoRequests, gogoTeachers } from "../../db/schema/gogo";
 import { type FunctionDeps, mutation, query, runMutation, runQuery } from "../../functions";
+import { parseFactPush, parseTeacherPush, type Parsed } from "../../../packages/shared/src/lib/gogo-sync";
+import * as gogoPush from "./push";
 import { rateLimited, reply, serveKey } from "../bot/access";
 import { factView, gogoState, liveFacts, patchState, type FactView } from "./store";
 
@@ -92,6 +94,23 @@ export const changes = query({
 type Answer = { status: number; body: object };
 const bad = (message: string): Answer => ({ status: 400, body: { error: "bad_request", message } });
 
+const maxBody = 256 * 1024;
+type Push = (ctx: FunctionDeps, body: unknown) => Promise<Answer>;
+/** A push that parses its body into a whole request or a 400, and answers with what the mutation returns. */
+function push<T>(parse: (body: unknown) => Parsed<T>, apply: (ctx: FunctionDeps, value: T) => Promise<object>): Push {
+  return async (ctx, body) => {
+    const parsed = parse(body);
+    if (!parsed.ok) return { status: 400, body: { error: "bad_request", message: parsed.message } };
+    return { status: 200, body: await apply(ctx, parsed.value) };
+  };
+}
+
+/** The push endpoints, by path. */
+const pushes: Record<string, Push> = {
+  facts: push(parseFactPush, (ctx, changes) => runMutation(ctx, null, gogoPush.facts, { changes })),
+  teachers: push(parseTeacherPush, (ctx, changes) => runMutation(ctx, null, gogoPush.teachers, { changes })),
+};
+
 async function route(deps: FunctionDeps, request: Request): Promise<Answer> {
   const url = new URL(request.url), path = url.pathname.slice(prefix.length);
   if (request.method === "GET" && path === "changes") {
@@ -99,7 +118,13 @@ async function route(deps: FunctionDeps, request: Request): Promise<Answer> {
     if (since === null) return bad("since must be a version, a whole number from 0");
     return { status: 200, body: await runQuery(deps, null, changes, { since }) };
   }
-  return { status: 404, body: { error: "not_found" } };
+  const push = request.method === "POST" && Object.hasOwn(pushes, path) ? pushes[path] : undefined;
+  if (!push) return { status: 404, body: { error: "not_found" } };
+  const bytes = await request.arrayBuffer();
+  if (bytes.byteLength > maxBody) return { status: 413, body: { error: "too_large" } };
+  let body: unknown;
+  try { body = JSON.parse(new TextDecoder().decode(bytes)); } catch { return bad("the body must be JSON"); }
+  return push(deps, body);
 }
 
 // Authenticate and charge the sync bucket before revealing paths or parsing a push. A failed push
