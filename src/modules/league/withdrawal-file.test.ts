@@ -8,7 +8,7 @@ import { accessLog, memberProfiles, roleAssignments, roles } from "../../db/sche
 import { withdrawalDownload } from "./downloads";
 
 let api: ApiTest;
-const open = (subject: string, withdrawalId: string) => api.withIdentity({ subject }).mutation(withdrawalDownload, { withdrawalId });
+const open = (subject: string, withdrawalId: string) => api.withIdentity({ subject }).action(withdrawalDownload, { withdrawalId });
 const gone = { code: "NOT_FOUND", status: 404, message: "Pengajuan ini tidak ditemukan." };
 const cases = [
   { kind: "removal", state: "waiting", ownerId: "captain", targetId: "target", file: "SW01_PENGELUARAN-ANGGOTA_Bima-Putra.pdf", from: "Pengeluaran anggota · Bima Putra oleh kapten Ayu Sari, tim “Meranti”" },

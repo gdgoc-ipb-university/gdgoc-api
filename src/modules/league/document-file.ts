@@ -19,11 +19,11 @@ export async function documentFile(ctx: MutationCtx, caller: AccountAccess, id: 
   if (!doc || (!own && !caller.permissions.has("league.documents.review"))) {
     throw new ApiError("NOT_FOUND", "Dokumen ini tidak ditemukan.", 404);
   }
-  if (own && !viewing) return { key: doc.key, name: doc.name, audit: null };
+  if (own && !viewing) return { key: doc.key, code: doc.code, name: doc.name, audit: null };
 
   const member = await profileName(ctx, doc.ownerId);
   return {
-    key: doc.key, name: own ? doc.name : documentFileName(doc.code, doc.kind, member, doc.format as FileFormat),
+    key: doc.key, code: doc.code, name: own ? doc.name : documentFileName(doc.code, doc.kind, member, doc.format as FileFormat),
     audit: { change: "leagueDocumentDownload", targetId: doc.ownerId, from: `${documentKind(doc.kind)?.label ?? doc.kind} · ${member}, tim “${doc.teamName}”` },
   };
 }

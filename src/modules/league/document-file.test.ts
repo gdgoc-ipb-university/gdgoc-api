@@ -10,7 +10,7 @@ import { documentDownload } from "./downloads";
 let api: ApiTest;
 const gone = { code: "NOT_FOUND", message: "Dokumen ini tidak ditemukan.", status: 404 };
 const open = (subject: string, documentId = "stored", preview = false) => api.withIdentity({ subject, sessionId: `session-${subject}` })
-  .mutation(documentDownload, { documentId, preview });
+  .action(documentDownload, { documentId, preview });
 
 beforeAll(async () => {
   api = await apiTest({ R2_ENDPOINT: "https://objects.invalid", R2_ACCESS_KEY_ID: "test-key", R2_SECRET_ACCESS_KEY: "test-secret", LEAGUE_SUBMISSIONS_BUCKET: "league" });
