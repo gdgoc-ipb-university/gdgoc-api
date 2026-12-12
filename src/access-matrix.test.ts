@@ -91,6 +91,8 @@ const OPEN: Record<string, string> = {
   "league.create": "a participant forms their own team",
   "league.join": "a participant joins by invitation",
   "leaguePayments.clock": "public: the server's time, for the payment step's countdown (payments.test.ts)",
+  "leagueUploads.request": "participant access checked in uploads.test.ts",
+  "leagueUploads.confirm": "participant access checked in uploads.test.ts",
   "leagueUploads.download": "the file's own team, or a holder of league.view with a log line; during a view, as the viewed account, logged under the staff account (work-file.test.ts, view-downloads.test.ts)",
   "leagueDocuments.download": "the document's member, their captain, or a holder of league.documents.review with a log line; during a view, as the viewed account, logged under the staff account (document-file.test.ts, view-downloads.test.ts)",
   "leagueWithdrawals.download": "the one who asked, or a holder of league.withdrawals.review with a log line; during a view, as the viewed account, logged under the staff account (withdrawal-file.test.ts, view-downloads.test.ts)",

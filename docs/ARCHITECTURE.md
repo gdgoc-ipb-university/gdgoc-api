@@ -49,7 +49,7 @@ The API keeps the paths production's consumers call today, so the switch moves t
 | `/bot/v1/*`, Gogo's sync and memory search | the chapter's Discord bot, with its keys |
 | `/league/payments/ngonlenin` | Ngonlenin's `payment.paid` webhook, signed |
 
-Routes for the frontend are grouped by module under the names of today's Convex functions (`GET /league/mine` for `league.mine`) and called through Eden Treaty with the `App` type.
+Routes for the frontend are grouped by module under the names of today's Convex functions (`POST /league/mine` for `league.mine`) and called through Eden Treaty with the `App` type.
 
 Members submit and read their own requests at `/techSupport/submit` and `/techSupport/mine`.
 Only holders of `techSupport.handle` can read `/techSupport/queue` or update a request at `/techSupport/handle`.
@@ -117,6 +117,10 @@ channel `live` for #4. The judging code stays on the staff side.
 
 Staff use `/leagueStaff` for the team list, totals and export. Only `league.manage` can import registrations
 through `/league/importRegistrations`, which looks up the current captains again.
+
+For submitted works, the captain gets a signed PUT from `/leagueUploads/request` and calls
+`/leagueUploads/confirm` after the upload. The API verifies the bytes and records the hash. The work
+remains unsubmitted until the captain saves it. The existing audited download serves the team and staff.
 
 ## Live updates
 
