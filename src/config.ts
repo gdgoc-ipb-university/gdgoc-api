@@ -49,6 +49,8 @@ export type Config = {
   leagueTeamsOpen: boolean;
   leagueMaintenance: LeagueMaintenance | null;
   leaguePaymentConfigured: boolean;
+  ngonlenin: ReturnType<typeof ngonleninConfig>;
+  ngonleninWebhookSecret?: string;
   leaguePaymentTest: boolean;
   leagueSubmissionsOpen: boolean;
   leagueSubmissionsClosesAt: number;
@@ -96,7 +98,9 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     photoBucket: bucketConfig({ ...env, LEAGUE_SUBMISSIONS_BUCKET: env.MEMBER_PHOTOS_BUCKET }),
     ownerEmails: (env.APPRECIATION_ADMIN_EMAILS ?? "").split(",").map((email) => email.trim().toLowerCase()).filter(Boolean),
     leagueMaintenance: maintenanceFrom(env),
-    leaguePaymentConfigured: ngonleninConfig({ NGONLENIN_API_KEY: env.NGONLENIN_API_KEY }) !== null,
+    leaguePaymentConfigured: ngonleninConfig(env) !== null,
+    ngonlenin: ngonleninConfig(env),
+    ngonleninWebhookSecret: env.NGONLENIN_WEBHOOK_SECRET?.trim() || undefined,
     leaguePaymentTest: env.LEAGUE_PAYMENT_TEST === "true",
     leagueSubmissionsOpen: env.LEAGUE_SUBMISSIONS_OPEN === "true",
     leagueSubmissionsClosesAt: closeOverride(env.LEAGUE_SUBMISSIONS_CLOSES_AT) ?? submissionClosesAt,

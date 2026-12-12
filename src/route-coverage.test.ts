@@ -13,6 +13,8 @@ const infrastructure: Record<string, true> = {
   "GET /health": true,
   "WS /live": true, // Authenticated before upgrade, then authorized per topic (live/live.test.ts).
   "ALL /api/auth/*": true,
+  // The provider signs the raw HTTP body. No cookie or browser session (ngonlenin.test.ts).
+  "POST /league/payments/ngonlenin": true,
 };
 
 function routesOutsideServe(routes: App["routes"]) {
@@ -39,7 +41,7 @@ describe("module route coverage", () => {
 
   it("flags raw handlers even on GET or alongside an infrastructure route", () => {
     const raw = () => "unprotected";
-    const app = new Elysia().get("/api/auth/extra", raw).post("/health", raw);
-    expect(routesOutsideServe(app.routes)).toEqual(["GET /api/auth/extra", "POST /health"]);
+    const app = new Elysia().get("/api/auth/extra", raw).post("/health", raw).get("/league/payments/ngonlenin", raw);
+    expect(routesOutsideServe(app.routes)).toEqual(["GET /api/auth/extra", "POST /health", "GET /league/payments/ngonlenin"]);
   });
 });
