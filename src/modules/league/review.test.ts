@@ -6,7 +6,8 @@ import type { ApiTest as Test } from "../../../test/api";
 import { leagueDocuments, leagueParticipants, leaguePayments, leagueTeamMembers, leagueTeams, leagueWithdrawals, accessLog } from "../../db/schema";
 import { code } from "./files.testing";
 import { account as createAccount, leagueTests } from "./teams.testing";
-import { acceptMember, reviewTeam, reviewTeams } from "./review";
+import { acceptMember, decide, reviewTeam, reviewTeams } from "./review";
+import { decide as decideWithdrawal } from "./decisions";
 
 const setup = leagueTests();
 const minute = 60_000;
@@ -43,6 +44,35 @@ const stored = (t: Test, teamId: string, ownerId: string, kind: string, review: 
 const list = { search: "", state: "all" as const, track: "all", page: 1, pageSize: 25 };
 
 describe("documents reviewed per team", () => {
+  it("checks self-review and member removal in the team's season, not the current roster", async () => {
+    const t = await setup({ APPRECIATION_ADMIN_EMAILS: "staff@example.com,reviewer@example.com" });
+    const { teamId, people: [removed, member] } = await team(t, "old");
+    const captain = await createAccount(t, "reviewer@example.com");
+    const staff = await account(t, "staff@example.com", { member: true });
+    const documentId = await stored(t, teamId, member.id, "pelajar", "waiting");
+    const season = "previous";
+    const [{ withdrawalId }, removal] = await t.run(async (db) => {
+      await db.update(leagueTeams).set({ season, captainId: captain.id }).where(eq(leagueTeams.id, teamId));
+      await db.insert(leagueTeamMembers).values({ teamId, season, ownerId: captain.id, joinedAt: Date.now() });
+      await db.update(leagueTeamMembers).set({ season }).where(eq(leagueTeamMembers.teamId, teamId));
+      await db.update(leagueDocuments).set({ season }).where(eq(leagueDocuments.id, documentId));
+      const statement = { teamId, season, name: "letter.pdf", size: 100, state: "waiting" as const, createdAt: Date.now() };
+      return db.insert(leagueWithdrawals).values([
+        { ...statement, ownerId: member.id, kind: "member", key: "letter.pdf" },
+        { ...statement, ownerId: captain.id, targetId: removed.id, kind: "removal", key: "removal.pdf" },
+      ]).returning({ withdrawalId: leagueWithdrawals.id });
+    });
+    const args = { teamId, ownerId: member.id };
+    expect(await code(captain.mutation(decide, { documentId, decision: "accepted" }))).toBe("FORBIDDEN");
+    expect(await code(captain.mutation(acceptMember, args))).toBe("FORBIDDEN");
+    expect(await code(captain.mutation(decideWithdrawal, { withdrawalId, decision: "refused", reason: "No" }))).toBe("FORBIDDEN");
+    expect(await staff.mutation(acceptMember, args)).toBe(1);
+    await staff.mutation(decideWithdrawal, { withdrawalId, decision: "confirmed" });
+    await staff.mutation(decideWithdrawal, { ...removal, decision: "confirmed" });
+    expect(await t.run((db) => db.select().from(leagueTeamMembers))).toMatchObject([{ ownerId: captain.id }]);
+    const [current] = await t.run((db) => db.select().from(leagueParticipants).where(eq(leagueParticipants.ownerId, removed.id)));
+    expect(current.removal).toBeNull();
+  });
   it("lists each team once, by where its documents stand, the longest wait first, and counts each state", async () => {
     const t = await setup();
     const owner = await account(t, "owner@example.com", { participant: false, member: true });

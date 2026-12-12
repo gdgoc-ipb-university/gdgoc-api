@@ -11,6 +11,7 @@ const infrastructure: Record<string, true> = {
   "GET /openapi": true,
   "GET /openapi/json": true,
   "GET /health": true,
+  "WS /live": true, // Authenticated before upgrade, then authorized per topic (live/live.test.ts).
   "ALL /api/auth/*": true,
   // The provider signs the raw HTTP body. No cookie or browser session (ngonlenin.test.ts).
   "POST /league/payments/ngonlenin": true,

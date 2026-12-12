@@ -51,6 +51,66 @@ The API keeps the paths production's consumers call today, so the switch moves t
 
 Routes for the frontend are grouped by module under the names of today's Convex functions (`POST /league/mine` for `league.mine`) and called through Eden Treaty with the `App` type.
 
+Members submit and read their own requests at `/techSupport/submit` and `/techSupport/mine`.
+Only holders of `techSupport.handle` can read `/techSupport/queue` or update a request at `/techSupport/handle`.
+Submissions and status changes publish `staff:support` on the Postgres channel `live` for #4.
+
+Verified accounts manage their own drafts under `/appreciations`. Each write checks the revision. Only
+`appreciations.review` holders see submitted records in the queue, search and history or add a review.
+
+Under `/gatherings`, staff with `gatherings.manage` manage the schedule and door helper grants.
+Helpers see only the gatherings they help with. Status counts and audience sizes follow the visible list.
+
+At an open door, staff and assigned helpers can scan a current member card or check someone in by
+hand. Only staff can export the attendance list or undo check-ins. Members see their own history.
+
+`/cohorts` shows staff the program list with enrolment counts. Staff with `programs.manage` edit
+the roster definitions. A verified account can check its invitation and claim enrolments before
+onboarding. The internal `seedCatalyst` mutation creates the first Catalyst cohort once.
+
+Roster reads require `programs.view`, changes and import planning require `programs.manage`, and
+the Bevy export of active participants requires `members.export`. Import preserves withdrawals.
+
+Cohort managers assign one team per active participant. The participant's `myTeams` view shares
+only teammate names and role labels and leaves withdrawn participants out.
+
+Only cohort managers grant mentoring per role. A mentor sees the names of active participants
+in those roles. Active participants cannot also become mentors of their own cohort.
+
+The Challenge worker rebuilds `/flags/board` and per-task counts in one transaction. A burst
+of solves requests one refresh after ten seconds. `/flags/solves` is for assignment reviewers.
+
+`/assignments/submitFlag` checks the audience and deadline, then counts attempts and awards
+locked points in the same serializable write. Staff with the answer cannot compete. A committed
+attempt invalidates `challenge:<assignmentId>`; the worker publishes `board:challenge` after rebuilding.
+
+Assignment editors need `assignments.manage`. The editor retains prior slugs, validates cohort roles
+and rich instructions, and protects tasks with submissions or solves from deletion or a return to draft.
+
+Members read their own assignment status under `/assignments`. Detail opens by current slug,
+previous slug or ID. Only editors get a flag's answer. Download URLs for the caller's own files
+expire after 15 minutes and use `ASSIGNMENT_SUBMISSIONS_BUCKET`.
+
+`/assignments/generateUploadUrl` takes `assignmentId`, `size` and `contentType` and returns
+`{ url, storageId }`. PUT the file within five minutes using the declared type, exact size and
+`If-None-Match: *`. Then call `attachFile` with that key, task and name. The API reads R2 metadata
+outside the write transaction. Pending files expire after 24 hours. The worker purges rejected,
+superseded and abandoned uploads. Production needs PUT, HEAD, GET and DELETE access to
+`ASSIGNMENT_SUBMISSIONS_BUCKET`; the browser's PUT must be allowed by bucket CORS.
+
+Staff with either assignment management or global review access can list all tasks. Only
+managers grant reviewers. The personal review queue includes cohort mentors and individual
+reviewers and leaves out automatically scored tasks.
+
+A global assignment reviewer, an assigned reviewer or a mentor of the target role can grade a
+submission. The latest review and history are written together. Requests for revision reopen a
+closed task for the named submitter only. Submission rows expose email to global reviewers,
+and CSV pages require the separate `members.export` key to include addresses.
+
+Missing work is counted from active community members or the target cohort roster, including
+unclaimed places. Only global reviewers see email addresses. The participant overview includes
+teammates by name and the caller’s submitted work or locked Challenge points.
+
 The `/league` routes use a participant profile for the current season, independent of chapter membership.
 Team changes enqueue Discord sync in the write transaction and publish a `team:<id>` invalidation on Postgres
 channel `live` for #4. The judging code stays on the staff side.
@@ -66,9 +126,20 @@ with the version that was open. Identical retries return the same receipt.
 Registration documents use `/leagueDocuments`. Reviewers accept them or ask for a replacement with a reason.
 Statements for withdrawals and removals use `/leagueWithdrawals`. Each staff queue has its own review
 permission. The API publishes query names to `staff:documents`, `staff:withdrawals` and the team's topic
-inside the transaction. The worker deletes superseded objects through `leagueDocuments.purge`.
+inside the transaction. Browser PUTs write only to temporary objects. The API saves the verified bytes
+under a new private key; reusing a PUT cannot change accepted files. The worker deletes superseded files,
+temporary objects and abandoned verification copies through `leagueDocuments.purge`.
 
 ## Live updates
+
+The API process listens on PostgreSQL channel `live` before accepting requests. Use
+`await notify(ctx.db, topic, ["module.query"])` from `src/live/notices.ts` inside a mutation.
+The browser sends `{"type":"subscribe","topic":"team:42"}` or the corresponding `unsubscribe`.
+The server replies with `subscribed` or `refused` for each subscribe. Changes carry only
+`{"topic":"team:42","queries":["league.mine"]}`. Reconnect and resubscribe when the socket closes,
+including session renewal every five minutes. A `{"type":"refresh"}` message after the database
+listener reconnects means refetch every active live query, as a socket reconnect does.
+
 
 1. A tab opens one WebSocket to `/live` with its session cookie and subscribes to topics, such as `team:<id>`. The server checks each subscription against the member's access.
 2. A write names the topics it changes inside its transaction (`notify(topic, queries)`), which runs `pg_notify`. Postgres delivers it only if the transaction commits.
@@ -78,3 +149,28 @@ inside the transaction. The worker deletes superseded objects through `leagueDoc
 ## Shared code
 
 `packages/shared` holds the rules the frontend also runs: league fees and rules, permissions, the Bogor Run engine. Until the switch it is a copy of `gdgoc-web/src/lib` files, listed in `packages/shared/files.txt`; CI fails when a copy differs from gdgoc-web's `main`. After the switch gdgoc-web imports the package instead.
+
+## Browser hook for live queries
+
+In gdgoc-web's client adapter, create the hook once at module scope. Pass React's own hooks so the
+browser uses the same React instance as the app. No connection opens during server rendering.
+
+```ts
+import { useEffect, useRef } from "react";
+import { createUseLive } from "gdgoc-api/packages/shared/live";
+
+export const useLive = createUseLive(apiUrl, { useEffect, useRef });
+```
+
+In a component with the corresponding TanStack Query results, pass their refetch functions.
+Use a null topic when the screen has no team. Set the last argument only while a payment code is live.
+
+```ts
+const topic = teamId ? `team:${teamId}` : null;
+useLive(topic, "league.mine", home.refetch);
+useLive(topic, "leaguePayments.current", payment.refetch, codeIsLive);
+```
+
+A subscription acknowledgement refetches the topic on initial connect and reconnect. A notice
+refetches the named queries only. Pending payments poll every five seconds while disconnected.
+The last unmount cancels polling and reconnect timers and closes the tab's socket.

@@ -38,9 +38,9 @@ export async function notify({ db }: QueryCtx, topic: string, queries: string[])
   await db.execute(sql`select pg_notify('live', ${payload})`);
 }
 
-export async function membershipOf({ db }: QueryCtx, ownerId: string): Promise<typeof leagueTeamMembers.$inferSelect | null> {
+export async function membershipOf({ db }: QueryCtx, ownerId: string, season: string = leagueSeason): Promise<typeof leagueTeamMembers.$inferSelect | null> {
   const [row] = await db.select().from(leagueTeamMembers)
-    .where(and(eq(leagueTeamMembers.ownerId, ownerId), eq(leagueTeamMembers.season, leagueSeason)))
+    .where(and(eq(leagueTeamMembers.ownerId, ownerId), eq(leagueTeamMembers.season, season)))
     .orderBy(leagueTeamMembers.creationTime, leagueTeamMembers.id).limit(1);
   return row ?? null;
 }
