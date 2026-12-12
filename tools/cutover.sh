@@ -62,7 +62,7 @@ if [[ $action == switch ]]; then
   writer gdgoc-api.service
   writer gdgoc-api-worker.service
   health "$API_URL"
-  backend live false
+  backend live
   idle_imports
   forward
 else

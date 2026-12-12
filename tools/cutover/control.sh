@@ -13,14 +13,22 @@ web() {
 }
 convex() { (cd "$state/cli" && ./node_modules/.bin/convex "$@"); }
 
+# One RPC, one validated state. No output, multiple replies and RPC errors all fail.
+backend_state() {
+  convex run cutover:status '{}' | jq -ers --arg target "$target" --arg revision "$release" '
+    select(length == 1) | .[0] |
+    select(.target == $target and .revision == $revision and .cronGuard == true) |
+    if .mode == "live" and .cronsPaused == false then "live"
+    elif .mode == "live" and .cronsPaused == true then "paused"
+    elif .mode == "frozen" and .cronsPaused == true and .authFrozen == true and
+      .legacyFrozen == true and .storageFrozen == true and .drained == true then "frozen"
+    else empty end'
+}
+
 backend() {
-  local status
-  status=$(convex run cutover:status '{}') || return 1
-  jq -e --arg target "$target" --arg revision "$release" --arg mode "$1" --argjson paused "$2" '
-    .target == $target and .revision == $revision and .mode == $mode and .cronGuard == true and
-    .cronsPaused == $paused and ($mode == "live" or
-      (.authFrozen == true and .legacyFrozen == true and .storageFrozen == true and .drained == true))
-  ' <<<"$status"
+  local actual
+  actual=$(backend_state) || return 1
+  [[ $actual == "$1" ]]
 }
 
 pause() {

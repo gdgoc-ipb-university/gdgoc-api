@@ -22,7 +22,10 @@ case $name in
     esac ;;
   ssh) shift 7; exec "$@" ;;
   curl) if [[ $* == *health ]]; then echo '{"ok":true}'; else event page; echo 200; fi ;;
-  date) if [[ $1 == +%Y%m%d%H ]]; then echo 2026121701; else exec /usr/bin/date "$@"; fi ;;
+  date)
+    if [[ $1 != +%Y%m%d%H ]]; then exec /usr/bin/date "$@"; fi
+    [[ $TZ == Asia/Jakarta ]]
+    if [[ -n ${LATE:-} && $(<mode) == frozen ]]; then echo 2026121702; else echo "${WIB:-2026121701}"; fi ;;
   sync) event sync ;;
   bun)
     case $1 in
@@ -50,9 +53,19 @@ case $name in
       'env get') event readback; cat paused ;;
       'run cutover:status')
         event status
-        jq -n --arg mode "$(cat mode)" --argjson paused "$(cat paused)" --arg revision "$REVISION" \
+        reply=$(jq -n --arg mode "$(<mode)" --argjson paused "$(<paused)" --arg revision "$REVISION" \
           --arg target "$DEPLOY_TARGET" --argjson auth "${AUTH:-true}" '{mode:$mode,revision:$revision,target:$target,
-          cronsPaused:$paused,cronGuard:true,authFrozen:$auth,legacyFrozen:true,storageFrozen:true,drained:true}' ;;
+          cronsPaused:$paused,cronGuard:true,authFrozen:$auth,legacyFrozen:true,storageFrozen:true,drained:true}')
+        if [[ -z ${AFTER:-} ]] || grep -Fxq "$AFTER" trace; then
+          case ${GUARD:-} in
+            rpc) echo "$reply"; exit 1 ;;
+            empty) exit 0 ;;
+            malformed) echo private-row; exit ;;
+            multiple) echo "$reply" ;;
+            patch) reply=$(jq -c --argjson patch "$PATCH" '. + $patch' <<<"$reply") ;;
+          esac
+        fi
+        echo "$reply" ;;
       'export --include-file-storage')
         event "export ${4##*/}"
         if [[ -e imported.zip ]]; then cp imported.zip "$4"; else cp native.zip "$4"; fi ;;

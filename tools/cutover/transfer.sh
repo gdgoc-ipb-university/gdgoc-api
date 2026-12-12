@@ -2,25 +2,32 @@
 freeze() {
   step 'pause Convex crons and verify readback'
   pause true
+  backend paused
   step 'install reviewed frozen bundle; verify auth, legacy, storage and drain barriers'
   push push frozen
-  backend frozen true
+  backend frozen
 }
 
 forward() {
+  switch_window
   checkpoint freezing T0
   freeze
   stop_worker
+  backend frozen
+  switch_window
   checkpoint writers T0
   step 'switch HTTP actions with API available for webhooks'
   route elysia
   health "$CUTOVER_SITE"
   step 'activate prebuilt Elysia frontend and check both hosts'
+  backend frozen
+  switch_window
   web elysia
   step 'export frozen T1 with files and verify native ID inventory'
-  backend frozen true
+  backend frozen
   snapshot "$state/T1.zip"
   digest "$state/T1.zip" >"$state/T1.sha256"
+  backend frozen
   step 'reconcile T0 to T1 against concurrent API writes'
   checkpoint applying unknown
   if bun tools/apply-delta.ts "$state/T0.zip" "$state/T1.zip" --apply; then
@@ -32,8 +39,10 @@ forward() {
     return "$rc"
   fi
   step 'start worker and resume schedules'
+  backend frozen
   unit enable --now gdgoc-api-worker.service
   writer gdgoc-api-worker.service
+  backend frozen
   pg resume
   step 'smoke pages, session, bot, unsigned webhook, payment and live subscription'
   bun tools/cutover/smoke.ts elysia
@@ -54,12 +63,14 @@ reverse() {
     read -r prior before expected <"$state/pending"
     [[ $prior =~ ^attempt\.[a-zA-Z0-9]{8}$ ]]
     [[ $(digest "$state/$prior/TARGET.zip") == "$before" && $(digest "$state/$prior/OUT.zip") == "$expected" ]]
-    backend frozen true
+    backend frozen
     idle_imports
     snapshot "$attempt/recovery.zip"
     if python3 -I tools/cutover/verify.py "$state/$prior/OUT.zip" "$attempt/recovery.zip"; then
       pg verify
+      backend frozen
       checkpoint restoring "$base"
+      restore frozen
       return
     fi
     # An indeterminate or partial replacement must never become a new baseline.
@@ -71,18 +82,22 @@ reverse() {
   mkdir -m 700 "$ROLLBACK_FILES"
   bun tools/migration/reverse-download.ts
   idle_imports
-  if [[ $phase == aborting ]] && ! backend frozen true; then
+  local current
+  current=$(backend_state)
+  if [[ $phase == aborting && ( $current == live || $current == paused ) ]]; then
     # Pause or push may never have succeeded. Don't retry the failed operation or
     # import into a writable destination. Prove no candidate edits need moving.
     step 'verify unchanged candidate before abandoning an incomplete freeze'
     bun tools/reverse-delta.ts "$state/T0.zip" "$state/T0.zip" "$attempt/OUT.zip"
     bun tools/delta.ts "$state/T0.zip" "$attempt/OUT.zip" "$state/T0.zip" "$attempt/plan"
     jq -se 'last.complete == true and all(.[]; .complete == true or .table == "memberStats")' "$attempt/plan"
+    backend "$current"
     checkpoint restoring T0
+    restore "$current"
     return
   fi
   step 'verify frozen destination and absence of unfinished imports'
-  backend frozen true
+  [[ $current == frozen ]]
   step 'capture fresh native rollback target'
   snapshot "$attempt/TARGET.zip"
   pg verify
@@ -90,7 +105,7 @@ reverse() {
   bun tools/reverse-delta.ts "$state/$base.zip" "$attempt/TARGET.zip" "$attempt/OUT.zip"
   unzip -tqq "$attempt/OUT.zip"
   manifest "$attempt/OUT.zip"
-  backend frozen true
+  backend frozen
   idle_imports
   pg verify
   step 'import checked full archive, retaining tables outside the import'
@@ -99,28 +114,43 @@ reverse() {
   convex import --replace --yes "$attempt/OUT.zip"
   step 're-export and compare every document and storage checksum before thaw'
   idle_imports
-  backend frozen true
+  backend frozen
   snapshot "$attempt/observed.zip"
   python3 -I tools/cutover/verify.py "$attempt/OUT.zip" "$attempt/observed.zip"
   pg verify
+  backend frozen
   checkpoint restoring "$base"
+  restore frozen
 }
 
-rollback() {
-  fence
-  if [[ $phase != restoring ]]; then reverse; fi
-  step 'restore HTTP actions to Convex'
+restore() {
+  step 'verify destination before restoring HTTP actions to Convex'
+  local current
+  current=$(backend_state)
+  # Only a retry from the durable restoring phase may already have thawed.
+  [[ $# == 0 || $current == "$1" ]]
   route convex
   step 'restore reviewed writable backend with PG fenced'
-  if ! backend live true && ! backend live false; then push push live; fi
+  backend "$current"
+  if [[ $current == frozen ]]; then
+    push push live
+    backend paused
+    current=paused
+  fi
   step 'restore original frontend and verify restart'
   web convex
   step 'resume Convex crons and verify live backend'
-  if ! backend live false; then
+  backend "$current"
+  if [[ $current == paused ]]; then
     pause false
-    backend live false
+    backend live
   fi
   step 'smoke restored pages, session, bot, unsigned webhook and payment'
   bun tools/cutover/smoke.ts convex
   checkpoint restored "$base"
+}
+
+rollback() {
+  fence
+  if [[ $phase == restoring ]]; then restore; else reverse; fi
 }

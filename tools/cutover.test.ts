@@ -67,6 +67,69 @@ it("aborts without repeating a failed pause or push; never imports over live Con
     expect(retry.trace).not.toMatch(/pause true|push frozen|import/);
   }
 });
+
+it("refuses to infer a live backend from a failed or incomplete freeze probe", () => {
+  const f = fixture();
+  expect(f.run("switch", { AUTH: "false" }).code).not.toBe(0);
+  for (const fault of [{ FAIL: "status" }, { GUARD: "rpc" }, { GUARD: "empty" }, { GUARD: "malformed" }, { GUARD: "multiple" },
+    { AUTH: "false" }, { GUARD: "patch", PATCH: '{"drained":false}' }, { GUARD: "patch", PATCH: '{"cronsPaused":false}' }]) {
+    const back = f.run("rollback", fault);
+    expect(back.code).not.toBe(0);
+    expect(back.trace).toContain("pg fence");
+    expect(back.trace.match(/^status$/gm)).toHaveLength(1);
+    expect(back.trace).not.toMatch(/reverse |import|push live|restart|pause false/);
+  }
+});
+
+it("never thaws, restarts or resumes on an unknown restore state", () => {
+  const f = fixture();
+  expect(f.run("switch").code).toBe(0);
+  const first = f.run("rollback", { GUARD: "rpc", AFTER: "map observed.zip" });
+  expect(first.code).not.toBe(0);
+  expect(first.trace).not.toMatch(/push live|restart|pause false/);
+  // The interrupted import must be verified before retrying restoration.
+  const stopped = f.run("rollback", { FAIL: "push live.json" });
+  expect(stopped.trace).toContain("push live.json");
+  for (const fault of [{ FAIL: "status" }, { GUARD: "malformed" }, ...[
+    '{"target":"production"}', '{"revision":"wrong"}', '{"mode":"other"}', '{"cronGuard":null}',
+    '{"authFrozen":false}', '{"storageFrozen":false}', '{"legacyFrozen":false}', '{"cronsPaused":"true"}',
+  ].map(PATCH => ({ GUARD: "patch", PATCH }))]) {
+    const back = f.run("rollback", fault);
+    expect(back.code).not.toBe(0);
+    expect(back.trace.match(/^status$/gm)).toHaveLength(1);
+    expect(back.trace).not.toMatch(/push live|restart|pause false|smoke/);
+  }
+  const pushed = f.run("rollback", { GUARD: "patch", PATCH: '{"cronsPaused":false}', AFTER: "push live.json" });
+  expect(pushed.code).not.toBe(0);
+  expect(pushed.trace).toContain("push live.json");
+  expect(pushed.trace).not.toMatch(/restart|pause false/);
+  const restarted = f.run("rollback", { GUARD: "rpc", AFTER: "restart gdgoc-web.service" });
+  expect(restarted.code).not.toBe(0);
+  expect(restarted.trace).toContain("restart gdgoc-web.service");
+  expect(restarted.trace).not.toMatch(/push live|pause false|smoke/);
+  const resumed = f.run("rollback", { GUARD: "malformed", AFTER: "pause false" });
+  expect(resumed.code).not.toBe(0);
+  expect(resumed.trace).not.toContain("smoke");
+  const retry = f.run("rollback");
+  expect(retry.code, retry.messages).toBe(0);
+  expect(retry.trace).not.toMatch(/push live|pause false/);
+});
+
+it("limits production exposure to the two named WIB hours, not future daily openings", () => {
+  const f = fixture("production");
+  for (const WIB of ["2026121700", "2026121702", "2026121801", "2027010601", "2027010702", "2027010801", "2028010701"]) {
+    const blocked = f.run("switch", { WIB });
+    expect(blocked.code).not.toBe(0);
+    expect(blocked.trace).toBe("");
+  }
+  expect(f.run("switch", { WIB: "2027010701" }).code).toBe(0);
+  expect(f.run("rollback", { WIB: "2027010801" }).code).toBe(0);
+  const late = fixture("production").run("switch", { LATE: "yes" });
+  expect(late.code).not.toBe(0);
+  expect(late.trace).toContain("push frozen");
+  expect(late.trace).not.toMatch(/cf update|restart|apply/);
+});
+
 it("uses T0 after a failed restart, export, or confirmed forward conflict", () => {
   for (const fail of ["restart gdgoc-web.service", "export T1.zip", "apply"]) {
     const f = fixture();
