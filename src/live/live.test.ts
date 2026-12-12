@@ -111,6 +111,36 @@ it("checks flag task visibility, active enrolment and the selected cohort roles"
   expect(await can("task")).toBe(false);
 });
 
+it("matches assignments.get on a signed socket when two active roles share a cohort", async () => {
+  const user = await account(t, "dual@example.com");
+  const roles = ["dev", "pm"];
+  const cohortId = "dual-cohort";
+  await t.run(async (db) => {
+    await db.insert(enrolments).values(roles.map((role) => ({
+      cohortId, ownerId: user.id, email: `${role}@example.com`, name: "Student", role, status: "active" as const, importedAt: 1, importedBy: "owner",
+    })));
+    await db.insert(assignments).values(roles.map((role) => ({
+      id: `dual-${role}`, cohortId, cohortRoles: [role], kind: "flag" as const, status: "published" as const,
+      title: role, description: "", revision: 1, createdAt: 1, updatedAt: 1, createdBy: "owner",
+    })));
+  });
+  const tab = await connect(user.id);
+  const headers = { cookie: await cookie(user.id), origin: config.siteUrl, "content-type": "application/json" };
+  const decisions = [];
+  // Do not assume which enrolment wins. Only the role selected by the HTTP read may subscribe.
+  for (const role of roles) {
+    const id = `dual-${role}`, topic = `challenge:${id}`;
+    const response = await fetch(`http://127.0.0.1:${app.server!.port}/assignments/get`, {
+      method: "POST", headers, body: JSON.stringify({ id }),
+    });
+    expect(response.status).toBe(200);
+    const type = await response.json() === null ? "refused" : "subscribed";
+    expect(await tab.subscribe(topic)).toEqual({ type, topic });
+    decisions.push(type);
+  }
+  expect(decisions.sort()).toEqual(["refused", "subscribed"]);
+});
+
 it("publishes committed query names only and stops on unsubscribe", async () => {
   const tab = await connect("ari");
   const topic = "member:ari";
