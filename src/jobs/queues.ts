@@ -15,6 +15,7 @@ export type JobSpec = {
 };
 
 export const jobs = [
+  { name: "gogoMemory.embedMissing", what: "embed new or edited Gogo facts", owner: "#14", retryLimit: 3 },
   { name: "leaguePayments.create", what: "create one claimed payment at Ngonlenin", owner: "#11", retryLimit: 0 },
   { name: "discord.join", what: "join a linked Discord account to the server", owner: "#13", retryLimit: 3 },
   { name: "discordRoles.sync", what: "update managed Discord roles for one link", owner: "#13", retryLimit: 3 },
