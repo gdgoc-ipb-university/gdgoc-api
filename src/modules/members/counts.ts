@@ -136,23 +136,26 @@ export async function countedStats(db: Tx, owners: ReadonlySet<string>): Promise
 /**
  * Counts every onboarded profile into the `member_stats` row, in one transaction (about 4,500 profiles in Dec 2026).
  * The worker runs it daily (`memberCounts.rebuild`), and it logs any count it had to correct so a write that skipped the
- * helpers shows up. Run it once by hand after the import (`bun tools/crons.ts run memberCounts.rebuild`).
+ * helpers shows up. The converter also runs it once after the import.
  */
 export const rebuild = mutation({
   internal: true,
   args: t.Object({}),
-  handler: async ({ db }) => {
-    const counts = new Map<string, number>();
-    for (const profile of await db.select(counted).from(memberProfiles).where(gt(memberProfiles.completedAt, 0))) {
-      for (const key of countKeys(profile)) counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    const row = await statsRow(db);
-    const rows = toRows(counts);
-    const stored = tally(row?.counts ?? []);
-    const drift = row ? [...new Set([...counts.keys(), ...stored.keys()])].filter((key) => (counts.get(key) ?? 0) !== (stored.get(key) ?? 0)) : [];
-    if (drift.length) console.warn(`memberCounts.rebuild corrected ${drift.join(", ")}`);
-    if (!row) await db.insert(memberStats).values({ counts: rows, rebuiltAt: Date.now() });
-    else if (drift.length) await db.update(memberStats).set({ counts: rows, rebuiltAt: Date.now() }).where(eq(memberStats.id, row.id));
-    return { members: counts.get("members") ?? 0, drift };
-  },
+  handler: ({ db }) => rebuildCounts(db),
 });
+
+/** The converter rebuilds counts inside the same transaction as the imported profiles. */
+export async function rebuildCounts(db: Tx) {
+  const counts = new Map<string, number>();
+  for (const profile of await db.select(counted).from(memberProfiles).where(gt(memberProfiles.completedAt, 0))) {
+    for (const key of countKeys(profile)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const row = await statsRow(db);
+  const rows = toRows(counts);
+  const stored = tally(row?.counts ?? []);
+  const drift = row ? [...new Set([...counts.keys(), ...stored.keys()])].filter((key) => (counts.get(key) ?? 0) !== (stored.get(key) ?? 0)) : [];
+  if (drift.length) console.warn(`memberCounts.rebuild corrected ${drift.join(", ")}`);
+  if (!row) await db.insert(memberStats).values({ counts: rows, rebuiltAt: Date.now() });
+  else if (drift.length) await db.update(memberStats).set({ counts: rows, rebuiltAt: Date.now() }).where(eq(memberStats.id, row.id));
+  return { members: counts.get("members") ?? 0, drift };
+}
