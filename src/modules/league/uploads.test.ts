@@ -114,6 +114,23 @@ describe("Tech League submission files", () => {
     expect(await upload(poster, png(1080, 1350))).toEqual([undefined, "stored"]);
   });
 
+  it("opens a legacy coded key through a temporary team copy, leaving the original available to staff", async () => {
+    const t = await setup();
+    const { captain, mate, teamId } = await team(t);
+    const key = "2026-27/K7M2Q9XA/proposal/legacy.pdf";
+    const bytes = pdf();
+    store().objects.set(key, { body: bytes, type: "application/pdf" });
+    const [args] = await t.run((db) => db.insert(leagueUploads).values({ ...proposal(), teamId, season: leagueSeason,
+      format: "pdf", key, status: "stored", createdBy: captain.id, createdAt: Date.now() }).returning({ uploadId: leagueUploads.id }));
+    const url = await mate.action(uploadDownload, args);
+    expect(url).not.toContain("K7M2Q9XA");
+    expect(new Uint8Array(await (await fetch(url)).arrayBuffer())).toEqual(bytes);
+    await purgeAll(t, store());
+    expect([...store().objects.keys()]).toEqual([key]);
+    const staff = await account(t, "owner@example.com");
+    expect(objectKey(await staff.action(uploadDownload, args))).toBe(key);
+  });
+
   it("limits how many upload addresses a team gets in an hour", async () => {
     const t = await setup();
     const { captain } = await team(t);

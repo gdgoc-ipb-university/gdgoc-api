@@ -4,7 +4,8 @@ import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import { sha256Hex } from "../../../packages/shared/src/lib/s3-sign";
 import type { ApiTest as Test } from "../../../test/api";
 import { testConfig } from "../../../test/config";
-import { giveRole, takeRole } from "../../../test/accounts";
+import { account as sessionAccount, giveRole, systemRoleId, takeRole } from "../../../test/accounts";
+import { start, stop } from "../access/view-lifecycle";
 import { viewer } from "../dashboard/members";
 import { seedRoles } from "../access/seed";
 import { decide, reviewTeam, reviewTeams } from "./review";
@@ -141,6 +142,36 @@ describe("Tech League registration documents", () => {
     expect(await ask()).toBe("OK");
     setSystemTime(Date.parse("2027-01-05T00:00:00+07:00"));
     expect(await ask()).toBe("CLOSED");
+  });
+
+  it("opens only the viewed member's or role's documents and links the audit to the actual staff session", async () => {
+    const t = await setup();
+    const { captain, bima, citra, rows } = await team(t);
+    const { documentId } = await upload(captain, card(rows[1]));
+    const staff = await sessionAccount(t, "owner@example.com");
+    await t.mutation(seedRoles, {});
+    const reason = "Periksa akses dokumen";
+    const open = () => staff.action(documentDownload, { documentId });
+    await staff.mutation(start, { target: { kind: "user", ownerId: bima.id }, reason });
+    expect(new URL(await open()).searchParams.get("response-content-disposition")).toBe('attachment; filename="ktm.jpg"');
+    expect(await code(staff.action(request, card(rows[1])))).toBe("VIEW_AS_READ_ONLY");
+    await staff.mutation(stop, {});
+    await staff.mutation(start, { target: { kind: "user", ownerId: citra.id }, reason });
+    expect(await code(open())).toBe("NOT_FOUND");
+    await staff.mutation(stop, {});
+    await staff.mutation(start, { target: { kind: "role", roleId: await systemRoleId(t, "leagueDocumentReviewer") }, reason });
+    expect(new URL(await open()).searchParams.get("response-content-disposition")).toBe('attachment; filename="K7M2Q9XA_PELAJAR_Nama-bima-a.jpg"');
+    await staff.mutation(stop, {});
+    const logs = await t.run((db) => db.select().from(accessLog));
+    const opens = logs.filter((log) => log.change === "leagueDocumentDownload");
+    expect(opens).toMatchObject([
+      { actorId: staff.id, targetId: bima.id, to: "ktm.jpg", viewAs: { targetId: bima.id, detail: "user" } },
+      { actorId: staff.id, targetId: bima.id, to: "K7M2Q9XA_PELAJAR_Nama-bima-a.jpg", viewAs: { targetId: "", detail: "role:Peninjau Dokumen Tech League" } },
+    ]);
+    for (const entry of opens) {
+      expect(logs.filter((log) => log.viewAs?.id === entry.viewAs!.id).map((log) => log.change).sort())
+        .toEqual(["leagueDocumentDownload", "viewAsEnded", "viewAsStarted"]);
+    }
   });
 
   it("lets the captain replace a waiting document, deleting the old file, and locks an accepted one", async () => {
