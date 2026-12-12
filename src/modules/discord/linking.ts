@@ -67,7 +67,7 @@ const refusal = query({
 });
 
 /** Recheck the provider row after commit. A delayed callback must never recreate a link the owner removed. */
-export async function recordLink(ctx: MutationCtx, userId: string, accountId: string) {
+export async function recordLink(ctx: MutationCtx, userId: string, accountId: string, delayMs = 0) {
   if ((await discordAccount(ctx, userId))?.accountId !== accountId) return;
   const mine = await linkOf(ctx, userId);
   if (mine?.discordId === accountId) return;
@@ -77,7 +77,7 @@ export async function recordLink(ctx: MutationCtx, userId: string, accountId: st
   const [link] = await ctx.db.insert(discordLinks).values({
     ownerId: userId, discordId: accountId, linkedAt: Date.now(), joinStatus: "pending", attempts: 0,
   }).returning({ id: discordLinks.id });
-  await ctx.scheduler.runAfter(0, "discord.join", { linkId: link.id, attempt: 0 });
+  await ctx.scheduler.runAfter(delayMs, "discord.join", { linkId: link.id, attempt: 0 });
 }
 
 const linked = mutation({

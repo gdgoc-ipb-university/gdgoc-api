@@ -10,6 +10,7 @@ import { liveRoutes } from "./live/routes";
 import { rolesRoutes } from "./modules/access/roles";
 import { viewAsRoutes } from "./modules/access/view-routes";
 import { discordLinking } from "./modules/discord/linking";
+import { discordRoleRoutes } from "./modules/discord/staff";
 import { discordRoutes } from "./modules/discord/routes";
 import { dashboardRoutes } from "./modules/dashboard/routes";
 import { downloadRoutes } from "./modules/league/download-routes";
@@ -89,6 +90,7 @@ export function createApp({ db, config, boss }: { db: Db; config: Config; boss?:
     .use(flagsRoutes(deps))
     .use(assignmentsRoutes(deps))
     .use(discordRoutes(deps))
+    .use(discordRoleRoutes(deps))
     .use(dashboardRoutes(deps));
 }
 

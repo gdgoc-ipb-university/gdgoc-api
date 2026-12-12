@@ -24,7 +24,7 @@ export const jobs = [
   // Deletes from R2 the photos a newer upload replaced, refused uploads and removed photos (#7).
   { name: "photos.purge", what: "delete replaced, refused and removed profile photos from R2", owner: "#7", retryLimit: 5 },
   // Sent when a Discord link goes (account deletion, #8; unlinking, #13), in place of Convex's
-  // `scheduleRoleRemoval` job: `{ removalId, requestedAt, attempt }` of a discordRoleRemovals row. Waits until #13.
+  // `scheduleRoleRemoval` job: `{ removalId, requestedAt, attempt }` of a discordRoleRemovals row.
   { name: "discordRoles.removeRoles", what: "take the site's Discord roles off an unlinked account", owner: "#13", retryLimit: 3 },
   // `{ keys }`: registration documents whose rows went with a member leaving their team (account deletion, #8). Waits until #12.
   { name: "leagueDocuments.purge", what: "delete removed Tech League registration documents from R2", owner: "#12", retryLimit: 5 },

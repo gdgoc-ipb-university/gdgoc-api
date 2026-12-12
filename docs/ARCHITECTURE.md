@@ -135,6 +135,13 @@ Discord callback queues `discord.join` after the provider account commits. The w
 Better Auth, verifies the Discord ID and joins the server. `POST /discord/mine` reads that status,
 `/discord/retryJoin` retries a failed join and `/discord/unlink` removes the association without leaving the server.
 
+Staff with `members.view` can check role failures at `POST /discordRoles/health`. A holder of
+`discord.resync` can request a run for one member at `POST /discordRoles/resync`. The nightly
+`discordRoles.reconcile` job repairs missed link callbacks and schedules role checks in pages of 20.
+Keep `DISCORD_ROLE_IDS` unset on staging. Before adding a managed role in production, an operator can
+run `bun tools/discord-preview.ts <key> <roleId>` with the deployment settings. It only reads Discord
+and reports affected accounts by ID and username, so keep the output private.
+
 ## Live updates
 
 The API process listens on PostgreSQL channel `live` before accepting requests. Use

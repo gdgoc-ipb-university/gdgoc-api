@@ -50,6 +50,8 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   "memberOprec.set": ["members.oprec"],
   "photos.removeFor": ["members.manage"],
   ...Object.fromEntries(["setRevoked", "printSelection", "printCards", "issueFor"].map((name) => [`cards.${name}`, ["cards.manage"]])),
+  "discordRoles.health": ["members.view"],
+  "discordRoles.resync": ["discord.resync"],
   "techSupport.queue": ["techSupport.handle"],
   "techSupport.handle": ["techSupport.handle"],
   ...Object.fromEntries(["queue", "search", "history", "review"].map((name) => [`appreciations.${name}`, ["appreciations.review"]])),
@@ -322,6 +324,8 @@ const ARGS: Record<string, () => Promise<object>> = {
   "cards.printSelection": async () => ({ selection: { kind: "picked", ownerIds: ["rania"] }, paginationOpts: { numItems: 10, cursor: null } }),
   "cards.printCards": async () => ({ ownerIds: ["rania"] }),
   "cards.issueFor": async () => ({ ownerIds: ["rania"] }),
+  "discordRoles.health": async () => ({}),
+  "discordRoles.resync": async () => ({ ownerId: "rania" }),
   "techSupport.queue": async () => ({ search: "", status: "all", page: 1, pageSize: 10 }),
   "techSupport.handle": async () => {
     const [row] = await database.db.insert(techSupportRequests).values({
