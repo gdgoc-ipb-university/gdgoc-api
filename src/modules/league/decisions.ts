@@ -1,6 +1,6 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { t } from "elysia";
-import { leagueTeams, leagueParticipants, leagueWithdrawals as records, leaguePaymentLog } from "../../db/schema";
+import { leagueTeams, leagueParticipants, leagueWithdrawals as records } from "../../db/schema";
 import { mutation, query, type QueryCtx } from "../../functions";
 import { requirePermission } from "../access/permissions";
 import { logAccess } from "../access/access-log";
@@ -8,7 +8,7 @@ import { profileName } from "./file-context";
 import { removeByCaptain } from "./manage";
 import { removeRow } from "./membership";
 import { membersOf, membershipOf } from "./teams";
-import { summarizeTeam } from "./payment-summary";
+import { logPayment } from "./payment-log";
 import { isRegistered, fail } from "./writer";
 import { requestsOf, leaverOf, gone, notifyWithdrawals } from "./withdrawals";
 import { leagueSeason, trackName } from "../../../packages/shared/src/lib/league-team";
@@ -126,11 +126,10 @@ export const decide = mutation({
       for (const { ownerId } of await membersOf(ctx, team.id)) {
         await ctx.scheduler.runAfter(0, "discordRoles.syncOwner", { ownerId });
       }
-      await ctx.db.insert(leaguePaymentLog).values({
+      await logPayment(ctx, {
         teamId: team.id, season: team.season, kind: "withdrawn", actor: "staff", actorId: user.id, source: "staff",
         key: `withdrawal:${withdrawalId}`, at: now, rebuilt: false,
       });
-      await summarizeTeam(ctx, team.id);
     }
     await ctx.db.update(records).set({ state: decision, reason: why, decidedBy: user.id, decidedAt: now }).where(eq(records.id, withdrawalId));
     await logAccess(ctx, { actorId: user.id, targetId: leaverOf(row) ?? row.ownerId, change: "leagueWithdrawalDecision", from: label, to: why ? `refused: ${why}` : "confirmed" });

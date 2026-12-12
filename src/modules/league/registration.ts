@@ -4,12 +4,12 @@ import { guidebookFor } from "../../../packages/shared/src/lib/league-guidebook"
 import { amountDue } from "../../../packages/shared/src/lib/league-payment";
 import { leagueSeason, leagueTeamSize } from "../../../packages/shared/src/lib/league-team";
 import { payByFor, payByOf, paymentOpen, teamRegistrationClosed, waveAt, waveBreakAt, waveBreakMessage } from "../../../packages/shared/src/lib/tech-league";
-import { leagueParticipants, leaguePaymentLog, leagueTeams } from "../../db/schema/league";
+import { leagueParticipants, leagueTeams } from "../../db/schema/league";
 import { ApiError, mutation } from "../../functions";
 import { profileName } from "./file-context";
 import { myTeam } from "./manage";
 import { lockOf, paidAttempt } from "./mine";
-import { summarizeTeam } from "./payment-summary";
+import { logPayment } from "./payment-log";
 import { membersOf, notifyTeam, requireTeamRegistration } from "./teams";
 
 function fail(code: string, message: string): never {
@@ -45,12 +45,11 @@ export const register = mutation({
     const registrationLock = { wave: wave.key, price: wave.price, ...(paymentOpen(now) && { payBy: payByFor(now) }), lockedAt: now, lockedBy: user.id, termsAcceptedAt: now, guidebookAccepted };
     await ctx.db.update(leagueTeams).set({ registrationLock, updatedAt: now }).where(eq(leagueTeams.id, team.id));
     // The payment log's first event for the team (#838): the wave, its price and the deadline to pay.
-    await ctx.db.insert(leaguePaymentLog).values({
+    await logPayment(ctx, {
       at: now, rebuilt: false,
       teamId: team.id, season: team.season, kind: "locked", actor: "captain", actorId: user.id, source: "captain", wave: wave.key,
       price: amountDue(registrationLock, ctx.config.leaguePaymentTest) ?? undefined, payBy: payByOf(registrationLock), key: `lock:${team.id}:${now}`,
     });
-    await summarizeTeam(ctx, team.id);
     await notifyTeam(ctx, team.id);
     return lockOf({ ...team, registrationLock });
   },
