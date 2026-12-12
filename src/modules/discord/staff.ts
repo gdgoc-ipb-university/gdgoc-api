@@ -8,7 +8,7 @@ import { memberProfiles } from "../../db/schema/members";
 import { mutation, query } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
 import { requirePermission } from "../access/permissions";
-import { linkOf } from "./linking";
+import { currentLinkOf } from "./linking";
 import { requestRoleSync } from "./sync";
 
 export function roleSetup({ discord, discordRoles: { map, problem } }: Config) {
@@ -22,7 +22,7 @@ export const resync = mutation({
     await requirePermission(ctx, "discord.resync");
     const setup = roleSetup(ctx.config);
     if (!setup.configured) return { started: false, message: setup.problem ?? "Sinkronisasi peran Discord belum disiapkan." };
-    const link = await linkOf(ctx, ownerId);
+    const link = await currentLinkOf(ctx, ownerId);
     if (!link) return { started: false, message: "Anggota ini belum menghubungkan Discord." };
     if (link.joinStatus !== "joined") return { started: false, message: "Anggota ini belum masuk server Discord, jadi perannya belum bisa diatur." };
     await requestRoleSync(ctx, link, { now: true });

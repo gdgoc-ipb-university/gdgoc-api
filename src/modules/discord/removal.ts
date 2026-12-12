@@ -4,6 +4,7 @@ import { discordLinks, discordRoleRemovals } from "../../db/schema/discord";
 import { mutation, query, type QueryCtx, runMutation, runQuery } from "../../functions";
 import type { JobHandler } from "../../jobs/handlers";
 import { applyRoles, notInServer, outcome, roleSettings } from "./apply-roles";
+import { currentLinks } from "./linking";
 import { requestRoleSync } from "./sync";
 
 const target = { removalId: t.String(), requestedAt: t.Number(), jobId: t.String() };
@@ -11,7 +12,7 @@ const target = { removalId: t.String(), requestedAt: t.Number(), jobId: t.String
 async function pending(ctx: QueryCtx, removalId: string, requestedAt: number, jobId: string) {
   const [removal] = await ctx.db.select().from(discordRoleRemovals).where(eq(discordRoleRemovals.id, removalId));
   if (removal?.requestedAt !== requestedAt || removal.jobId !== jobId) return null;
-  const [link] = await ctx.db.select().from(discordLinks).where(eq(discordLinks.discordId, removal.discordId));
+  const [link] = await currentLinks(ctx).where(eq(discordLinks.discordId, removal.discordId));
   return { removal, relinked: link?.joinStatus === "joined" ? link : null };
 }
 

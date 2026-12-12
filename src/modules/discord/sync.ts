@@ -5,7 +5,7 @@ import { discordLinks } from "../../db/schema/discord";
 import { mutation, type MutationCtx, query, type QueryCtx, runMutation, runQuery } from "../../functions";
 import type { JobHandler } from "../../jobs/handlers";
 import { applyRoles, outcome, roleSettings } from "./apply-roles";
-import { linkOf } from "./linking";
+import { currentLinks, currentLinkOf } from "./linking";
 import { scheduleRoleRemoval } from "./links";
 import { roleFactsOf } from "./role-facts";
 
@@ -31,7 +31,7 @@ export async function requestRoleSync(ctx: MutationCtx, link: typeof discordLink
 const syncRolesOf = mutation({
   internal: true, args: t.Object({ ownerId: t.String() }),
   handler: async (ctx, { ownerId }) => {
-    const link = await linkOf(ctx, ownerId);
+    const link = await currentLinkOf(ctx, ownerId);
     if (link) await requestRoleSync(ctx, link);
   },
 });
@@ -45,7 +45,7 @@ export async function wantedFor(ctx: QueryCtx, ownerId: string) {
 const syncTarget = query({
   internal: true, args: t.Object({ linkId: t.String(), jobId: t.String() }),
   handler: async (ctx, { linkId, jobId }) => {
-    const [link] = await ctx.db.select().from(discordLinks).where(eq(discordLinks.id, linkId));
+    const [link] = await currentLinks(ctx).where(eq(discordLinks.id, linkId));
     if (!link || link.roleJobId !== jobId || link.joinStatus !== "joined") return null;
     return { discordId: link.discordId, wanted: await wantedFor(ctx, link.ownerId) };
   },
@@ -54,7 +54,7 @@ const syncTarget = query({
 const recordSync = mutation({
   internal: true, args: t.Object({ linkId: t.String(), jobId: t.String(), discordId: t.String(), attempt: t.Number(), outcome }),
   handler: async (ctx, { linkId, jobId, discordId, attempt, outcome }) => {
-    const [link] = await ctx.db.select().from(discordLinks).where(eq(discordLinks.id, linkId));
+    const [link] = await currentLinks(ctx).where(eq(discordLinks.id, linkId));
     if (!link) {
       // Unlinked mid-sync, perhaps after removal already ran.
       if ("roles" in outcome && outcome.roles?.length) await scheduleRoleRemoval(ctx, discordId);
