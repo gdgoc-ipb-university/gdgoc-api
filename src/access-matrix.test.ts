@@ -276,21 +276,32 @@ async function matrixTeam() {
 
 const taskValues = { title: "Bangun landing page", description: "Kerjakan.", dueAt: toJakartaInput(Date.now() + 48 * 3600000) };
 
-async function matrixTask() {
+async function matrixTask(reviewers: string[] = []) {
   const [row] = await database.db.insert(assignments).values({
-    ...taskValues, dueAt: Date.now() + 48 * 3600000, status: "draft", revision: 0, createdBy: "test", createdAt: 1, updatedAt: 1,
+    ...taskValues, dueAt: Date.now() + 48 * 3600000, status: reviewers.length ? "published" : "draft", reviewers,
+    audience: ["member", "core", "bod"],
+    revision: 0, createdBy: "test", createdAt: 1, updatedAt: 1,
   }).returning();
   return row.id;
 }
 
-async function matrixSubmission() {
+async function matrixSubmission(revisionRequestedAt?: number) {
   const [row] = await database.db.insert(assignmentSubmissions).values({
-    assignmentId: await matrixTask(), ownerId: "rania", revision: 1, answer: "Tugas", submittedAt: 1,
+    assignmentId: await matrixTask(["grader"]), ownerId: "rania", revision: 1, answer: "Tugas", submittedAt: 1, revisionRequestedAt,
   }).returning();
   return row.id;
 }
 
-const ARGS: Record<string, () => Promise<object>> = {
+async function submittedAppreciation() {
+  const [post] = await database.db.insert(appreciations).values({
+    ownerId: "rania", ownerName: "Rania", ownerEmail: "rania@example.com", clientId: crypto.randomUUID(),
+    values: emptyAppreciation, status: "submitted", revision: 1, updatedAt: 1, submittedAt: 1,
+  }).returning({ id: appreciations.id });
+  return post.id;
+}
+
+type Arguments = Record<string, () => Promise<object>>;
+const ARGS: Arguments = {
   "bogorRun.setHidden": async () => {
     const [entry] = await database.db.insert(gameBests).values({ ownerId: "rania", period: "all", name: "Rania P.", score: 10, achievedAt: 1, hidden: false }).returning();
     return { entryId: entry.id, hidden: true };
@@ -362,8 +373,10 @@ const ARGS: Record<string, () => Promise<object>> = {
   "photos.removeFor": async () => ({ ownerId: "rania" }),
   // A card to block, seeded once for this row.
   "cards.setRevoked": async () => {
-    await database.db.insert(memberCards).values({ ownerId: "rania", period: chapterPeriod.year, number: "2627-0099", token: "matrix-card-token-00000", issuedAt: 1 });
-    return { ownerId: "rania", revoked: true };
+    const ownerId = "matrix-card";
+    await account(ownerId, "Kartu Uji");
+    await database.db.insert(memberCards).values({ ownerId, period: chapterPeriod.year, number: "2627-0099", token: "matrix-card-token-00000", issuedAt: 1 });
+    return { ownerId, revoked: true };
   },
   "cards.printSelection": async () => ({ selection: { kind: "picked", ownerIds: ["rania"] }, paginationOpts: { numItems: 10, cursor: null } }),
   "cards.printCards": async () => ({ ownerIds: ["rania"] }),
@@ -380,14 +393,8 @@ const ARGS: Record<string, () => Promise<object>> = {
   },
   "appreciations.queue": async () => ({ status: "submitted", paginationOpts: { numItems: 10, cursor: null } }),
   "appreciations.search": async () => ({ status: "submitted", search: "", level: "", campus: "" }),
-  "appreciations.history": async () => ({ id: "example" }),
-  "appreciations.review": async () => {
-    const [post] = await database.db.insert(appreciations).values({
-      ownerId: "rania", ownerName: "Rania", ownerEmail: "rania@example.com", clientId: crypto.randomUUID(),
-      values: emptyAppreciation, status: "submitted", revision: 1, updatedAt: 1, submittedAt: 1,
-    }).returning();
-    return { id: post.id, revision: 1, status: "reviewing", note: "", postUrl: "" };
-  },
+  "appreciations.history": async () => ({ id: await submittedAppreciation() }),
+  "appreciations.review": async () => ({ id: await submittedAppreciation(), revision: 1, status: "reviewing", note: "", postUrl: "" }),
   "gatherings.list": async () => ({ search: "", status: "all", page: 1, pageSize: 25 }),
   "gatherings.create": async () => ({ values: gatheringValues }),
   "gatherings.update": async () => ({ id: await gathering(), values: gatheringValues }),
@@ -437,13 +444,13 @@ const ARGS: Record<string, () => Promise<object>> = {
   "assignments.adminList": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
   "assignments.setReviewer": async () => ({ id: await matrixTask(), ownerId: "rania", reviewer: true }),
   "assignments.reviewerOptions": async () => ({ id: await matrixTask(), search: "Rania" }),
-  "assignments.submissions": async () => ({ id: await matrixTask(), search: "", review: "all", page: 1, pageSize: 25 }),
-  "assignments.exportPage": async () => ({ id: await matrixTask(), paginationOpts: { numItems: 10, cursor: null } }),
+  "assignments.submissions": async () => ({ id: await matrixTask(["grader"]), search: "", review: "all", page: 1, pageSize: 25 }),
+  "assignments.exportPage": async () => ({ id: await matrixTask(["grader"]), paginationOpts: { numItems: 10, cursor: null } }),
   "assignments.review": async () => ({ submissionId: await matrixSubmission(), submissionRevision: 1, score: 75, feedback: "" }),
   "assignments.requestRevision": async () => ({ submissionId: await matrixSubmission(), submissionRevision: 1, note: "Tolong revisi." }),
-  "assignments.cancelRevision": async () => ({ submissionId: await matrixSubmission() }),
-  "assignments.missing": async () => ({ id: await matrixTask(), page: 1, pageSize: 25 }),
-  "assignments.missingContacts": async () => ({ id: await matrixTask() }),
+  "assignments.cancelRevision": async () => ({ submissionId: await matrixSubmission(1) }),
+  "assignments.missing": async () => ({ id: await matrixTask(["grader"]), page: 1, pageSize: 25 }),
+  "assignments.missingContacts": async () => ({ id: await matrixTask(["grader"]) }),
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
