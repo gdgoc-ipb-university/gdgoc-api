@@ -15,20 +15,16 @@ convex() { (cd "$state/cli" && ./node_modules/.bin/convex "$@"); }
 
 # One RPC, one validated state. No output, multiple replies and RPC errors all fail.
 backend_state() {
-  convex run cutover:status '{}' | jq -ers --arg target "$target" --arg revision "$release" '
-    select(length == 1) | .[0] |
-    select(.target == $target and .revision == $revision and .cronGuard == true) |
-    if .mode == "live" and .cronsPaused == false then "live"
-    elif .mode == "live" and .cronsPaused == true then "paused"
-    elif .mode == "frozen" and .cronsPaused == true and .authFrozen == true and
-      .legacyFrozen == true and .storageFrozen == true and .drained == true then "frozen"
-    else empty end'
+  local result now
+  now=$(date +%s)
+  result=$(convex run cutover:status '{}' | python3 -I tools/cutover/status.py \
+    "$target" "$release" "$cycle" "$action" "$phase" "$held" "$closed" "$proof" "$now")
+  read -r current observed_held observed_closed drained <<<"$result"
 }
 
 backend() {
-  local actual
-  actual=$(backend_state) || return 1
-  [[ $actual == "$1" ]]
+  backend_state
+  [[ $current == "$1" ]]
 }
 
 pause() {
@@ -61,11 +57,11 @@ fence() {
   pg pause
   stop_unit gdgoc-api.service
   # The API could have queued one-offs during the switch, before worker startup.
-  if [[ $phase == writers || $phase == applying || $phase == freezing ]]; then
+  if [[ $phase != abort-* && $phase != thaw-* && $phase != fenced && $phase != importing && $phase != restoring ]]; then
     unit start gdgoc-api-worker.service
     writer gdgoc-api-worker.service
     stop_worker
-    if [[ $phase == freezing ]]; then checkpoint aborting T0; else checkpoint fenced "$base"; fi
+    if [[ $phase == writers || $phase == applying ]]; then checkpoint fenced "$base"; else checkpoint "abort-$phase" T0; fi
   else
     stop_unit gdgoc-api-worker.service
   fi

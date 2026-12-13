@@ -56,10 +56,23 @@ with zipfile.ZipFile("native.zip","w") as f:
 `], { cwd: home });
   expect(zip.exitCode).toBe(0);
   cpSync(join(home, "native.zip"), base);
-  const plan = join(state, "plan");
-  put(plan, `${target} ${revision} convex elysia ${api} ${hash(base)} ${"c".repeat(64)} ${"d".repeat(64)}`);
-  const approval = (action: string) => `${Math.floor(Date.now() / 1000) + 600} ${production ? "Aldio" : "rehearsal"} ${target} ${action} ${hash(plan)} ` +
-    (production ? "cf" : `webhook:${action === "switch" ? runtime.API_URL : "https://proficient-bandicoot-256.convex.site"}/league/payments/ngonlenin`);
+  const plan = join(state, "plan"), cycle = "e".repeat(64);
+  const hashes = ["live", "holding", "preparing", "frozen"].map(mode => {
+    const file = join(state, mode + ".json");
+    put(file, mode);
+    return hash(file);
+  });
+  put(plan, `${target} ${revision} convex elysia ${api} ${hash(base)} ${hashes.join(" ")} ${cycle}`);
+  put(join(home, "receipt"), '{"heldAt":null,"closedAt":null,"evidence":null}');
+  put(join(state, "evidence"), "synthetic review");
+  const proof = hash(join(state, "evidence"));
+  let now = 1_797_000_000;
+  function approval(action: string) {
+    const route = production ? "cf" : `webhook:${action === "switch" ? runtime.API_URL : "https://proficient-bandicoot-256.convex.site"}/league/payments/ngonlenin`;
+    const certified = action === "certify" || action === "switch" || (action === "rollback" && Bun.file(join(state, "journal")).size &&
+      text(join(state, "journal")).endsWith(proof));
+    return `${now + 600} ${production ? "Aldio" : "rehearsal"} ${target} ${action} ${hash(plan)} ${route} ${certified ? proof : "-"}`;
+  }
   function run(action: string, vars: Record<string, string | undefined> = {}, approvalLine = approval(action)) {
     put(join(home, "trace"), "");
     put(join(state, "approve"), approvalLine);
@@ -67,6 +80,7 @@ with zipfile.ZipFile("native.zip","w") as f:
     if (vars.LOCK) command.unshift("flock", join(root, "deploy.lock"));
     const child = Bun.spawnSync(command, { cwd: app, env: {
       HOME: home, PATH: `${home}/bin:/usr/bin:/bin`, REVISION: revision, DEPLOY_TARGET: target, ...runtime,
+      NOW: String(now), CYCLE: cycle, PROOF: proof,
       MIGRATION_DATABASE_URL: "synthetic", BOT_READ_KEY: "private-key", CUTOVER_COOKIE: "private-cookie",
       ...(production ? { CONVEX_SELF_HOSTED_URL: "https://convex.gdgocipb.com", CONVEX_SELF_HOSTED_ADMIN_KEY: "private-admin",
         CLOUDFLARE_ACCOUNT_ID: "d".repeat(32), CF_TUNNEL_ID: "00000000-0000-0000-0000-000000000000" }
@@ -76,5 +90,6 @@ with zipfile.ZipFile("native.zip","w") as f:
     expect(messages).not.toContain("private-");
     return { code: child.exitCode, trace: text(join(home, "trace")), messages };
   }
-  return { run, approval, put, state, home, hash, plan, text, link: () => readlinkSync(join(web, "current")) };
+  return { run, approval, put, state, home, hash, plan, text, proof, cycle,
+    advance(minutes: number) { now += minutes * 60; }, link: () => readlinkSync(join(web, "current")) };
 }

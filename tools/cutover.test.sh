@@ -23,6 +23,10 @@ case $name in
   ssh) shift 7; exec "$@" ;;
   curl) if [[ $* == *health ]]; then echo '{"ok":true}'; else event page; echo 200; fi ;;
   date)
+    if [[ $1 == +%s ]]; then
+      if [[ -n ${EXPIRE_AFTER:-} ]] && grep -Fxq "$EXPIRE_AFTER" trace; then echo $((NOW+600)); else echo "$NOW"; fi
+      exit
+    fi
     if [[ $1 != +%Y%m%d%H ]]; then exec /usr/bin/date "$@"; fi
     [[ $TZ == Asia/Jakarta ]]
     if [[ -n ${LATE:-} && $(<mode) == frozen ]]; then echo 2026121702; else echo "${WIB:-2026121701}"; fi ;;
@@ -34,9 +38,11 @@ case $name in
       tools/migration/reverse-download.ts) [[ -d $ROLLBACK_FILES ]]; event mirror ;;
       tools/delta.ts) echo "${EDITS:-}" >"$5"; echo '{"complete":true}' >>"$5" ;;
       tools/cutover/push.ts)
+        [[ $(sha256sum <"$3" | cut -d' ' -f1) == "$4" ]]
         if [[ $2 == push ]]; then
           event "push ${3##*/}"
           basename "$3" .json >mode
+          event "installed $(<mode)"
         fi ;;
       tools/migration/reverse-manifest.ts) event "map ${2##*/}"; echo native ;;
       tools/apply-delta.ts) [[ $2 == */T0.zip && $3 == */T1.zip && $4 == --apply ]]; event apply ;;
@@ -51,11 +57,26 @@ case $name in
     case "$1 $2" in
       'env set') event "pause $4"; echo "$4" >paused ;;
       'env get') event readback; cat paused ;;
+      'run cutover:hold'|'run cutover:begin'|'run cutover:certify')
+        event "$2"
+        case $2 in
+          cutover:hold) [[ $(<mode) == holding ]]; filter='.heldAt=$now' ;;
+          cutover:begin) [[ $(<mode) == preparing ]]; filter='.closedAt=$now' ;;
+          cutover:certify)
+            [[ $(<mode) == preparing ]]
+            jq -e --arg c "$CYCLE" --arg e "$PROOF" '.cycle==$c and .evidence==$e' <<<"$3" >/dev/null
+            filter='.evidence=$proof' ;;
+        esac
+        jq --argjson now "$((NOW*1000))" --arg proof "$PROOF" "$filter" receipt >next
+        mv next receipt
+        event "committed $2" ;;
       'run cutover:status')
         event status
-        reply=$(jq -n --arg mode "$(<mode)" --argjson paused "$(<paused)" --arg revision "$REVISION" \
-          --arg target "$DEPLOY_TARGET" --argjson auth "${AUTH:-true}" '{mode:$mode,revision:$revision,target:$target,
-          cronsPaused:$paused,cronGuard:true,authFrozen:$auth,legacyFrozen:true,storageFrozen:true,drained:true}')
+        reply=$(jq --arg mode "$(<mode)" --argjson paused "$(<paused)" --arg revision "$REVISION" --arg cycle "$CYCLE" \
+          --arg target "$DEPLOY_TARGET" --argjson auth "${AUTH:-true}" '
+          ($mode=="frozen") as $f | . + {mode:$mode,revision:$revision,target:$target,cycle:$cycle,
+          cronsPaused:$paused,cronGuard:true,authFrozen:($f and $auth),legacyFrozen:$f,storageFrozen:$f,
+          paymentHeld:true,paymentsClear:true,drained:($f or ($mode=="preparing" and .evidence!=null))}' receipt)
         if [[ -z ${AFTER:-} ]] || grep -Fxq "$AFTER" trace; then
           case ${GUARD:-} in
             rpc) echo "$reply"; exit 1 ;;
@@ -63,6 +84,7 @@ case $name in
             malformed) echo private-row; exit ;;
             multiple) echo "$reply" ;;
             patch) reply=$(jq -c --argjson patch "$PATCH" '. + $patch' <<<"$reply") ;;
+            missing) reply=$(jq -c --arg field "$FIELD" 'del(.[$field])' <<<"$reply") ;;
           esac
         fi
         echo "$reply" ;;

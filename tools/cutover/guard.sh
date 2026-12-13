@@ -6,11 +6,13 @@ digest() { sha256sum <"$1" | cut -d' ' -f1; }
 plan() {
   private "$state" 700
   private "$state/plan" 600
-  read -r target release old new api t0 frozen live extra <"$state/plan"
+  read -r target release old new api t0 live holding preparing frozen cycle extra <"$state/plan"
+  [[ $(wc -l <"$state/plan") == 1 && $(<"$state/plan") == "$target $release $old $new $api $t0 $live $holding $preparing $frozen $cycle" ]]
   [[ ! $extra && $target == "$DEPLOY_TARGET" && $(<"$HOME/.config/gdgoc-api/target.env") == "DEPLOY_TARGET=$target" ]]
   [[ $release =~ ^[a-f0-9]{40}$ && $api =~ ^[a-f0-9]{40}$ && $(<.deploy-ok) == "$api" ]]
   [[ $old =~ ^[a-zA-Z0-9_-]+$ && $new =~ ^[a-zA-Z0-9_-]+$ && $old != "$new" ]]
-  [[ $frozen != "$live" && $frozen =~ ^[a-f0-9]{64}$ && $live =~ ^[a-f0-9]{64}$ && $t0 =~ ^[a-f0-9]{64}$ ]]
+  for hash in "$t0" "$live" "$holding" "$preparing" "$frozen" "$cycle"; do [[ $hash =~ ^[a-f0-9]{64}$ ]]; done
+  [[ $(printf '%s\n' "$live" "$holding" "$preparing" "$frozen" | sort -u | wc -l) == 4 ]]
   [[ ! -e $root/switching && ! -e .env && ! -e .env.local && -n $BOT_READ_KEY && -n $CUTOVER_COOKIE ]]
   [[ -n $DATABASE_URL && -n $MIGRATION_DATABASE_URL && -n $CONVEX_TABLE_NUMBERS && -z ${CONVEX_DEPLOYMENT:-} ]]
   case $target in
@@ -47,6 +49,45 @@ switch_window() {
   fi
 }
 
+journal() {
+  phase=new base=T0 held=null closed=null proof=-
+  if [[ $action == hold ]]; then
+    [[ ! -e $state/journal && ! -L $state/journal ]]
+  else
+    private "$state/journal" 600
+    read -r saved phase base held closed proof <"$state/journal"
+    [[ $saved == "$binding" && $(wc -l <"$state/journal") == 1 ]]
+    [[ $held =~ ^(null|[1-9][0-9]{12})$ && $closed =~ ^(null|[1-9][0-9]{12})$ && $proof =~ ^(-|[a-f0-9]{64})$ ]]
+    case $action:$phase in
+      prepare:held|certify:prepared|switch:certified) ;;
+      rollback:*)
+        [[ $phase =~ ^((abort-|thaw-)?(holding|held|preparing|prepared|certifying|certified|freezing)|writers|applying|fenced|importing|restoring)$ ]] ;;
+      *) return 1 ;;
+    esac
+    case $phase in
+      writers|importing|restoring) [[ $base == T0 || $base == T1 ]] ;;
+      applying) [[ $base == unknown ]] ;;
+      fenced) [[ $base =~ ^(T0|T1|unknown)$ ]] ;;
+      *) [[ $base == T0 ]] ;;
+    esac
+    case ${phase#*-} in
+      holding) [[ $closed == null && $proof == - ]] ;;
+      held|preparing) [[ $held != null && $proof == - ]] ;;
+      prepared) [[ $held != null && $closed != null && $proof == - ]] ;;
+      *) [[ $held != null && $closed != null && $proof != - ]] ;;
+    esac
+  fi
+  if [[ $action != rollback ]]; then [[ ! -e $state/T1.zip && ! -e $state/reconciled ]]; fi
+  if [[ $action == certify || $action == switch ]]; then
+    private "$state/evidence" 600
+    [[ -s $state/evidence ]]
+    approved_proof=$(digest "$state/evidence")
+    if [[ $action == switch ]]; then [[ $proof == "$approved_proof" ]]; fi
+  else
+    approved_proof=$proof
+  fi
+}
+
 authorize() {
   local gate=$state/approve line route=cf
   private "$gate" 600
@@ -56,7 +97,7 @@ authorize() {
   if [[ $target == staging ]]; then
     route=webhook:$CUTOVER_SITE/league/payments/ngonlenin
   fi
-  [[ $line == "$authority $target $action $binding $route" ]]
+  [[ $(wc -l <"$gate") == 1 && $(<"$gate") == "$expires $authority $target $action $binding $route $approved_proof" ]]
   attempt=$(mktemp -d "$state/attempt.XXXXXXXX")
   mv -T "$gate" "$attempt/approval"
 }
