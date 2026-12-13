@@ -49,6 +49,8 @@ Use a fresh database with the API migrations applied, before starting the API, s
 
 The import uses app table names from the Drizzle schema and the five Better Auth models under `_components/betterAuth/`. App IDs and fractional creation times survive. Better Auth retains its original IDs and converts millisecond timestamps to database dates. Its Convex JWT signing keys are skipped. Unmapped populated tables and fields stop conversion. Worker state stays local. The import refuses a nonempty destination, even on a second run.
 
+`cutoverControl` is Convex-only. When present, its table number stays in the native inventory; every snapshot in the cycle must include the table, even when empty. The importer and both delta planners validate the optional singleton but never move it into Postgres or generate edits for it. Reverse export preserves the frozen destination's document stream verbatim. Compare it in the re-export before thaw.
+
 Stop for review on an unknown document stream, duplicate stats rows or unknown counter or division. The delta also checks that even unchanged photo and assignment references still have storage metadata. Keep both exports intact.
 
 | Source reference | Bucket | Key |

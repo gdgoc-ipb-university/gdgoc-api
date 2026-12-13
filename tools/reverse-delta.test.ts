@@ -30,7 +30,10 @@ async function isolated(test: (db: Db, root: string, base: string, out: string) 
 it("merges real PG inserts, updates and deletes with target-only writes and replays cleanly", async () => {
   await isolated(async (db, root, base, out) => {
     const other = { _id: id("cardCounters", 2), _creationTime: stamp, period: "extra", issued: 8 };
+    const marker = { _id: id("cutoverControl"), _creationTime: stamp + 0.75, target: "staging", revision: "a".repeat(40),
+      cycle: "b".repeat(64), heldAt: stamp, closedAt: stamp + 3900000, evidence: "c".repeat(64) };
     const target = await archive(root, "target", {
+      cutoverControl: [marker],
       cardCounters: [{ _id: id("cardCounters"), _creationTime: stamp, period: "test", issued: 2 }, other],
       [keysTable]: [{ _id: id(keysTable), _creationTime: stamp, publicKey: "changed", privateKey: "fixture-key", createdAt: stamp }],
     });
@@ -48,6 +51,9 @@ it("merges real PG inserts, updates and deletes with target-only writes and repl
     expect([...(await merged.rows("cardCounters")).values()]).toEqual([other]);
     expect(await first(userTable)).toEqual({ ...user, updatedAt: stamp + 9 });
     expect(await first(keysTable)).toMatchObject({ publicKey: "changed" });
+    expect(await first("cutoverControl")).toEqual(marker);
+    const stream = Bun.spawnSync(["unzip", "-p", out, "cutoverControl/documents.jsonl"]);
+    expect(stream.stdout.toString()).toBe(JSON.stringify(marker));
     expect(await first(component + "session")).toMatchObject({ _creationTime: stamp, userId: owner, expiresAt: stamp + 1000 });
     expect(await first("memberProfiles")).toMatchObject({ _creationTime: profile._creationTime, fullName: "changed", photoStorageId: photo });
     expect(await first("memberProfiles")).not.toHaveProperty("completedAt");

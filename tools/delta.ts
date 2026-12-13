@@ -1,6 +1,6 @@
 import { createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { component, Snapshot } from "./migration/archive";
+import { component, control, Snapshot } from "./migration/archive";
 import { changes, type Operation } from "./migration/changes";
 
 /** Given a common baseline, what would have to move from source to target? No writes to either side. */
@@ -14,7 +14,7 @@ export async function plan(base: Snapshot, source: Snapshot, target: Snapshot, o
   let conflicts = 0;
   async function* records() {
     for (const table of base.tables) {
-      if (table === "_tables" || table === component + "_tables") continue;
+      if (table === "_tables" || table === component + "_tables" || table === control) continue;
       const [original, incoming, current] = await Promise.all([base.rows(table), source.rows(table), target.rows(table)]);
       const counts: Record<Operation, number> = { insert: 0, update: 0, delete: 0, conflict: 0, keep: 0, converged: 0 };
       for (const change of changes(original, incoming, current)) {
