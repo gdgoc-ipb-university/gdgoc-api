@@ -43,7 +43,8 @@ export function fixture(target = "staging") {
   put(join(home, "mode"), "live");
   put(join(home, "paused"), "false");
   put(join(home, "ingress"), JSON.stringify({ ingress: [
-    { hostname: "convex-site.gdgocipb.com", service: "http://127.0.0.1:3211" }, { service: "http_status:404" },
+    { hostname: "convex.gdgocipb.com", service: "http://localhost:3310" },
+    { hostname: "convex-site.gdgocipb.com", service: "http://localhost:3311" }, { service: "http_status:404" },
   ] }));
   const base = join(state, "T0.zip");
   const zip = Bun.spawnSync(["python3", "-c", `

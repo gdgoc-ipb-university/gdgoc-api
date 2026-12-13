@@ -32,16 +32,37 @@ it("requires a matching plan, manual webhook, target credentials, approval, lock
 
 it("only changes the production tunnel after approval, restoring it after import", () => {
   const f = fixture("production");
+  const config = () => JSON.parse(f.text(f.home + "/ingress"));
+  const original = config();
   expect(f.run("switch", {}, f.approval("switch").replace("Aldio", "rehearsal")).trace).toBe("");
   const switched = f.run("switch");
   expect(switched.code, switched.messages).toBe(0);
   expect(switched.trace).toMatch(/push frozen.*cf update.*cf get.*restart gdgoc-web.*apply/s);
-  expect(f.text(f.home + "/ingress")).toContain(":3340");
+  expect(config()).toEqual({ ingress: [
+    { hostname: "convex.gdgocipb.com", service: "http://localhost:3310" },
+    { hostname: "convex-site.gdgocipb.com", service: "http://127.0.0.1:3340" },
+    { service: "http_status:404" },
+  ] });
   const back = f.run("rollback");
   expect(back.code, back.messages).toBe(0);
   expect(back.trace).toMatch(/import.*cf update.*push live/s);
-  expect(f.text(f.home + "/ingress")).toContain(":3211");
-  expect(f.text(f.home + "/ingress")).toContain("http_status:404");
+  expect(config()).toEqual(original);
+  expect(config().ingress[1].service).toBe("http://localhost:3311");
+});
+
+it("refuses a different origin, path or ambiguous production route before freezing", () => {
+  const f = fixture("production");
+  const site = { hostname: "convex-site.gdgocipb.com", service: "http://localhost:3311" };
+  for (const ingress of [
+    [{ ...site, service: "http://127.0.0.1:3311" }], [{ ...site, service: "http://127.0.0.1:3340" }],
+    [{ ...site, path: "/api" }], [site, site],
+  ]) {
+    f.put(f.home + "/ingress", JSON.stringify({ ingress }));
+    const result = f.run("switch");
+    expect(result.code).not.toBe(0);
+    expect(result.trace).toContain("cf get");
+    expect(result.trace).not.toMatch(/pause true|cf update/);
+  }
 });
 
 it("stops on pause readback or an incomplete auth barrier before exposure", () => {
