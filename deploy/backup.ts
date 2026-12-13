@@ -57,6 +57,14 @@ export async function waitForPostgres(probe: () => Promise<number>, pause: () =>
   }
 }
 
+/** Kuma can return an HTTP success with a rejected push. Keep the response and URL out of errors. */
+export async function requireHeartbeat(response: Response | null) {
+  const body = response?.ok ? await response.json().catch(() => null) : null;
+  if (!body || typeof body !== "object" || !("ok" in body) || body.ok !== true) {
+    throw new Error("Backup completed but monitor push failed");
+  }
+}
+
 if (import.meta.main) {
   const [, , kind, path, file] = process.argv;
   if (kind !== "archive" && kind !== "dump" && kind !== "base") throw new Error("Expected dump, base or archive");
@@ -80,7 +88,7 @@ if (import.meta.main) {
     async success() {
       // The monitor expects a heartbeat only after the last successful upload.
       const result = await fetch(KUMA_PUSH_URL!, { redirect: "error", signal: AbortSignal.timeout(10_000) }).catch(() => null);
-      if (!result?.ok) throw new Error("Backup completed but monitor push failed");
+      await requireHeartbeat(result);
     },
   }, path, file);
 }
