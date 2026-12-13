@@ -8,6 +8,7 @@ import { testConfig } from "../../../test/config";
 import { gameBests, gameRuns, gameStats } from "../../db/schema/bogor-run";
 import { memberProfiles } from "../../db/schema/members";
 import { jobHandlers } from "../../jobs/handlers";
+import { leaderboard } from "./leaderboard";
 import { notifyBoard } from "./notice";
 import { pruneRuns, RUN_RETENTION } from "./prune";
 import { issueRun, submitRun } from "./scores";
@@ -70,6 +71,13 @@ describe("Bogor Run score submission", () => {
       ok: true, score: played.score,
       week: { key: "2026-09-28", best: played.score, rank: 1, improved: true },
       all: { best: played.score, rank: 1, improved: true },
+    });
+    expect(await rania.query(leaderboard, { period: "week" })).toEqual({
+      key: "2026-09-28", signedIn: true, you: { rank: 1, score: played.score, endTick: played.endTick, hidden: false },
+      entries: [{ id: expect.any(String), rank: 1, name: "Rania P.", score: played.score, endTick: played.endTick, you: true }],
+    });
+    expect(await t.query(leaderboard, { period: "all" })).toMatchObject({
+      key: "all", signedIn: false, you: null, entries: [{ name: "Rania P.", you: false }],
     });
     expect(await runs()).toMatchObject([{ ownerId: rania.id, seed: issued.seed, issuedAt: T0, score: played.score, week: "2026-09-28" }]);
   });
