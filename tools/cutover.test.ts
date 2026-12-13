@@ -1,5 +1,119 @@
 import { expect, it } from "bun:test";
-import { fixture } from "./cutover.fixture";
+import { fixture as fresh } from "./cutover.fixture";
+
+function fixture(target = "staging") {
+  const f = fresh(target);
+  for (const [action, wait] of [["hold", 0], ["prepare", 65], ["certify", 40]] as const) {
+    f.advance(wait);
+    const result = f.run(action, { WIB: "2026121623" });
+    expect(result.code, result.messages).toBe(0);
+    expect(result.trace).not.toMatch(/pause true|cf update|restart|push frozen|apply/);
+  }
+  return f;
+}
+
+it("holds uploads with polling active and refuses early closure or uncertified preparation", () => {
+  const f = fresh();
+  const patch = (value: object) => ({ GUARD: "patch", PATCH: JSON.stringify(value) });
+  expect(f.run("switch").code).not.toBe(0);
+  expect(f.run("hold", patch({ paymentHeld: false })).trace).not.toContain("push");
+  expect(f.run("hold", patch({ heldAt: 1796999999000 })).code).not.toBe(0);
+  const hold = f.run("hold", patch({ paymentsClear: false }));
+  expect(hold.code, hold.messages).toBe(0);
+  expect(hold.trace).toMatch(/push holding.*cutover:hold.*status/s);
+  expect(hold.trace).not.toMatch(/pause true|preparing|restart/);
+  expect(f.run("hold").code).not.toBe(0);
+  f.advance(64);
+  expect(f.run("prepare").trace).not.toContain("push");
+  f.advance(1);
+  for (const fault of [{ paymentsClear: false }, { paymentHeld: false }, { heldAt: 1796999999000 }]) {
+    expect(f.run("prepare", patch(fault)).trace).not.toContain("push");
+  }
+  const prepare = f.run("prepare");
+  expect(prepare.code, prepare.messages).toBe(0);
+  expect(prepare.trace).toMatch(/push preparing.*cutover:begin.*status/s);
+  expect(f.run("switch").code).not.toBe(0);
+  f.advance(39);
+  expect(f.run("certify").trace).not.toContain("cutover:certify");
+  f.advance(1);
+  expect(f.run("certify", {}, f.approval("certify").replace(f.proof, f.cycle)).code).not.toBe(0);
+  expect(f.run("certify", patch({ paymentsClear: false })).code).not.toBe(0);
+  expect(f.run("certify").code).toBe(0);
+  expect(f.run("certify").code).not.toBe(0);
+  f.put(f.state + "/evidence", "another review");
+  expect(f.run("switch").code).not.toBe(0);
+});
+
+it("requires one exact ready preparation before pause and again before the frozen push", () => {
+  const f = fixture();
+  for (const change of [{ mode: "live", drained: false }, { mode: "holding" }, { mode: "other" }, { target: "production" },
+    { cycle: "0".repeat(64) }, { revision: "c".repeat(40) }, { evidence: f.cycle }, { evidence: null }, { heldAt: 1796999999000 },
+    { closedAt: 1797003900001 }, { paymentsClear: false }, { paymentHeld: false }, { drained: false }, { cronGuard: 1 },
+    { cronsPaused: true }, { storageFrozen: true }]) {
+    const result = f.run("switch", { GUARD: "patch", PATCH: JSON.stringify(change) });
+    expect(result.code).not.toBe(0);
+    expect(result.trace).not.toMatch(/pause true|push|restart/);
+  }
+  for (const FIELD of ["cycle", "paymentHeld", "heldAt", "closedAt", "evidence", "drained", "paymentsClear", "authFrozen"]) {
+    expect(f.run("switch", { GUARD: "missing", FIELD }).trace).not.toContain("pause true");
+  }
+  const interrupted = f.run("switch", { GUARD: "patch", AFTER: "pause true", PATCH: '{"revision":"wrong"}' });
+  expect(interrupted.trace).toContain("pause true");
+  expect(interrupted.trace).not.toContain("push frozen");
+  expect(f.run("rollback", { GUARD: "patch", PATCH: '{"cycle":"wrong"}' }).trace).not.toMatch(/push|restart|pause false/);
+  expect(f.run("rollback").code).toBe(0);
+}, 15000);
+
+it("aborts interrupted preparation on either side of each write without an import or second mutation", () => {
+  for (const [action, failure] of [["hold", "push holding.json"], ["hold", "installed holding"], ["hold", "committed cutover:hold"],
+    ["prepare", "push preparing.json"], ["prepare", "installed preparing"], ["prepare", "committed cutover:begin"],
+    ["certify", "cutover:certify"], ["certify", "committed cutover:certify"]]) {
+    const f = fresh();
+    if (action !== "hold") { expect(f.run("hold").code).toBe(0); f.advance(65); }
+    if (action === "certify") { expect(f.run("prepare").code).toBe(0); f.advance(40); }
+    const stop = f.run(action, { FAIL: failure, CODE: "signal" });
+    expect(stop.code).not.toBe(0);
+    expect(stop.trace).toContain(failure);
+    expect(f.run(action).code).not.toBe(0);
+    const back = f.run("rollback");
+    expect(back.code, back.messages).toBe(0);
+    expect(back.trace).toMatch(/pg fence.*reverse T0.*smoke convex/s);
+    expect(back.trace).not.toMatch(/import|pause true|cutover:|push frozen/);
+    expect(f.text(f.home + "/mode")).toBe("live");
+    expect(f.run("hold").code).not.toBe(0);
+  }
+}, 20000);
+
+it("rejects changed artifacts, expired grants and an interrupted thaw with the wrong revision", () => {
+  const f = fresh();
+  for (const mode of ["live", "holding", "preparing", "frozen"]) {
+    f.put(`${f.state}/${mode}.json`, "wrong");
+    expect(f.run("hold").code).not.toBe(0);
+    f.put(`${f.state}/${mode}.json`, mode);
+  }
+  expect(f.run("hold", { EXPIRE_AFTER: "installed holding" }).trace).not.toContain("cutover:hold");
+  expect(f.run("rollback", { EDITS: '{"table":"members"}' }).trace).not.toContain("push live");
+  const lost = f.run("rollback", { FAIL: "installed live" });
+  expect(lost.code).not.toBe(0);
+  expect(lost.trace).toContain("push live");
+  expect(f.run("rollback", { GUARD: "patch", PATCH: '{"revision":"wrong"}' }).trace).not.toMatch(/push|restart|smoke/);
+  const restored = f.run("rollback");
+  expect(restored.code, restored.messages).toBe(0);
+  expect(restored.trace).not.toMatch(/reverse|import|push live/);
+});
+
+it("stops on expiry after pause, and allows PG pending payments only after verified import", () => {
+  const f = fixture();
+  const late = f.run("switch", { EXPIRE_AFTER: "pause true" });
+  expect(late.trace).toContain("pause true");
+  expect(late.trace).not.toContain("push frozen");
+  expect(f.run("rollback").code).toBe(0);
+  const g = fixture();
+  expect(g.run("switch").code).toBe(0);
+  const back = g.run("rollback", { AFTER: "import", GUARD: "patch", PATCH: '{"paymentsClear":false}' });
+  expect(back.code, back.messages).toBe(0);
+  expect(back.trace).toMatch(/import.*export observed.*push live/s);
+}, 10000);
 
 it("holds the worker, serves webhooks before delta and fences all writers before reverse", () => {
   const f = fixture();
@@ -25,7 +139,8 @@ it("requires a matching plan, manual webhook, target credentials, approval, lock
   }
   expect(f.run("switch", {}, f.approval("rollback")).code).not.toBe(0);
   expect(f.run("switch", {}, f.approval("switch").replace("webhook:", "missing:")).code).not.toBe(0);
-  expect(f.run("rollback").code).not.toBe(0);
+  expect(fresh().run("rollback").code).not.toBe(0);
+  expect(f.run("switch", {}, f.approval("switch").replace(f.proof, f.cycle)).code).not.toBe(0);
   f.put(f.state + "/T0.zip", "wrong");
   expect(f.run("switch").trace).not.toContain("pause true");
 });
