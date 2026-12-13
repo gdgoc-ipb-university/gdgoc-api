@@ -7,7 +7,7 @@ import { tables } from "./mapping";
 import { inventory } from "./reverse-manifest";
 
 export const userTable = component + "user", keysTable = component + "jwks";
-const names = [...tables.keys(), keysTable, "cutoverControl"];
+const names = [...tables.keys(), keysTable, "cutoverControl", "cutoverWork"];
 export const numbers = new Map(names.map((name, index) => [name, 10001 + index]));
 export const id = (name: string, seed = 1) => nativeId(numbers.get(name)!, new Uint8Array(16).fill(seed));
 export const owner = id(userTable);

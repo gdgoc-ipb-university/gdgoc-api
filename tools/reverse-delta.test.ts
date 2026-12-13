@@ -27,11 +27,52 @@ async function isolated(test: (db: Db, root: string, base: string, out: string) 
   }
 }
 
+const heldAt = stamp + 6_300_000, storageUntil = heldAt + 1000;
+const marker = { _id: id("cutoverControl"), _creationTime: stamp + 0.75, protocol: 2, target: "staging", revision: "a".repeat(40),
+  cycle: "b".repeat(64), armedAt: stamp, heldAt, storageUntil, closedAt: storageUntil, evidence: "c".repeat(64) };
+
+it("binds native T0 and frozen manifest checks to the cycle and every journal stamp", async () => {
+  const root = await mkdtemp(join(tmpdir(), "manifest-test-"));
+  try {
+    const manifest = (zip: string, ...args: string[]) => Bun.spawnSync(["bun", "tools/migration/reverse-manifest.ts", zip, ...args],
+      { env: { PATH: process.env.PATH }, stderr: "ignore" });
+    const binding = [marker.target, marker.revision, marker.cycle];
+    const stamps = [marker.armedAt, heldAt, storageUntil, marker.closedAt].map(String);
+    const frozen = [...binding, ...stamps, marker.evidence];
+    const empty = await archive(root, "empty");
+    const complete = await archive(root, "complete", { cutoverControl: [marker] });
+    const partial = await archive(root, "partial", { cutoverControl: [{ ...marker, evidence: undefined }] });
+    const prior = { ...marker, cycle: "d".repeat(64), evidence: undefined, closedAt: undefined };
+    const armed = await archive(root, "armed", { cutoverControl: [{ ...prior, heldAt: undefined, storageUntil: stamp + 1 }] });
+    const held = await archive(root, "held", { cutoverControl: [prior] });
+    const closed = await archive(root, "closed", { cutoverControl: [{ ...prior, closedAt: storageUntil }] });
+    const busy = await archive(root, "busy", { cutoverWork: [{ _id: id("cutoverWork"), _creationTime: stamp }] });
+    const ordinary = manifest(empty);
+    expect(ordinary.success).toBe(true);
+    for (const result of [manifest(empty, ...binding), manifest(armed, ...binding), manifest(held, ...binding),
+      manifest(closed, ...binding), manifest(complete, ...frozen)]) {
+      expect(result.success).toBe(true);
+      expect(result.stdout.toString()).toBe(ordinary.stdout.toString());
+    }
+    for (const result of [manifest(complete, ...binding), manifest(partial, ...binding), manifest(busy, ...binding),
+      manifest(empty, ...frozen), manifest(partial, ...frozen), manifest(complete, ...binding, ...stamps),
+      manifest(complete, marker.target, marker.revision, "d".repeat(64), ...stamps, marker.evidence),
+      manifest(complete, ...binding, ...stamps, "d".repeat(64))]) {
+      expect(result.success).toBe(false);
+    }
+    for (const [index, value] of stamps.entries()) {
+      const changed = [...stamps];
+      changed[index] = String(Number(value) + (index % 2 ? 1 : -1));
+      expect(manifest(complete, ...binding, ...changed, marker.evidence).success).toBe(false);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
+
 it("merges real PG inserts, updates and deletes with target-only writes and replays cleanly", async () => {
   await isolated(async (db, root, base, out) => {
     const other = { _id: id("cardCounters", 2), _creationTime: stamp, period: "extra", issued: 8 };
-    const marker = { _id: id("cutoverControl"), _creationTime: stamp + 0.75, target: "staging", revision: "a".repeat(40),
-      cycle: "b".repeat(64), heldAt: stamp, closedAt: stamp + 3900000, evidence: "c".repeat(64) };
     const target = await archive(root, "target", {
       cutoverControl: [marker],
       cardCounters: [{ _id: id("cardCounters"), _creationTime: stamp, period: "test", issued: 2 }, other],
@@ -54,6 +95,9 @@ it("merges real PG inserts, updates and deletes with target-only writes and repl
     expect(await first("cutoverControl")).toEqual(marker);
     const stream = Bun.spawnSync(["unzip", "-p", out, "cutoverControl/documents.jsonl"]);
     expect(stream.stdout.toString()).toBe(JSON.stringify(marker));
+    const work = Bun.spawnSync(["unzip", "-p", out, "cutoverWork/documents.jsonl"]);
+    expect(work.success).toBe(true);
+    expect(work.stdout.byteLength).toBe(0);
     expect(await first(component + "session")).toMatchObject({ _creationTime: stamp, userId: owner, expiresAt: stamp + 1000 });
     expect(await first("memberProfiles")).toMatchObject({ _creationTime: profile._creationTime, fullName: "changed", photoStorageId: photo });
     expect(await first("memberProfiles")).not.toHaveProperty("completedAt");

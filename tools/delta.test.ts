@@ -55,17 +55,31 @@ it("keeps target-only changes, recognizes convergence and reports simultaneous e
 });
 
 it("keeps control local and rejects duplicate or malformed proof even when there are no app edits", async () => {
-  const heldAt = 1000, earliest = heldAt + 65 * 60_000;
-  const held = doc("marker", { target: "staging", revision: "a".repeat(40), cycle: "b".repeat(64), heldAt });
-  const snapshot = (cutoverControl: object[]) => fixture.archive({ [component + "user"]: [], cutoverControl });
-  const base = await snapshot([]);
+  const armedAt = 1000, heldAt = armedAt + 6_300_000, storageUntil = heldAt + 3_900_000;
+  const binding = { target: "staging", revision: "a".repeat(40), cycle: "b".repeat(64) };
+  const armed = doc("marker", { ...binding, protocol: 2, armedAt, storageUntil: armedAt });
+  const held = { ...armed, heldAt, storageUntil };
+  const snapshot = (cutoverControl: object[]) => fixture.archive({ [component + "user"]: [], cutoverControl, cutoverWork: [] });
+  const base = await snapshot([armed]);
   const output = fixture.root + "/plan";
-  await plan(base, await snapshot([held]), base, output, () => {});
+  await plan(base, await snapshot([{ ...held, closedAt: storageUntil }]), base, output, () => {});
   expect(JSON.parse(await Bun.file(output).text())).toEqual({ complete: true, conflicts: 0 });
   await expect(snapshot([held, { ...held, _id: "other" }])).rejects.toThrow("Multiple cutover");
-  for (const patch of [{ extra: true }, { cycle: "wrong" }, { evidence: "a".repeat(64) }, { closedAt: 900 },
-    { closedAt: earliest - 1 }, { closedAt: earliest, evidence: "wrong" }]) {
-    await expect(snapshot([{ ...held, ...patch }])).rejects.toThrow("Invalid cutover");
+  await expect(snapshot([doc("v1", { ...binding, heldAt })])).rejects.toThrow();
+  for (const patch of [{ extra: true }, { protocol: 1 }, { cycle: "wrong" }, { evidence: "a".repeat(64) },
+    { armedAt: 1.5 }, { heldAt: null }, { heldAt: undefined, closedAt: storageUntil }, { storageUntil: undefined },
+    { heldAt: heldAt - 1, storageUntil: armedAt }, { storageUntil: armedAt - 1 }, { storageUntil: storageUntil + 1 },
+    { storageUntil: armedAt, closedAt: heldAt - 1 }, { closedAt: storageUntil - 1 }, { closedAt: storageUntil, evidence: "wrong" }]) {
+    await expect(snapshot([{ ...held, ...patch }])).rejects.toThrow();
+  }
+});
+
+it("rejects unpaired cutover streams and outstanding work", async () => {
+  const invalid: Record<string, object[]>[] = [
+    { cutoverControl: [] }, { cutoverWork: [] }, { cutoverControl: [], cutoverWork: [doc("lease")] },
+  ];
+  for (const tables of invalid) {
+    await expect(fixture.archive({ [component + "user"]: [], ...tables })).rejects.toThrow();
   }
 });
 

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { getTableColumns } from "drizzle-orm";
-import { component, control, type Document, type Snapshot } from "./archive";
+import { component, type Document, isCutover, type Snapshot } from "./archive";
 import { changes } from "./changes";
 import { convertRow, fileRef, type FileRef, tables } from "./mapping";
 
@@ -35,7 +35,7 @@ export async function edits(base: Snapshot, source: Snapshot) {
   }
   const result: Edits = new Map();
   for (const name of base.tables) {
-    if (name === "_tables" || name === component + "_tables" || name === component + "jwks" || name === "_storage" || name === control) continue;
+    if (name === "_tables" || name === component + "_tables" || name === component + "jwks" || name === "_storage" || isCutover(name)) continue;
     const [before, after] = await Promise.all([base.rows(name), source.rows(name)]);
     if (!tables.has(name) && (before.size || after.size)) throw new Error(`Unmapped table ${name}`);
     if (name === "memberStats") {

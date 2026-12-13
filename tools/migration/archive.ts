@@ -4,23 +4,43 @@ import { resolve } from "node:path";
 // Stream one table at a time through unzip. No archive path is written to the filesystem.
 export type Document = { _id: string; _creationTime: number; [key: string]: unknown };
 export const component = "_components/betterAuth/";
-export const control = "cutoverControl";
+const control = "cutoverControl", work = "cutoverWork";
 
-// Convex owns this singleton. Never silently skip a different schema under the same name.
+export function isCutover(table: string) {
+  return table === control || table === work;
+}
+
+function digest(value: unknown) {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+
+function binding(target: unknown, revision: unknown, cycle: unknown) {
+  return (target === "staging" || target === "production") && typeof revision === "string" &&
+    /^[a-f0-9]{40}$/.test(revision) && digest(cycle);
+}
+
+function stamp(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+// An aborted cycle can leave any valid prefix of the receipt. Grants stop growing at hold.
 function checkControl(row: Document) {
-  const { target, revision, cycle, heldAt, closedAt, evidence } = row;
-  const fields = ["_id", "_creationTime", "target", "revision", "cycle", "heldAt", "closedAt", "evidence"];
-  const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
-  if (Object.keys(row).some(key => !fields.includes(key)) || (target !== "staging" && target !== "production") ||
-      typeof revision !== "string" || !/^[a-f0-9]{40}$/.test(revision) || !digest(cycle) ||
-      typeof heldAt !== "number" || !Number.isSafeInteger(heldAt) || heldAt <= 0 ||
-      (closedAt !== undefined && (typeof closedAt !== "number" || !Number.isSafeInteger(closedAt) || closedAt < heldAt + 65 * 60_000)) ||
+  const { protocol, target, revision, cycle, armedAt, heldAt, storageUntil, closedAt, evidence } = row;
+  const fields = ["_id", "_creationTime", "protocol", "target", "revision", "cycle", "armedAt", "heldAt", "storageUntil", "closedAt", "evidence"];
+  const latest = Math.floor(Date.now() / 1000) * 1000 + 999;
+  if (Object.keys(row).some(key => !fields.includes(key)) || protocol !== 2 || !binding(target, revision, cycle) ||
+      !stamp(armedAt) || armedAt > latest ||
+      (heldAt !== undefined && (!stamp(heldAt) || heldAt < armedAt + 105 * 60_000 || heldAt > latest)) ||
+      !stamp(storageUntil) || storageUntil < armedAt || storageUntil > (heldAt ?? latest) + 65 * 60_000 ||
+      (closedAt !== undefined && (heldAt === undefined || !stamp(closedAt) || closedAt < heldAt ||
+        closedAt < storageUntil || closedAt > latest)) ||
       (evidence !== undefined && (closedAt === undefined || !digest(evidence)))) throw new Error("Invalid cutover control");
 }
 const suffix = "/documents.jsonl";
 const tableName = /^(?:_components\/betterAuth\/)?[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 export class Snapshot {
+  private marker?: Document;
   private constructor(private readonly file: string, readonly tables: string[], private readonly blobs: Map<string, string>) {}
 
   static async open(path: string) {
@@ -58,15 +78,32 @@ export class Snapshot {
         if (!declared.has(table.slice(prefix.length))) throw new Error(`Undeclared table in ${manifest}`);
       }
     }
+    if (tables.includes(control) !== tables.includes(work)) throw new Error("Incomplete cutover tables");
     if (tables.includes(control)) {
-      let found = false;
-      for await (const row of snapshot.documents(control)) {
-        if (found) throw new Error("Multiple cutover controls");
-        checkControl(row);
-        found = true;
+      for (const table of [control, work]) {
+        for await (const row of snapshot.documents(table)) {
+          if (table === work) throw new Error("Outstanding cutover work");
+          if (snapshot.marker) throw new Error("Multiple cutover controls");
+          checkControl(row);
+          snapshot.marker = row;
+        }
       }
     }
     return snapshot;
+  }
+
+  /** T0 may retain an earlier cycle. Frozen exports must match the complete journal, byte for byte in decimal. */
+  requireCutover(target: string, revision: string, cycle: string, receipt: string[]) {
+    if (!this.tables.includes(control) || !binding(target, revision, cycle)) throw new Error("Invalid cutover binding");
+    const row = this.marker;
+    if (!receipt.length) {
+      if (row && (row.target !== target || row.cycle === cycle)) throw new Error("Invalid cutover baseline");
+      return;
+    }
+    const [armed, held, storage, closed, proof] = receipt;
+    if (receipt.length !== 5 || !row || row.target !== target || row.revision !== revision || row.cycle !== cycle ||
+        String(row.armedAt) !== armed || String(row.heldAt) !== held || String(row.storageUntil) !== storage ||
+        String(row.closedAt) !== closed || row.evidence !== proof) throw new Error("Cutover receipt mismatch");
   }
 
   private async *lines(table: string) {
