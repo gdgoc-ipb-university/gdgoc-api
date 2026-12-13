@@ -4,7 +4,7 @@ import type { ApiTest } from "../../../test/api";
 import { discord, ids, joined, settings, work } from "../../../test/discord";
 import { leagueWithdrawals } from "../../db/schema/league";
 import { decide } from "../league/decisions";
-import { changeTrack, removeMember } from "../league/manage";
+import { changeTrack, handOver, removeMember } from "../league/manage";
 import { register } from "../league/registration";
 import { create, join } from "../league/teams";
 import { account, leagueTests, teamOf } from "../league/teams.testing";
@@ -42,6 +42,23 @@ it("replaces the category role for the entire team when the captain changes trac
   await runChanges(t, 2);
   expect(bot.roles("111")).toEqual(new Set([ids.member, ids.verified, ids.league, ids["league-uiux"]]));
   expect(bot.roles("222")).toEqual(new Set([ids.league, ids["league-uiux"]]));
+});
+
+it("makes no Discord calls on handover and removes only the former captain's League roles on removal", async () => {
+  const { t, bot, captain, entrant } = await team();
+  const calls = bot.calls.length;
+  await captain.mutation(handOver, { memberId: (await teamOf(captain)).members.find((row) => !row.you)!.id });
+  // The test queue has no background worker. Process any requests and their follow-up syncs before checking calls.
+  for (const name of ["discordRoles.syncOwner", "discordRoles.sync"] as const) {
+    const [queue] = await t.deps.db.$client`select count(*)::int as pending from pgboss.job where name = ${name} and state = 'created'`;
+    for (let i = 0; i < queue.pending; i++) await work(t, name);
+  }
+  expect(bot.calls).toHaveLength(calls);
+
+  await entrant.mutation(removeMember, { memberId: (await teamOf(entrant)).members.find((row) => !row.you)!.id });
+  await runChanges(t, 1);
+  expect(bot.roles("111")).toEqual(new Set([ids.member, ids.verified]));
+  expect(bot.roles("222")).toEqual(new Set([ids.league, ids["league-software"]]));
 });
 
 it("removes League roles before registration and gives the new team's track on rejoin", async () => {
