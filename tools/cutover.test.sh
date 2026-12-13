@@ -24,7 +24,9 @@ case $name in
   curl) if [[ $* == *health ]]; then echo '{"ok":true}'; else event page; echo 200; fi ;;
   date)
     if [[ $1 == +%s ]]; then
-      if [[ -n ${EXPIRE_AFTER:-} ]] && grep -Fxq "$EXPIRE_AFTER" trace; then echo $((NOW+600)); else echo "$NOW"; fi
+      if [[ -n ${EXPIRE_AFTER:-} ]] && grep -Fxq "$EXPIRE_AFTER" trace; then echo $((NOW+600))
+      elif [[ -n ${TICK:-} ]] && grep -Fxq status trace; then echo $((NOW+1))
+      else echo "$NOW"; fi
       exit
     fi
     if [[ $1 != +%Y%m%d%H ]]; then exec /usr/bin/date "$@"; fi
@@ -106,6 +108,8 @@ case $name in
             empty) exit 0 ;;
             malformed) echo private-row; exit ;;
             multiple) echo "$reply" ;;
+            duplicate) reply="{\"protocol\":2,${reply:1}" ;;
+            legacy) reply=$(jq 'del(.protocol,.armedAt,.storageUntil,.jobsClear,.workClear)' <<<"$reply") ;;
             patch) reply=$(jq -c --argjson patch "$PATCH" '. + $patch' <<<"$reply") ;;
             missing) reply=$(jq -c --arg field "$FIELD" 'del(.[$field])' <<<"$reply") ;;
           esac

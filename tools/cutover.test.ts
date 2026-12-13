@@ -66,6 +66,103 @@ it("arms outside the window without maintenance, then closes, certifies and swit
   expect(switched.code, switched.messages).toBe(0);
 }, 20000);
 
+it("rejects stale, busy, legacy or malformed live probes before installing holding", () => {
+  const f = fresh();
+  for (const fault of [{ GUARD: "legacy" }, { GUARD: "duplicate" }, ...[
+    { protocol: 1 }, { protocol: "2" }, { extra: null }, { mode: "live" }, { workClear: false },
+    { cycle: "0".repeat(64) }, { armedAt: f.nowMs(), storageUntil: f.nowMs() }, { heldAt: f.nowMs() },
+    { storageUntil: f.nowMs() }, { cronsPaused: true },
+  ].map(value => patch(value))]) {
+    const stop = f.run("arm", fault);
+    expect(stop.code).not.toBe(0);
+    expect(stop.trace).toContain("status");
+    expect(stop.trace).not.toMatch(/push|cutover:arm/);
+  }
+  const old = f.run("arm", patch({ mode: "holding" }, "installed holding"));
+  expect(old.trace).toContain("installed holding");
+  expect(old.trace).not.toContain("cutover:arm");
+}, 10000);
+
+it("waits through fractional warm-up and the last grant sealed during hold, sampling the clock after status", () => {
+  const grant = 65 * 60;
+  const f = fresh();
+  expect(f.run("arm", { MS: "999" }).code).toBe(0);
+  f.advance(warmup);
+  expect(f.run("hold").trace).not.toContain("cutover:hold");
+  f.advance(1);
+  const until = f.nowMs() + grant * 1000;
+  for (const storageUntil of [null, f.nowMs() - warmup * 1000 - 2, until + 1000]) {
+    expect(f.run("hold", patch({ storageUntil })).trace).not.toContain("cutover:hold");
+  }
+  const hold = f.run("hold", { SEAL: String(until) });
+  expect(hold.code, hold.messages).toBe(0);
+  expect(f.text(f.state + "/journal")).toContain(` ${f.nowMs()} ${until} null -`);
+  f.advance(grant - 1);
+  expect(f.run("prepare").trace).not.toMatch(/cutover:begin|push/);
+  f.advance(1);
+  const prepare = f.run("prepare");
+  expect(prepare.code, prepare.messages).toBe(0);
+  expect(f.run("certify").code).toBe(0);
+
+  const g = fresh();
+  expect(g.run("arm", { MS: "1", ...patch({ ...busy, paymentHeld: false }, "installed holding") }).code).toBe(0);
+  g.advance(warmup);
+  expect(g.run("hold").trace).not.toContain("cutover:hold");
+  const receipt = g.home + "/receipt";
+  g.put(receipt, JSON.stringify({ ...JSON.parse(g.text(receipt)), storageUntil: g.nowMs() + 1001 }));
+  expect(g.run("hold", { TICK: "yes", MS: "1000" }).code).toBe(0);
+  g.advance(1);
+  expect(g.run("prepare").trace).not.toMatch(/cutover:begin|push/);
+  g.advance(1);
+  expect(g.run("prepare").code).toBe(0);
+}, 15000);
+
+it("refuses a future arm stamp, early seal, excessive grant or busy close before the next write", () => {
+  const future = fresh().run("arm", { MS: "1000" });
+  expect(future.trace).toContain("committed cutover:arm");
+  expect(future.code).not.toBe(0);
+  for (const early of [true, false]) {
+    const f = fixture("staging", "armed");
+    const stop = f.run("hold", early ? { MS: "-1" } : { SEAL: String(f.nowMs() + 65 * 60_000 + 1) });
+    expect(stop.trace).toContain("committed cutover:hold");
+    expect(stop.code).not.toBe(0);
+    expect(f.run("prepare").trace).not.toMatch(/push|cutover:begin/);
+  }
+  const stopped = fixture("staging", "held").run("prepare", patch({ workClear: false }, "committed cutover:begin"));
+  expect(stopped.trace).toContain("committed cutover:begin");
+  expect(stopped.trace).not.toContain("push preparing");
+}, 10000);
+
+it("leaves ingress open when work arrives between preflight and begin, then aborts without replay", () => {
+  const f = fixture("staging", "held");
+  const journal = f.state + "/journal";
+  const closing = f.text(journal).replace(" held ", " closing ");
+  const stop = f.run("prepare", { LATE_WORK: "yes" });
+  expect(stop.code).not.toBe(0);
+  expect(stop.trace).toMatch(/status.*cutover:begin.*rejected busy/s);
+  expect(stop.trace.match(/^cutover:begin$/gm)).toHaveLength(1);
+  expect(stop.trace).not.toMatch(/committed|push/);
+  expect(f.text(journal)).toBe(closing);
+  expect(f.text(f.home + "/mode")).toBe("holding");
+  expect(JSON.parse(f.text(f.home + "/receipt")).closedAt).toBeNull();
+  const retry = f.run("prepare");
+  expect(retry.code).not.toBe(0);
+  expect(retry.trace).not.toMatch(/cutover:|push/);
+
+  const unknown = f.run("rollback", { GUARD: "rpc" });
+  expect(unknown.code).not.toBe(0);
+  expect(unknown.trace).toMatch(/pg fence.*status/s);
+  expect(unknown.trace).not.toMatch(/reverse |import|cutover:|push|restart|pause false|smoke/);
+  const changed = f.run("rollback", { EDITS: '{"table":"members"}' });
+  expect(changed.code).not.toBe(0);
+  expect(changed.trace).toContain("reverse T0.zip");
+  expect(changed.trace).not.toMatch(/import|cutover:|push|restart|pause false|smoke/);
+  const back = f.run("rollback");
+  expect(back.code, back.messages).toBe(0);
+  expect(back.trace).toMatch(/pg fence.*busy observing closedAt=null.*reverse T0.zip.*push live.*smoke convex/s);
+  expect(back.trace).not.toMatch(/import|cutover:|push preparing/);
+}, 10000);
+
 it("requires one exact ready preparation before pause and again before the frozen push", () => {
   const f = fixture();
   for (const change of [{ mode: "writable", drained: false }, { mode: "observing" }, { mode: "other" }, { target: "production" },
@@ -163,6 +260,18 @@ it("pins a lost seal through thaw, but permits unsealed grant growth and never c
   }
 }, 15000);
 
+it("rechecks expiring grants before seal and between closing and the preparing push", () => {
+  const f = fixture("staging", "armed");
+  const late = f.run("hold", { EXPIRE_AFTER: "status" });
+  expect(late.trace).toContain("status");
+  expect(late.trace).not.toContain("cutover:hold");
+  const g = fixture("staging", "held");
+  const closed = g.run("prepare", { EXPIRE_AFTER: "committed cutover:begin" });
+  expect(closed.trace).toContain("committed cutover:begin");
+  expect(closed.trace).not.toContain("push preparing");
+  expect(g.run("rollback").code).toBe(0);
+}, 10000);
+
 it("rejects changed artifacts, expired grants and an interrupted thaw with the wrong revision", () => {
   const f = fresh();
   for (const mode of ["live", "holding", "preparing", "frozen"]) {
@@ -183,6 +292,20 @@ it("rejects changed artifacts, expired grants and an interrupted thaw with the w
   expect(restored.trace).not.toMatch(/reverse|import|push live/);
 }, 10000);
 
+it("fences a wrong cycle after exposure without applying or reversing it", () => {
+  const f = fixture();
+  const wrong = { cycle: "0".repeat(64) };
+  const stop = f.run("switch", patch(wrong, "restart gdgoc-web.service"));
+  expect(stop.code).not.toBe(0);
+  expect(stop.trace).toContain("restart gdgoc-web.service");
+  expect(stop.trace).not.toMatch(/export|apply|pg resume/);
+  const back = f.run("rollback", patch(wrong));
+  expect(back.code).not.toBe(0);
+  expect(back.trace).toContain("pg fence");
+  expect(back.trace).not.toMatch(/export|reverse |import|push live|restart|pause false/);
+  expect(f.run("rollback").code).toBe(0);
+}, 10000);
+
 it("stops on expiry after pause, and allows PG pending payments only after verified import", () => {
   const f = fixture();
   const late = f.run("switch", { EXPIRE_AFTER: "pause true" });
@@ -191,6 +314,7 @@ it("stops on expiry after pause, and allows PG pending payments only after verif
   expect(f.run("rollback").code).toBe(0);
   const g = fixture();
   expect(g.run("switch").code).toBe(0);
+  expect(g.run("rollback", patch({ paymentsClear: false })).trace).not.toContain("import");
   const back = g.run("rollback", { AFTER: "import", GUARD: "patch", PATCH: '{"paymentsClear":false}' });
   expect(back.code, back.messages).toBe(0);
   expect(back.trace).toMatch(/import.*export observed.*push live/s);
@@ -201,12 +325,14 @@ it("holds the worker, serves webhooks before delta and fences all writers before
   const forward = f.run("switch");
   expect(forward.code, forward.messages).toBe(0);
   expect(forward.trace).toMatch(/pause true.*push frozen.*pg drain.*disable --now gdgoc-api-worker.*restart gdgoc-web.*export T1.zip.*apply.*enable --now gdgoc-api-worker.*pg resume.*smoke elysia/s);
+  expect(forward.trace).toMatch(/map T0.zip.*map T1.zip.*apply/s);
   expect(forward.trace).not.toMatch(/cf |disable --now gdgoc-api\.service/);
   expect(f.link()).toBe("builds/elysia");
   expect(f.run("switch").code).not.toBe(0);
   const back = f.run("rollback");
   expect(back.code, back.messages).toBe(0);
   expect(back.trace).toMatch(/pg pause.*disable --now gdgoc-api.service.*pg drain.*disable --now gdgoc-api-worker.*pg fence.*pg verify.*export TARGET.zip.*reverse T1.zip.*import.*push live.*restart gdgoc-web.*pause false.*smoke convex/s);
+  expect(back.trace).toMatch(/map TARGET.zip.*map OUT.zip.*import.*map observed.zip/s);
   expect(back.trace).not.toContain("cf ");
   expect(f.link()).toBe("builds/convex");
   expect(f.run("rollback").code).not.toBe(0);
@@ -224,6 +350,10 @@ it("requires a matching plan, manual webhook, target credentials, approval, lock
   expect(f.run("switch", {}, f.approval("switch").replace(f.proof, f.cycle)).code).not.toBe(0);
   f.put(f.state + "/T0.zip", "wrong");
   expect(f.run("switch").trace).not.toContain("pause true");
+  const legacy = fixture();
+  legacy.put(legacy.state + "/journal", `${legacy.hash(legacy.plan)} certified T0 1797000000000 1797006300000 ${legacy.proof}`);
+  expect(legacy.run("switch").code).not.toBe(0);
+  expect(legacy.run("rollback").code).not.toBe(0);
 });
 
 it("only changes the production tunnel after approval, restoring it after import", () => {
@@ -310,6 +440,7 @@ it("never thaws, restarts or resumes on an unknown restore state", () => {
   for (const fault of [{ FAIL: "status" }, { GUARD: "malformed" }, ...[
     '{"target":"production"}', '{"revision":"wrong"}', '{"mode":"other"}', '{"cronGuard":null}',
     '{"authFrozen":false}', '{"storageFrozen":false}', '{"legacyFrozen":false}', '{"cronsPaused":"true"}',
+    '{"workClear":false}', '{"jobsClear":false}', '{"paymentHeld":false}', '{"cycle":"wrong"}',
   ].map(PATCH => ({ GUARD: "patch", PATCH }))]) {
     const back = f.run("rollback", fault);
     expect(back.code).not.toBe(0);
