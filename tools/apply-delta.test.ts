@@ -32,6 +32,14 @@ async function seed() {
   return base;
 }
 
+it("validates the Convex control singleton without converting or planning changes to it", async () => {
+  const held = doc("control", { target: "staging", revision: "a".repeat(40), cycle: "b".repeat(64), heldAt: 1000 });
+  const base = await fixture.archive({ ...baseData, cutoverControl: [held] });
+  const next = await fixture.archive({ ...baseData, cutoverControl: [{ ...held, closedAt: 3901000, evidence: "c".repeat(64) }] });
+  await convert(database.db, base, { save, log: () => {} });
+  expect((await delta(database.db, base, next, save)).pending.size).toBe(0);
+});
+
 it("previews, applies, replays and reverses changes with target-only writes intact", async () => {
   const { db } = database;
   const base = await seed();

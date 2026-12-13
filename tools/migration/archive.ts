@@ -4,6 +4,19 @@ import { resolve } from "node:path";
 // Stream one table at a time through unzip. No archive path is written to the filesystem.
 export type Document = { _id: string; _creationTime: number; [key: string]: unknown };
 export const component = "_components/betterAuth/";
+export const control = "cutoverControl";
+
+// Convex owns this singleton. Never silently skip a different schema under the same name.
+function checkControl(row: Document) {
+  const { target, revision, cycle, heldAt, closedAt, evidence } = row;
+  const fields = ["_id", "_creationTime", "target", "revision", "cycle", "heldAt", "closedAt", "evidence"];
+  const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  if (Object.keys(row).some(key => !fields.includes(key)) || (target !== "staging" && target !== "production") ||
+      typeof revision !== "string" || !/^[a-f0-9]{40}$/.test(revision) || !digest(cycle) ||
+      typeof heldAt !== "number" || !Number.isSafeInteger(heldAt) || heldAt <= 0 ||
+      (closedAt !== undefined && (typeof closedAt !== "number" || !Number.isSafeInteger(closedAt) || closedAt < heldAt + 65 * 60_000)) ||
+      (evidence !== undefined && (closedAt === undefined || !digest(evidence)))) throw new Error("Invalid cutover control");
+}
 const suffix = "/documents.jsonl";
 const tableName = /^(?:_components\/betterAuth\/)?[a-zA-Z_][a-zA-Z0-9_]*$/;
 
@@ -43,6 +56,14 @@ export class Snapshot {
       for (const table of tables) {
         if (table.includes("/") !== Boolean(prefix) || table === manifest || table === prefix + "_storage") continue;
         if (!declared.has(table.slice(prefix.length))) throw new Error(`Undeclared table in ${manifest}`);
+      }
+    }
+    if (tables.includes(control)) {
+      let found = false;
+      for await (const row of snapshot.documents(control)) {
+        if (found) throw new Error("Multiple cutover controls");
+        checkControl(row);
+        found = true;
       }
     }
     return snapshot;

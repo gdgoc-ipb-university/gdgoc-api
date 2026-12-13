@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { createDb, type Db, type Tx } from "../src/db/client";
 import { rebuildCounts } from "../src/modules/members/counts";
-import { component, Snapshot } from "./migration/archive";
+import { component, control, Snapshot } from "./migration/archive";
 import { convertRow, tables } from "./migration/mapping";
 import { type SaveFile, storage, uploader } from "./migration/storage";
 
@@ -49,7 +49,7 @@ export async function convert(db: Db, snapshot: Snapshot, options: { save?: Save
       await tx.execute(sql`lock table ${sql.join([...tables.values()], sql`, `)} in share row exclusive mode nowait`);
       await empty(tx);
       for (const name of snapshot.tables) {
-        if (name === "_tables" || name === component + "_tables" || name === "_storage") continue;
+        if (name === "_tables" || name === component + "_tables" || name === "_storage" || name === control) continue;
         log(`Reading ${name}`);
         const count = await load(tx, snapshot, name);
         if (tables.has(name)) rows += count;
