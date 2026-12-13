@@ -14,7 +14,7 @@ function checkControl(row: Document) {
   if (Object.keys(row).some(key => !fields.includes(key)) || (target !== "staging" && target !== "production") ||
       typeof revision !== "string" || !/^[a-f0-9]{40}$/.test(revision) || !digest(cycle) ||
       typeof heldAt !== "number" || !Number.isSafeInteger(heldAt) || heldAt <= 0 ||
-      (closedAt !== undefined && (typeof closedAt !== "number" || !Number.isSafeInteger(closedAt) || closedAt < heldAt)) ||
+      (closedAt !== undefined && (typeof closedAt !== "number" || !Number.isSafeInteger(closedAt) || closedAt < heldAt + 65 * 60_000)) ||
       (evidence !== undefined && (closedAt === undefined || !digest(evidence)))) throw new Error("Invalid cutover control");
 }
 const suffix = "/documents.jsonl";

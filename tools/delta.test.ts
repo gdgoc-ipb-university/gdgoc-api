@@ -55,7 +55,8 @@ it("keeps target-only changes, recognizes convergence and reports simultaneous e
 });
 
 it("keeps control local and rejects duplicate or malformed proof even when there are no app edits", async () => {
-  const held = doc("marker", { target: "staging", revision: "a".repeat(40), cycle: "b".repeat(64), heldAt: 1000 });
+  const heldAt = 1000, earliest = heldAt + 65 * 60_000;
+  const held = doc("marker", { target: "staging", revision: "a".repeat(40), cycle: "b".repeat(64), heldAt });
   const snapshot = (cutoverControl: object[]) => fixture.archive({ [component + "user"]: [], cutoverControl });
   const base = await snapshot([]);
   const output = fixture.root + "/plan";
@@ -63,7 +64,7 @@ it("keeps control local and rejects duplicate or malformed proof even when there
   expect(JSON.parse(await Bun.file(output).text())).toEqual({ complete: true, conflicts: 0 });
   await expect(snapshot([held, { ...held, _id: "other" }])).rejects.toThrow("Multiple cutover");
   for (const patch of [{ extra: true }, { cycle: "wrong" }, { evidence: "a".repeat(64) }, { closedAt: 900 },
-    { closedAt: 3901000, evidence: "wrong" }]) {
+    { closedAt: earliest - 1 }, { closedAt: earliest, evidence: "wrong" }]) {
     await expect(snapshot([{ ...held, ...patch }])).rejects.toThrow("Invalid cutover");
   }
 });
