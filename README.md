@@ -89,6 +89,8 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `BOT_READ_KEY` | API | Secret. Bearer key for bot reads including memory search. Unset returns 503 |
 | `VOYAGE_API_KEY` | API, worker | Secret. Enables Voyage embeddings for Gogo memory. Unset skips embedding and leaves word search available |
 | `DATABASE_URL` | API, worker, tests | Postgres connection string. Required |
+| `CONVEX_TABLE_NUMBERS` | API, worker, migration | Target-specific ID map from the [T0 export](tools/migration/CUTOVER.md). Required before starting any writer for cutover |
+| `MIGRATION_DATABASE_URL` | Cutover operator only | Separate login for the [Postgres fence](tools/migration/CUTOVER.md), never the runtime login |
 | `SITE_URL` | API | Where sign-in starts and Google returns: the site, which forwards `/api/auth` here (`https://www.gdgocipb.com`). Required |
 | `LEAGUE_URL` | API | Tech League's host, trusted as a sign-in origin (`https://league.gdgocipb.com`) |
 | `AUTH_COOKIE_DOMAIN` | API | Parent domain for the auth cookies, so one login covers both hosts (`gdgocipb.com`) |
@@ -124,13 +126,13 @@ Run [the read comparator](tools/migration/README.md) against two isolated rehear
 
 ## Deployment
 
-The [user units and deployment guide](deploy/README.md) cover #17. The timer builds a revision in its own
-directory, migrates the database, switches `current` and checks the API and worker. A failed activation restores the
-previous build. These templates still need host installation and a recovery rehearsal before cutover.
-Production tracks `release` and staging tracks `main`.
+The [deployment guide](deploy/README.md) covers private systemd user units, the branch timer and
+loopback PostgreSQL 17. The deployer builds and migrates before switching `current`. It checks API
+`/health` and worker readiness, restores the previous build on failed activation and holds the bad SHA.
+Isolated local rehearsals of both branch paths do not establish host, tunnel or cutover readiness.
 
-- **Production:** `aws-dev`, the VM that runs production's Convex backend today, reached at `api.gdgocipb.com` (and at `convex-site.gdgocipb.com` from the switch on).
-- **Staging:** Evergarden OCI, called by the staging frontend at `www.gdgocipb.space`.
+- **Staging:** Evergarden OCI tracks `main`. Confirm `api.gdgocipb.space` and the tunnel before connecting the Tsukuru frontend. Start with scheduled work paused.
+- **Production:** aws-dev tracks `release` only. Wait for a maintainer-approved release containing the API. `api.gdgocipb.com` is the planned API origin; `convex-site.gdgocipb.com` stays on Convex until the [separately approved switch](tools/migration/CUTOVER.md).
 
 [PostgreSQL backup and restore templates](deploy/BACKUPS.md) cover local PostgreSQL 17, nightly
 dumps, physical base backups, WAL archiving to R2 and Kuma heartbeats. The R2 restore rehearsal

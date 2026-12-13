@@ -9,6 +9,8 @@ ConditionPathExists=|%t/gdgoc-api-deploy
 WorkingDirectory=%h/gdgoc-api/current
 EnvironmentFile=%h/credentials/gdgoc-api/runtime.env
 EnvironmentFile=%h/.config/gdgoc-api/target.env
+# Bun SQL can prefer PGDATABASE over the database in DATABASE_URL.
+UnsetEnvironment=PGDATABASE PGUSER PGHOST PGPORT PGPASSWORD
 ExecStartPre=%h/.bun/bin/bun deploy/target.ts
 ExecStart=%h/.bun/bin/bun src/index.ts
 Restart=on-failure
