@@ -1,18 +1,20 @@
-// Port of convex/access.test.ts "access matrix" (coverage) and "permission keys (#699)", over signed HTTP: every served
-// route is either keyed here or on the open list, and each keyed route answers a custom role holding only its keys and
-// refuses one holding every other catalog key.
+// convex/access.test.ts over signed HTTP. Seeded accounts check the actual grants independently of the custom
+// roles below: a route can check the right key while the wrong people hold it.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { serializeSignedCookie } from "better-call";
-import type { PgBoss } from "pg-boss";
+import { eq } from "drizzle-orm";
 import { leagueSeason } from "../packages/shared/src/lib/league-team";
-import { leagueWithdrawals, leagueDocuments, leagueTeams, leagueTeamMembers } from "./db/schema/league";
+import { leagueWithdrawals, leagueDocuments, leagueParticipants, leagueTeams, leagueTeamMembers } from "./db/schema/league";
 import { noLogFilters } from "../packages/shared/src/lib/league-payment-log";
 import { chapterPeriod } from "../packages/shared/src/lib/chapter";
 import { normalizePermissions, permissions, type Permission } from "../packages/shared/src/lib/permissions";
-import { testConfig } from "../test/config";
-import { type TestDatabase, testDatabase } from "../test/db";
+import { account as member, giveRole } from "../test/accounts";
+import { apiTest, type ApiTest } from "../test/api";
 import { type App, createApp } from "./app";
-import { createBoss, createQueues } from "./jobs/worker";
+import { seedRoles } from "./modules/access/seed";
+import { setActive, setMemberType } from "./modules/dashboard/manage";
+import { create as createTask } from "./modules/programs/assignments";
+import { claimMine, seedCatalyst } from "./modules/programs/cohorts";
 import { authSession, authUser } from "./db/schema/auth";
 import { gogoChannels, gogoFacts, gogoTeachers } from "./db/schema/gogo";
 import { gameBests } from "./db/schema/bogor-run";
@@ -20,7 +22,7 @@ import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema
 import { emptyAppreciation } from "../packages/shared/src/lib/appreciation";
 import { toJakartaInput } from "../packages/shared/src/lib/assignment";
 import { catalystCohort } from "../packages/shared/src/lib/cohort";
-import { appreciations, assignments, assignmentSubmissions, checkIns, cohorts, enrolments, gatherings, teams, techSupportRequests } from "./db/schema/programs";
+import { appreciations, assignments, assignmentSubmissions, checkIns, cohortMentors, cohorts, enrolments, gatherings, teams, techSupportRequests } from "./db/schema/programs";
 import { isServedHandler } from "./routes";
 
 /** The key each staff route checks (#699), then any other key the narrowest working call needs. */
@@ -183,11 +185,9 @@ const OPEN: Record<string, string> = {
   "dashboard.viewer": "the signed-in account itself, or null (dashboard members.test.ts)",
 };
 
-const config = testConfig();
-let database: TestDatabase;
+let config: ApiTest["config"];
+let database: ApiTest["database"];
 let app: App;
-/** Send-only, so a mutation that schedules a job answers as it does in production; nothing works the jobs. */
-let boss: PgBoss;
 
 async function lockedTeam() {
   const [{ id }] = await database.db.insert(leagueTeams).values({
@@ -276,21 +276,32 @@ async function matrixTeam() {
 
 const taskValues = { title: "Bangun landing page", description: "Kerjakan.", dueAt: toJakartaInput(Date.now() + 48 * 3600000) };
 
-async function matrixTask() {
+async function matrixTask(reviewers: string[] = []) {
   const [row] = await database.db.insert(assignments).values({
-    ...taskValues, dueAt: Date.now() + 48 * 3600000, status: "draft", revision: 0, createdBy: "test", createdAt: 1, updatedAt: 1,
+    ...taskValues, dueAt: Date.now() + 48 * 3600000, status: reviewers.length ? "published" : "draft", reviewers,
+    audience: ["member", "core", "bod"],
+    revision: 0, createdBy: "test", createdAt: 1, updatedAt: 1,
   }).returning();
   return row.id;
 }
 
-async function matrixSubmission() {
+async function matrixSubmission(revisionRequestedAt?: number) {
   const [row] = await database.db.insert(assignmentSubmissions).values({
-    assignmentId: await matrixTask(), ownerId: "rania", revision: 1, answer: "Tugas", submittedAt: 1,
+    assignmentId: await matrixTask(["grader"]), ownerId: "rania", revision: 1, answer: "Tugas", submittedAt: 1, revisionRequestedAt,
   }).returning();
   return row.id;
 }
 
-const ARGS: Record<string, () => Promise<object>> = {
+async function submittedAppreciation() {
+  const [post] = await database.db.insert(appreciations).values({
+    ownerId: "rania", ownerName: "Rania", ownerEmail: "rania@example.com", clientId: crypto.randomUUID(),
+    values: emptyAppreciation, status: "submitted", revision: 1, updatedAt: 1, submittedAt: 1,
+  }).returning({ id: appreciations.id });
+  return post.id;
+}
+
+type Arguments = Record<string, () => Promise<object>>;
+const ARGS: Arguments = {
   "bogorRun.setHidden": async () => {
     const [entry] = await database.db.insert(gameBests).values({ ownerId: "rania", period: "all", name: "Rania P.", score: 10, achievedAt: 1, hidden: false }).returning();
     return { entryId: entry.id, hidden: true };
@@ -362,8 +373,10 @@ const ARGS: Record<string, () => Promise<object>> = {
   "photos.removeFor": async () => ({ ownerId: "rania" }),
   // A card to block, seeded once for this row.
   "cards.setRevoked": async () => {
-    await database.db.insert(memberCards).values({ ownerId: "rania", period: chapterPeriod.year, number: "2627-0099", token: "matrix-card-token-00000", issuedAt: 1 });
-    return { ownerId: "rania", revoked: true };
+    const ownerId = "matrix-card";
+    await account(ownerId, "Kartu Uji");
+    await database.db.insert(memberCards).values({ ownerId, period: chapterPeriod.year, number: "2627-0099", token: "matrix-card-token-00000", issuedAt: 1 });
+    return { ownerId, revoked: true };
   },
   "cards.printSelection": async () => ({ selection: { kind: "picked", ownerIds: ["rania"] }, paginationOpts: { numItems: 10, cursor: null } }),
   "cards.printCards": async () => ({ ownerIds: ["rania"] }),
@@ -380,14 +393,8 @@ const ARGS: Record<string, () => Promise<object>> = {
   },
   "appreciations.queue": async () => ({ status: "submitted", paginationOpts: { numItems: 10, cursor: null } }),
   "appreciations.search": async () => ({ status: "submitted", search: "", level: "", campus: "" }),
-  "appreciations.history": async () => ({ id: "example" }),
-  "appreciations.review": async () => {
-    const [post] = await database.db.insert(appreciations).values({
-      ownerId: "rania", ownerName: "Rania", ownerEmail: "rania@example.com", clientId: crypto.randomUUID(),
-      values: emptyAppreciation, status: "submitted", revision: 1, updatedAt: 1, submittedAt: 1,
-    }).returning();
-    return { id: post.id, revision: 1, status: "reviewing", note: "", postUrl: "" };
-  },
+  "appreciations.history": async () => ({ id: await submittedAppreciation() }),
+  "appreciations.review": async () => ({ id: await submittedAppreciation(), revision: 1, status: "reviewing", note: "", postUrl: "" }),
   "gatherings.list": async () => ({ search: "", status: "all", page: 1, pageSize: 25 }),
   "gatherings.create": async () => ({ values: gatheringValues }),
   "gatherings.update": async () => ({ id: await gathering(), values: gatheringValues }),
@@ -437,13 +444,13 @@ const ARGS: Record<string, () => Promise<object>> = {
   "assignments.adminList": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
   "assignments.setReviewer": async () => ({ id: await matrixTask(), ownerId: "rania", reviewer: true }),
   "assignments.reviewerOptions": async () => ({ id: await matrixTask(), search: "Rania" }),
-  "assignments.submissions": async () => ({ id: await matrixTask(), search: "", review: "all", page: 1, pageSize: 25 }),
-  "assignments.exportPage": async () => ({ id: await matrixTask(), paginationOpts: { numItems: 10, cursor: null } }),
+  "assignments.submissions": async () => ({ id: await matrixTask(["grader"]), search: "", review: "all", page: 1, pageSize: 25 }),
+  "assignments.exportPage": async () => ({ id: await matrixTask(["grader"]), paginationOpts: { numItems: 10, cursor: null } }),
   "assignments.review": async () => ({ submissionId: await matrixSubmission(), submissionRevision: 1, score: 75, feedback: "" }),
   "assignments.requestRevision": async () => ({ submissionId: await matrixSubmission(), submissionRevision: 1, note: "Tolong revisi." }),
-  "assignments.cancelRevision": async () => ({ submissionId: await matrixSubmission() }),
-  "assignments.missing": async () => ({ id: await matrixTask(), page: 1, pageSize: 25 }),
-  "assignments.missingContacts": async () => ({ id: await matrixTask() }),
+  "assignments.cancelRevision": async () => ({ submissionId: await matrixSubmission(1) }),
+  "assignments.missing": async () => ({ id: await matrixTask(["grader"]), page: 1, pageSize: 25 }),
+  "assignments.missingContacts": async () => ({ id: await matrixTask(["grader"]) }),
   "dashboard.members": async () => ({ search: "", filters: {}, page: 1, pageSize: 20 }),
   "dashboard.stats": async () => ({}),
   "dashboard.exportMembers": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
@@ -489,22 +496,21 @@ function post(route: string, body: object, cookie?: string) {
   return app.handle(new Request(`${config.siteUrl}/${route.replace(".", "/")}`, { method: "POST", headers, body: JSON.stringify(body) }));
 }
 
-beforeAll(async () => {
-  database = await testDatabase();
-  boss = createBoss(database.db.$client, { sendOnly: true });
-  await boss.start();
-  await createQueues(boss);
-  app = createApp({ db: database.db, config, boss });
+// Each matrix gets its own database so a successful mutation never consumes the other matrix's fixture.
+async function setup(env: Record<string, string> = {}) {
+  const t = await apiTest(env, { queue: true });
+  ({ database, config } = t);
+  app = createApp(t.deps);
   await app.modules;
   await account("rania", "Rania Putri");
   await database.db.insert(roles).values({ ...roleFields, id: "humas", name: "Humas", permissions: [] });
-});
-afterAll(async () => {
-  await boss?.stop({ graceful: false, close: false });
-  await database?.drop();
-});
+  return t;
+}
 
-describe("access matrix", () => {
+describe("permission keys (#699)", () => {
+  beforeAll(async () => { await setup(); });
+  afterAll(() => database.drop());
+
   it("covers every served route, so a new one has to be placed in the matrix or on the open list", () => {
     const served = app.routes.filter(({ handler }) => isServedHandler(handler)).map(({ path }) => path.slice(1).replace("/", "."));
     const placed = [...Object.keys(KEYS), ...Object.keys(OPEN)];
@@ -514,9 +520,7 @@ describe("access matrix", () => {
     expect(Object.keys(ARGS).sort()).toEqual(Object.keys(KEYS).sort());
     expect(Object.keys(ALSO).filter((name) => !(name in KEYS))).toEqual([]);
   });
-});
 
-describe("permission keys (#699)", () => {
   it.each(Object.keys(KEYS))("%s accepts a custom role with only its keys, and refuses one with every other key", async (name) => {
     const [key, ...extra] = KEYS[name]!;
     const id = name.replace(".", "-");
@@ -533,5 +537,166 @@ describe("permission keys (#699)", () => {
     expect(await refused.json()).toMatchObject({ code: "FORBIDDEN" });
     const allowed = await post(name, args, only);
     expect({ status: allowed.status, body: await allowed.json() }).toMatchObject({ status: 200 });
+  });
+});
+
+const MEMBERS = ["member", "mediaSelf", "media", "apresiasi", "grader", "participant", "mentor", "handler",
+  "technicalSelf", "technical", "moderator", "admin", "owner"] as const;
+const ROLES = ["guest", "fresh", "entrant", "inactive", ...MEMBERS] as const;
+type Role = typeof ROLES[number];
+const OWNER: Role[] = ["owner"];
+const STAFF: Role[] = ["admin", "owner"];
+const GRADERS: Role[] = ["grader", ...STAFF];
+const APRESIASI: Role[] = ["apresiasi", "media", ...STAFF];
+const HANDLERS: Role[] = ["handler", "technical", ...STAFF];
+const GOGO: Role[] = ["moderator", ...STAFF];
+const TEACHERS: Role[] = ["moderator", "owner"];
+const LEAGUE: Role[] = ["entrant", "member"];
+
+function cases(allowed: readonly Role[], ...names: string[]): [string, readonly Role[]][] {
+  return names.map((name) => [name, allowed]);
+}
+
+const queries = [
+  ...cases(OWNER, "dashboard.exportMembers", "dashboard.accessLog", "memberOprec.panel", "cohorts.exportBevy",
+    "roles.list", "roles.get", "roles.candidates", "roles.memberRoles", "viewAs.targets", "viewAs.target", "viewAs.roles"),
+  ...cases(STAFF, "dashboard.members", "dashboard.member", "dashboard.stats", "cards.printSelection", "cards.printCards",
+    "assignments.adminList", "assignments.staffList", "flags.solves", "cohorts.list", "cohorts.roster", "cohorts.teamList",
+    "cohorts.participants", "cohorts.importRoster", "assignments.slugPreview", "gatherings.list", "leagueStaff.teams",
+    "leagueStaff.summary", "leagueStaff.exportTeams", "leaguePayments.staffPayments", "leaguePayments.exportAttempts",
+    "leaguePayments.payByExtendable", "leaguePaymentLog.teams", "leaguePaymentLog.events", "leaguePaymentLog.timeline",
+    "leagueSubmissions.staffSubmissions", "leagueDocuments.reviewTeams", "leagueDocuments.reviewTeam", "leagueWithdrawals.staffList",
+    "gatherings.get", "gatherings.helperOptions", "assignments.reviewerOptions", "cohorts.mentorOptions", "gatherings.absent",
+    "gatherings.exportCheckIns", "discordRoles.health"),
+  ...cases(GOGO, "gogo.overview", "gogo.facts", "gogo.auditLog", "gogo.teachers", "gogo.channels", "gogo.activity"),
+  ...cases(TEACHERS, "gogo.teacherCandidates"),
+  ...cases(GRADERS, "assignments.submissions", "assignments.exportPage", "assignments.missing", "assignments.missingContacts"),
+  ...cases(APRESIASI, "appreciations.queue", "appreciations.search", "appreciations.history"),
+  ...cases(HANDLERS, "techSupport.queue"),
+  ...cases(MEMBERS, "assignments.list", "assignments.mine", "assignments.reviewing", "cohorts.mentoring", "cohorts.myTeams",
+    "cohorts.mine", "assignments.get", "bogorRun.board", "flags.board"),
+  ...cases(LEAGUE, "league.invite"),
+];
+
+const mutations = [
+  ...cases(OWNER, "dashboard.deleteAccount", "discordRoles.resync", "memberOprec.set", "roles.create", "roles.update",
+    "roles.remove", "roles.assign", "roles.unassign", "viewAs.start"),
+  ...cases(STAFF, "dashboard.setActive", "dashboard.setMemberType", "dashboard.correctProfile", "assignments.create",
+    "assignments.update", "assignments.setStatus", "assignments.remove", "assignments.setReviewer", "bogorRun.setHidden",
+    "cards.issueFor", "cards.setRevoked", "photos.removeFor", "gatherings.create", "gatherings.update", "gatherings.setStatus",
+    "gatherings.remove", "gatherings.setHelper", "gatherings.checkIn", "gatherings.removeCheckIn", "cohorts.create",
+    "cohorts.importEnrolments", "cohorts.setRole", "cohorts.setStatus", "cohorts.setEmail", "cohorts.setMentor",
+    "cohorts.createTeam", "cohorts.renameTeam", "cohorts.deleteTeam", "cohorts.setTeam", "cohorts.update",
+    "league.importRegistrations", "leaguePayments.markPaid", "leaguePayments.exportPayments", "leaguePayments.extendPayBy",
+    "leaguePayments.extendPayByAll"),
+  ...cases(GRADERS, "assignments.review", "assignments.requestRevision", "assignments.cancelRevision"),
+  ...cases(APRESIASI, "appreciations.review"),
+  ...cases(GOGO, "gogo.addFact", "gogo.editFact", "gogo.pinFact", "gogo.removeFact", "gogo.saveChannel", "gogo.resetChannels"),
+  ...cases(TEACHERS, "gogo.allowTeacher", "gogo.removeTeacher"),
+  ...cases(MEMBERS.filter((role) => !STAFF.includes(role)), "assignments.submitFlag"),
+  ...cases(LEAGUE, "league.create"),
+  ...cases(["fresh", "entrant", ...MEMBERS], "league.saveProfile"),
+  ...cases(HANDLERS, "techSupport.handle"),
+];
+
+async function seededAccounts() {
+  const t = await setup({ APPRECIATION_ADMIN_EMAILS: "owner@example.com", LEAGUE_TEAMS_OPEN: "true" });
+  const { db } = database;
+  await t.mutation(seedRoles, {});
+  const cookies = new Map<Role, string>();
+  const owner = await member(t, "owner@example.com");
+  for (const role of ROLES) {
+    if (role === "guest") continue;
+    if (role !== "owner") await member(t, `${role}@example.com`, { onboarded: role !== "fresh" });
+    cookies.set(role, (await serializeSignedCookie("better-auth.session_token", `t-${role}`, config.betterAuthSecret)).split(";")[0]!);
+  }
+  await db.delete(memberProfiles).where(eq(memberProfiles.ownerId, "entrant"));
+  await db.insert(leagueParticipants).values(["entrant", "member", "inactive"].map((ownerId) => ({
+    ownerId, season: leagueSeason, fullName: `Peserta ${ownerId}`, institutionKind: "campus" as const,
+    campus: "IPB University", studyProgram: "Ilmu Komputer", completedAt: 1, updatedAt: 1,
+  })));
+  await owner.mutation(setActive, { ownerId: "inactive", active: false });
+  for (const [id, system] of Object.entries({
+    admin: "admin", apresiasi: "appreciationReviewer", handler: "techSupportHandler", moderator: "gogoModerator",
+  })) await giveRole(t, owner, id, system);
+  for (const [ownerId, division] of [["media", "Media & Creative"], ["technical", "Technical"]]) {
+    await db.update(memberProfiles).set({ memberType: "core", division }).where(eq(memberProfiles.ownerId, `${ownerId}Self`));
+    await owner.mutation(setMemberType, { ownerId, memberType: "core", division });
+  }
+
+  const cohortId = await t.mutation(seedCatalyst, {});
+  await db.insert(enrolments).values({
+    cohortId, name: "Peserta", email: "participant@example.com", role: "hacker", status: "active", importedBy: "owner", importedAt: 1,
+  });
+  expect(await t.withIdentity({ subject: "participant" }).mutation(claimMine, {})).toBe(1);
+  await db.insert(cohortMentors).values({ cohortId, ownerId: "mentor", role: "hacker", addedBy: "owner", addedAt: 1 });
+  const flag = "GDGOC{matrix}";
+  const flagTask = await owner.mutation(createTask, { publish: true, values: {
+    ...taskValues, audience: ["member", "core", "bod"], flag: { flag, maxPoints: "100", minPoints: "20", decrement: "10" },
+  } });
+  const [team] = await db.insert(leagueTeams).values({
+    season: leagueSeason, name: "Tim Hujan", track: "software", code: "K7M2Q9XA", inviteToken: "ABCD2345",
+    createdBy: "rania", captainId: "rania", createdAt: 1, updatedAt: 1,
+  }).returning();
+  const args: Arguments = {
+    ...ARGS,
+    "cohorts.create": async () => ({ values: { ...catalystCohort, slug: "intake-2027" } }),
+    "cohorts.mentoring": async () => ({}),
+    "cohorts.myTeams": async () => ({}),
+    "cohorts.mine": async () => ({}),
+    "assignments.list": async () => ({}),
+    "assignments.mine": async () => ({ status: "published", page: 1, pageSize: 25 }),
+    "assignments.reviewing": async () => ({}),
+    "assignments.get": async () => ({ id: await matrixTask(["grader"]) }),
+    "assignments.submitFlag": async () => ({ assignmentId: flagTask, flag }),
+    "flags.solves": async () => ({ id: flagTask, search: "", page: 1, pageSize: 25 }),
+    "flags.board": async () => ({}),
+    "bogorRun.board": async () => ({ period: "all" }),
+    "leaguePaymentLog.timeline": async () => ({ teamId: team.id, page: 1, pageSize: 25 }),
+    "leagueDocuments.reviewTeam": async () => ({ code: team.code }),
+    "league.invite": async () => ({ code: team.inviteToken }),
+    "league.create": async () => ({ name: "Tim Baru", track: "software" }),
+    "league.saveProfile": async () => ({ fullName: "Rania Putri", institutionKind: "campus", campus: "IPB University", studyProgram: "Ilmu Komputer" }),
+    "league.importRegistrations": async () => ({ rows: [{ email: "kapten@example.com", paid: true }] }),
+  };
+  return { cookies, args };
+}
+
+describe("access by account and grant", () => {
+  let fixture: { cookies: Map<Role, string>; args: Arguments };
+  beforeAll(async () => { fixture = await seededAccounts(); });
+  afterAll(() => database.drop());
+
+  async function check(name: string, role: Role, args: object, allowed: boolean) {
+    const response = await post(name, args, fixture.cookies.get(role));
+    const body = await response.json();
+    if (allowed) {
+      expect({ role, status: response.status, body }).toMatchObject({ status: 200 });
+      if (name === "assignments.get") expect(body).toMatchObject({ assignment: args });
+      if (name === "assignments.submitFlag") expect(body).toMatchObject({ ok: true });
+      if (name === "league.invite") expect(body).toMatchObject({ name: "Tim Hujan" });
+      return;
+    }
+    // Apresiasi allows verified accounts before onboarding, but review still requires its own key.
+    const code = role === "guest" ? "UNAUTHENTICATED"
+      : name.startsWith("appreciations.") ? "FORBIDDEN"
+      : role === "inactive" ? "DEACTIVATED"
+      : name === "league.invite" || name === "league.create" ? "PROFILE"
+      : role === "fresh" || role === "entrant" ? "ONBOARDING" : "FORBIDDEN";
+    expect({ role, status: response.status, body }).toMatchObject({ status: role === "guest" ? 401 : 403, body: { code } });
+  }
+
+  it.each(queries)("%s answers only its listed accounts", async (name, allowed) => {
+    const args = await fixture.args[name]();
+    for (const role of ROLES) await check(name, role, args, allowed.includes(role));
+  });
+
+  it.each(mutations)("%s refuses every other account before the narrowest grant succeeds", async (name, allowed) => {
+    const args = await fixture.args[name]();
+    for (const role of ROLES) if (!allowed.includes(role)) await check(name, role, args, false);
+    await check(name, allowed[0], args, true);
+    // Do not change the actor's eligibility for another row, even when tests run in a different order.
+    if (name === "viewAs.start") await check("viewAs.stop", "owner", {}, true);
+    if (name === "league.saveProfile") await database.db.delete(leagueParticipants).where(eq(leagueParticipants.ownerId, "fresh"));
   });
 });

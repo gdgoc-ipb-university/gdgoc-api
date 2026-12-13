@@ -105,10 +105,15 @@ describe("assignment editor", () => {
     expect((await stored(t, second)).slug).toBe("bangun-landing-page-2");
     expect(await owner.query(tasks.slugPreview, { slug: "Baru" })).toBe("baru-2");
     expect(await owner.query(tasks.slugPreview, { slug: "Bangun Landing Page" })).toBe("bangun-landing-page-3");
+    expect(await owner.query(tasks.slugPreview, { slug: "bangun-landing-page", id: first })).toBe("bangun-landing-page");
     await expect(member.query(tasks.slugPreview, { slug: "x" })).rejects.toThrow("hanya untuk pemegang izin");
-    await owner.mutation(tasks.update, { id: first, revision: 0, values: { ...values(), slug: "Landing komunitas" } });
+    expect(await owner.mutation(tasks.update, { id: first, revision: 0, values: { ...values(), slug: "Landing komunitas" } })).toBe("landing-komunitas");
+    expect(await owner.query(tasks.slugPreview, { slug: "bangun-landing-page", id: second })).toBe("bangun-landing-page-2");
+    expect(await owner.query(tasks.slugPreview, { slug: "bangun-landing-page" })).toBe("bangun-landing-page-3");
+    expect(await owner.mutation(tasks.update, { id: first, revision: 1, values: { ...values(), title: "Judul baru" } })).toBe("landing-komunitas");
+    expect((await stored(t, first)).slug).toBe("landing-komunitas");
     expect(await t.run((tx) => tx.select().from(assignmentSlugs).where(eq(assignmentSlugs.assignmentId, first)))).toHaveLength(2);
-    await owner.mutation(tasks.remove, { id: first, revision: 1 });
+    await owner.mutation(tasks.remove, { id: first, revision: 2 });
     expect(await owner.query(tasks.slugPreview, { slug: "Bangun Landing Page" })).toBe("bangun-landing-page");
   });
 });
