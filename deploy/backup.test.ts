@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { backup, waitForPostgres } from "./backup";
+import { backup, requireHeartbeat, waitForPostgres } from "./backup";
 
 // Synthetic sources and in-memory stand-ins for R2 and Kuma. Nothing calls a host service.
 const destination = "fixture:backup-bucket/test-cluster";
@@ -21,6 +21,16 @@ function fake(failAt = "") {
     async success(kind: string) { completed.push(kind); },
   };
 }
+
+it("requires a positive Kuma acknowledgement, not just HTTP success", async () => {
+  await expect(requireHeartbeat(Response.json({ ok: true }))).resolves.toBeUndefined();
+  for (const response of [
+    null, new Response("not JSON"), Response.json({}), Response.json({ ok: false }),
+    Response.json({ ok: "true" }), Response.json({ ok: true }, { status: 503 }),
+  ]) {
+    await expect(requireHeartbeat(response)).rejects.toThrow("Backup completed but monitor push failed");
+  }
+});
 
 it("waits through startup and recovery but stops on invalid configuration or prolonged downtime", async () => {
   let waits = 0;
