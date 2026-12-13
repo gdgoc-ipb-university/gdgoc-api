@@ -48,14 +48,16 @@ export function fixture(target = "staging") {
   ] }));
   const base = join(state, "T0.zip");
   const zip = Bun.spawnSync(["python3", "-c", `
-import zipfile
+import shutil,sys,zipfile
 with zipfile.ZipFile("native.zip","w") as f:
-    for name in ["_tables","_components/betterAuth/_tables","_storage"]:
+    for name in ["_tables","_components/betterAuth/_tables","_storage","cutoverWork"]:
         f.writestr(name + "/documents.jsonl","")
     f.writestr("members/documents.jsonl",'{"_id":"person"}')
-`], { cwd: home });
+shutil.copyfile("native.zip",sys.argv[1])
+with zipfile.ZipFile(sys.argv[1],"a") as f:
+    f.writestr("cutoverControl/documents.jsonl","")
+`, base], { cwd: home });
   expect(zip.exitCode).toBe(0);
-  cpSync(join(home, "native.zip"), base);
   const plan = join(state, "plan"), cycle = "e".repeat(64);
   const hashes = ["live", "holding", "preparing", "frozen"].map(mode => {
     const file = join(state, mode + ".json");
@@ -63,7 +65,7 @@ with zipfile.ZipFile("native.zip","w") as f:
     return hash(file);
   });
   put(plan, `${target} ${revision} convex elysia ${api} ${hash(base)} ${hashes.join(" ")} ${cycle}`);
-  put(join(home, "receipt"), '{"heldAt":null,"closedAt":null,"evidence":null}');
+  put(join(home, "receipt"), '{"armedAt":null,"heldAt":null,"storageUntil":null,"closedAt":null,"evidence":null}');
   put(join(state, "evidence"), "synthetic review");
   const proof = hash(join(state, "evidence"));
   let now = 1_797_000_000;
@@ -91,5 +93,5 @@ with zipfile.ZipFile("native.zip","w") as f:
     return { code: child.exitCode, trace: text(join(home, "trace")), messages };
   }
   return { run, approval, put, state, home, hash, plan, text, proof, cycle,
-    advance(minutes: number) { now += minutes * 60; }, link: () => readlinkSync(join(web, "current")) };
+    nowMs: () => now * 1000, advance(seconds: number) { now += seconds; }, link: () => readlinkSync(join(web, "current")) };
 }

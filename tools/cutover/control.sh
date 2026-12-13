@@ -15,16 +15,27 @@ convex() { (cd "$state/cli" && ./node_modules/.bin/convex "$@"); }
 
 # One RPC, one validated state. No output, multiple replies and RPC errors all fail.
 backend_state() {
-  local result now
-  now=$(date +%s)
-  result=$(convex run cutover:status '{}' | python3 -I tools/cutover/status.py \
-    "$target" "$release" "$cycle" "$action" "$phase" "$held" "$closed" "$proof" "$now")
-  read -r current observed_held observed_closed drained <<<"$result"
+  local result reply now
+  result=$(convex run cutover:status '{}' | {
+    # Read to EOF before sampling the clock. Never strip a NUL from a reply.
+    if IFS= read -r -d '' reply; then exit 1; fi
+    now=$(date +%s) || exit 1
+    python3 -I tools/cutover/status.py "$target" "$release" "$cycle" "$action" "$phase" \
+      "$armed" "$held" "$storage" "$closed" "$proof" "$now" <<<"$reply"
+  })
+  read -r current observed_armed observed_held observed_storage observed_closed drained observed_evidence <<<"$result"
+  # The validator checks the whole chain and exact values. Also require the
+  # right side of each write at the call site, not just a plausible receipt.
+  if [[ $observed_evidence != - ]]; then stamped=certified
+  elif [[ $observed_closed != null ]]; then stamped=closed
+  elif [[ $observed_held != null ]]; then stamped=held
+  elif [[ $observed_armed != null ]]; then stamped=armed
+  else stamped=fresh; fi
 }
 
 backend() {
   backend_state
-  [[ $current == "$1" ]]
+  [[ $current == "$1" && $stamped == "$2" ]]
 }
 
 pause() {
@@ -38,6 +49,7 @@ push() { bun tools/cutover/push.ts "$1" "$state/$2.json" "${!2}"; }
 
 stop_unit() {
   local active enabled
+  switch_window
   unit disable --now "$1"
   active=$(unit show -p ActiveState --value "$1")
   enabled=$(unit show -p UnitFileState --value "$1")
@@ -54,10 +66,12 @@ stop_worker() {
 
 fence() {
   step 'pause scheduled work and stop API across reboots'
+  switch_window
   pg pause
   stop_unit gdgoc-api.service
   # The API could have queued one-offs during the switch, before worker startup.
   if [[ $phase != abort-* && $phase != thaw-* && $phase != fenced && $phase != importing && $phase != restoring ]]; then
+    switch_window
     unit start gdgoc-api-worker.service
     writer gdgoc-api-worker.service
     stop_worker
@@ -66,6 +80,7 @@ fence() {
     stop_unit gdgoc-api-worker.service
   fi
   step 'revoke runtime login and verify exclusive database access'
+  switch_window
   pg fence
   pg verify
 }
@@ -76,15 +91,19 @@ health() {
 
 manifest() {
   local numbers
-  numbers=$(bun tools/migration/reverse-manifest.ts "$1")
+  numbers=$(bun tools/migration/reverse-manifest.ts "$@")
   [[ $numbers == "$CONVEX_TABLE_NUMBERS" ]]
+}
+
+frozen_manifest() {
+  manifest "$1" "$target" "$release" "$cycle" "$armed" "$held" "$storage" "$closed" "$proof"
 }
 
 snapshot() {
   [[ ! -e $1 ]]
   convex export --include-file-storage --path "$1"
   unzip -tqq "$1"
-  manifest "$1"
+  frozen_manifest "$1"
 }
 
 idle_imports() {
