@@ -1,17 +1,62 @@
 # shellcheck shell=bash
-freeze() {
-  step 'pause Convex crons and verify readback'
-  pause true
-  backend paused
-  step 'install reviewed frozen bundle; verify auth, legacy, storage and drain barriers'
-  push push frozen
-  backend frozen
+prepare() {
+  case $action in
+    hold)
+      step 'verify payment hold; stop issuing upload capabilities'
+      backend live
+      checkpoint holding T0
+      switch_window
+      push push holding
+      backend holding
+      [[ $observed_held == null ]]
+      switch_window
+      convex run cutover:hold '{}'
+      backend holding
+      [[ $observed_held != null ]]
+      held=$observed_held
+      checkpoint held T0 ;;
+    prepare)
+      step 'verify upload hold and payment clearance before closing ingress'
+      backend holding
+      (( $(date +%s) * 1000 >= held + 65 * 60000 ))
+      checkpoint preparing T0
+      switch_window
+      push push preparing
+      backend preparing
+      [[ $observed_closed == null ]]
+      switch_window
+      convex run cutover:begin '{}'
+      backend preparing
+      [[ $observed_closed != null ]]
+      closed=$observed_closed
+      checkpoint prepared T0 ;;
+    certify)
+      step 'bind reviewed external evidence and verify drain'
+      backend preparing
+      local now
+      now=$(date +%s)
+      (( now * 1000 >= held + 105 * 60000 && now * 1000 >= closed + 40 * 60000 ))
+      proof=$approved_proof
+      checkpoint certifying T0
+      switch_window
+      convex run cutover:certify "{\"cycle\":\"$cycle\",\"evidence\":\"$proof\"}"
+      backend preparing
+      [[ $drained == true ]]
+      checkpoint certified T0 ;;
+  esac
 }
 
 forward() {
-  switch_window
+  step 'verify certified preparation before pausing Convex crons'
+  backend preparing
   checkpoint freezing T0
-  freeze
+  switch_window
+  pause true
+  backend preparing-paused
+  step 'install reviewed frozen bundle; verify auth, legacy, storage and drain barriers'
+  switch_window
+  push push frozen
+  backend frozen
   stop_worker
   backend frozen
   switch_window
@@ -83,8 +128,9 @@ reverse() {
   bun tools/migration/reverse-download.ts
   idle_imports
   local current
-  current=$(backend_state)
-  if [[ $phase == aborting && ( $current == live || $current == paused ) ]]; then
+  backend_state
+  if [[ $phase == abort-* && $current != frozen ]]; then
+    abort_state
     # Pause or push may never have succeeded. Don't retry the failed operation or
     # import into a writable destination. Prove no candidate edits need moving.
     step 'verify unchanged candidate before abandoning an incomplete freeze'
@@ -92,12 +138,13 @@ reverse() {
     bun tools/delta.ts "$state/T0.zip" "$attempt/OUT.zip" "$state/T0.zip" "$attempt/plan"
     jq -se 'last.complete == true and all(.[]; .complete == true or .table == "memberStats")' "$attempt/plan"
     backend "$current"
-    checkpoint restoring T0
+    held=$observed_held closed=$observed_closed
+    checkpoint "thaw-${phase#abort-}" T0
     restore "$current"
     return
   fi
   step 'verify frozen destination and absence of unfinished imports'
-  [[ $current == frozen ]]
+  [[ $current == frozen && ( $phase == fenced || $phase == abort-freezing ) ]]
   step 'capture fresh native rollback target'
   snapshot "$attempt/TARGET.zip"
   pg verify
@@ -111,6 +158,7 @@ reverse() {
   step 'import checked full archive, retaining tables outside the import'
   printf '%s %s %s\n' "${attempt##*/}" "$(digest "$attempt/TARGET.zip")" "$(digest "$attempt/OUT.zip")" >"$state/pending"
   checkpoint importing "$base"
+  switch_window
   convex import --replace --yes "$attempt/OUT.zip"
   step 're-export and compare every document and storage checksum before thaw'
   idle_imports
@@ -123,25 +171,44 @@ reverse() {
   restore frozen
 }
 
+# Only the two sides of the interrupted transition are plausible. No reverse
+# import here: preparation still permits continuations and holding permits writes.
+abort_state() {
+  case ${phase#*-}:${current%-paused} in
+    holding:live|holding:holding|held:holding|preparing:holding|preparing:preparing) ;;
+    prepared:preparing|certifying:preparing|certified:preparing|freezing:preparing) ;;
+    *) return 1 ;;
+  esac
+}
+
 restore() {
   step 'verify destination before restoring HTTP actions to Convex'
   local current
-  current=$(backend_state)
-  # Only a retry from the durable restoring phase may already have thawed.
+  backend_state
   [[ $# == 0 || $current == "$1" ]]
+  if [[ $phase == thaw-* ]]; then
+    if [[ ${current%-paused} != live ]]; then abort_state; fi
+  else
+    [[ $current == frozen || ${current%-paused} == live ]]
+  fi
+  switch_window
   route convex
   step 'restore reviewed writable backend with PG fenced'
   backend "$current"
-  if [[ $current == frozen ]]; then
+  if [[ ${current%-paused} != live ]]; then
+    local expected=live
+    if [[ $current == frozen || $current == *-paused ]]; then expected=live-paused; fi
+    switch_window
     push push live
-    backend paused
-    current=paused
+    backend "$expected"
   fi
   step 'restore original frontend and verify restart'
+  switch_window
   web convex
   step 'resume Convex crons and verify live backend'
   backend "$current"
-  if [[ $current == paused ]]; then
+  if [[ $current == live-paused ]]; then
+    switch_window
     pause false
     backend live
   fi
@@ -152,5 +219,5 @@ restore() {
 
 rollback() {
   fence
-  if [[ $phase == restoring ]]; then restore; else reverse; fi
+  if [[ $phase == restoring || $phase == thaw-* ]]; then restore; else reverse; fi
 }
