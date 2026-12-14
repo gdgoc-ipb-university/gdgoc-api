@@ -338,6 +338,19 @@ it("holds the worker, serves webhooks before delta and fences all writers before
   expect(f.run("rollback").code).not.toBe(0);
 }, 10000);
 
+it("stops a switch whose drain refuses before moving any traffic and rolls it back", () => {
+  const f = fixture();
+  const forward = f.run("switch", { FAIL: "pg drain" });
+  expect(forward.code).not.toBe(0);
+  expect(forward.messages).toContain("cutover stopped: drain pending jobs including one-offs");
+  expect(forward.trace).toContain("pg drain");
+  expect(forward.trace).not.toMatch(/disable --now gdgoc-api-worker|restart gdgoc-web|export T1|apply/);
+  const back = f.run("rollback");
+  expect(back.code, back.messages).toBe(0);
+  expect(back.trace).toMatch(/pg pause.*disable --now gdgoc-api.service.*pg drain.*disable --now gdgoc-api-worker.*pg fence.*pg verify/s);
+  expect(f.link()).toBe("builds/convex");
+}, 10000);
+
 it("requires a matching plan, manual webhook, target credentials, approval, lock and journal", () => {
   const f = fixture();
   for (const vars of [{ LOCK: "yes" }, { CONVEX_DEPLOY_KEY: "prod:wrong|private-key" },
