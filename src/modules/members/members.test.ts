@@ -1,9 +1,13 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { serializeSignedCookie } from "better-call";
 import { eq } from "drizzle-orm";
 import { type ApiTest, apiTest } from "../../../test/api";
+import { createApp } from "../../app";
 import { viewer } from "../../auth/functions";
-import { authUser } from "../../db/schema/auth";
-import { memberOprec, memberProfiles } from "../../db/schema/members";
+import { authSession, authUser } from "../../db/schema/auth";
+import { memberOprec, memberProfiles, memberStats } from "../../db/schema/members";
+import { ArgumentError } from "../../functions";
+import { rebuild } from "./counts";
 import { profile, registerAsMember, saveStep, updateProfile } from "./members";
 import * as posts from "../programs/appreciations";
 import { mine as supportRequests } from "../programs/tech-support";
@@ -155,15 +159,46 @@ describe("first-time member onboarding", () => {
     expect(await older.mutation(saveStep, { step: 2, revision: 1, values })).toMatchObject({ institutionKind: null });
   });
 
-  it("never takes a community tag from an onboarding screen", async () => {
+  it("refuses community tags and other extra answers without saving any onboarding screen", async () => {
     const owner = await member();
-    // Every screen with tag fields added, as an old tab from the role screen's days or a hand-made call would send.
-    // Convex refused the call; here the fields go unread (and a route's body drops them before the function runs).
-    const tags = [{ memberType: "core", division: "Technical" }, { memberType: "bod", division: "" }, { memberType: "member", division: "Media & Creative" }];
-    for (const [index, step] of steps.entries()) {
-      await owner.mutation(saveStep, { step, revision: index, values: { ...values, ...tags[index % tags.length] } } as never);
+    const token = crypto.randomUUID(), at = new Date();
+    await t.run((tx) => tx.insert(authSession).values({
+      id: crypto.randomUUID(), userId: owner.id, token, createdAt: at, updatedAt: at, expiresAt: new Date(at.getTime() + 86_400_000),
+    }));
+    const cookie = (await serializeSignedCookie("better-auth.session_token", token, t.config.betterAuthSecret)).split(";")[0]!;
+    const app = createApp(t.deps);
+    await app.modules;
+    const post = (args: unknown) => app.handle(new Request(t.config.siteUrl + "/members/saveStep", {
+      method: "POST", headers: { origin: t.config.siteUrl, cookie, "content-type": "application/json" }, body: JSON.stringify(args),
+    }));
+
+    // Counts are only maintained after the first rebuild.
+    await t.mutation(rebuild, {});
+    const state = () => t.run(async (tx) => ({
+      profiles: await tx.select().from(memberProfiles), stats: await tx.select().from(memberStats),
+    }));
+    const extras = [{ memberType: "core", division: "Technical" }, { memberType: "bod" }, { division: "Technical" }, { unexpected: "answer" }];
+    for (const [revision, step] of steps.entries()) {
+      const before = await state();
+      for (const extra of extras) {
+        const args = { step, revision, values: { ...values, ...extra } };
+        await expect(owner.mutation(saveStep, args)).rejects.toThrow(ArgumentError);
+        const refused = await post(args);
+        expect(refused.status).toBe(400);
+        expect(await refused.json()).toMatchObject({ code: "INVALID_ARGUMENT" });
+      }
+      expect(await state()).toEqual(before);
+      expect(await t.sent("discordRoles.syncOwner")).toEqual([]);
+
+      const clean = { step, revision, values };
+      const saved = await post(clean);
+      expect(saved.status).toBe(200);
+      const result = await saved.json();
+      expect(result).toMatchObject({ revision: revision + 1, nextStep: Math.min(step + 1, 6) });
+      expect(await owner.mutation(saveStep, clean)).toEqual(result);
     }
-    expect(await owner.query(profile, {})).toMatchObject({ memberType: "member", division: null, completedAt: expect.any(Number) });
+    expect(await stored()).toMatchObject({ ...values, institutionKind: null, memberType: "member", division: null, completedAt: expect.any(Number) });
+    expect(await t.sent("discordRoles.syncOwner")).toEqual([{ ownerId: owner.id, trigger: "job" }]);
   });
 
   it("never downgrades a tag staff assigned before onboarding finished", async () => {

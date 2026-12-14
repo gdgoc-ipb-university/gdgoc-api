@@ -1,3 +1,4 @@
+import { Value } from "@sinclair/typebox/value";
 import { eq } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 import { finalStep, instagramStep, normalizeOnboarding, type OnboardingStep, resumeStep, stepAfter, validateOnboarding } from "../../../packages/shared/src/lib/onboarding";
@@ -5,7 +6,7 @@ import { changedProfileFields, normalizeProfile, type ProfileValues, validatePro
 import type { Tx } from "../../db/client";
 import { memberProfiles } from "../../db/schema/members";
 import { unique } from "../../db/unique";
-import { ApiError, mutation, type MutationCtx, query, type QueryCtx } from "../../functions";
+import { ApiError, ArgumentError, mutation, type MutationCtx, query, type QueryCtx } from "../../functions";
 import { type RouteDeps, serve } from "../../routes";
 import { requireMember, shownAccess, unauthenticated } from "../access/permissions";
 import { insertProfile, patchProfile } from "./counts";
@@ -39,13 +40,18 @@ export const profile = query({
 
 const institutionKind = t.Union([t.Literal("campus"), t.Literal("school")]);
 
+// No community tag here: members register as Member, and only staff set Core Team, BoD or a division.
+const onboardingValues = t.Object({
+  fullName: t.String(), campus: t.String(), studyProgram: t.String(),
+  // The kind is optional so a page from before it was asked keeps saving.
+  institutionKind: t.Optional(institutionKind), instagram: t.Optional(t.String()),
+}, { additionalProperties: false });
+
 export const saveStep = mutation({
   args: t.Object({
-    // No community tag here: members register as Member, and only staff set Core Team, BoD or a division.
     step: t.Union([t.Literal(1), t.Literal(2), t.Literal(3), t.Literal(4), t.Literal(5), t.Literal(6)]),
     revision: t.Number(),
-    // The kind is optional so a page from before it was asked keeps saving.
-    values: t.Object({ fullName: t.String(), campus: t.String(), studyProgram: t.String(), institutionKind: t.Optional(institutionKind), instagram: t.Optional(t.String()) }),
+    values: onboardingValues,
     // "league" when the kenalan was started from Tech League's Daftar or an invite link (gdgoc-web#464): the member
     // oprec's one exception while closed.
     via: t.Optional(t.Literal("league")),
@@ -145,6 +151,12 @@ export const updateProfile = mutation({
 
 export const membersRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/members" })
   .post("/profile", serve(deps, profile), { body: profile.args, detail: { tags: ["Members"] } })
-  .post("/saveStep", serve(deps, saveStep), { body: saveStep.args, detail: { tags: ["Members"] } })
+  .post("/saveStep", serve(deps, saveStep), {
+    body: saveStep.args, detail: { tags: ["Members"] },
+    // Reject extra answers before Elysia strips unknown fields during body validation.
+    transform: ({ body }) => {
+      if (!Value.Check(onboardingValues, body?.values)) throw new ArgumentError("Invalid argument at /values");
+    },
+  })
   .post("/registerAsMember", serve(deps, registerAsMember), { body: registerAsMember.args, detail: { tags: ["Members"] } })
   .post("/updateProfile", serve(deps, updateProfile), { body: updateProfile.args, detail: { tags: ["Members"] } });
