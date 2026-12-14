@@ -1,4 +1,4 @@
-import { and, count, eq, exists, isNull, ne, or, sql } from "drizzle-orm";
+import { and, count, eq, ne, sql } from "drizzle-orm";
 import { t } from "elysia";
 import { maintenanceMessage, type MaintenancePart, pausedAt } from "../../../packages/shared/src/lib/league-maintenance";
 import { normalizeParticipant, validateParticipant } from "../../../packages/shared/src/lib/league-participant";
@@ -6,7 +6,7 @@ import { inviteCodeFrom, leagueSeason, leagueTeamSize, newInviteCode, newTeamCod
 import { wibLabel } from "../../../packages/shared/src/lib/league-time";
 import { opensAtTime } from "../../../packages/shared/src/lib/schedule";
 import { teamRegistrationClosed, teamRegistrationState, techLeague } from "../../../packages/shared/src/lib/tech-league";
-import { leagueParticipants, leaguePayments, leagueTeamMembers, leagueTeams, leagueTracks } from "../../db/schema/league";
+import { leagueParticipants, leagueTeamMembers, leagueTeams, leagueTracks } from "../../db/schema/league";
 import { institutionKinds } from "../../db/schema/members";
 import { ApiError, mutation, type MutationCtx, query, type QueryCtx } from "../../functions";
 import { requireLeagueAccount, requireParticipant } from "../access/permissions";
@@ -95,17 +95,11 @@ export const invite = query({
   },
 });
 
+/** Every team of the season, as the staff Tim tab counts them (gdgoc-web#867), whatever its members, payment or withdrawal. */
 export const teamsRegistered = query({
   args: t.Object({}),
   handler: async ({ db }) => {
-    const paid = db.select({ id: leaguePayments.id }).from(leaguePayments).where(and(
-      eq(leaguePayments.teamId, leagueTeams.id), eq(leaguePayments.status, "paid"), eq(leaguePayments.season, leagueSeason),
-    ));
-    const [row] = await db.select({ total: count() }).from(leagueTeams).where(and(
-      eq(leagueTeams.season, leagueSeason), isNull(leagueTeams.withdrawnAt),
-      // #>> '{}' also unwraps a JSON string written by the original Bun/Drizzle adapter.
-      or(sql`(${leagueTeams.registration} #>> '{}')::jsonb->>'paid' = 'true'`, exists(paid)),
-    ));
+    const [row] = await db.select({ total: count() }).from(leagueTeams).where(eq(leagueTeams.season, leagueSeason));
     return row.total;
   },
 });
