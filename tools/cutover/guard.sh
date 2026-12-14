@@ -49,19 +49,25 @@ switch_window() {
   fi
 }
 
+journal_line() {
+  printf '%s %s %s %s %s %s %s %s\n' "$binding" "$phase" "$base" "$armed" "$held" "$storage" "$closed" "$proof"
+}
+
 journal() {
-  phase=new base=T0 held=null closed=null proof=-
-  if [[ $action == hold ]]; then
+  local stamp
+  phase=new base=T0 armed=null held=null storage=null closed=null proof=-
+  if [[ $action == arm ]]; then
     [[ ! -e $state/journal && ! -L $state/journal ]]
   else
     private "$state/journal" 600
-    read -r saved phase base held closed proof <"$state/journal"
-    [[ $saved == "$binding" && $(wc -l <"$state/journal") == 1 ]]
-    [[ $held =~ ^(null|[1-9][0-9]{12})$ && $closed =~ ^(null|[1-9][0-9]{12})$ && $proof =~ ^(-|[a-f0-9]{64})$ ]]
+    read -r _ phase base armed held storage closed proof <"$state/journal"
+    cmp -s "$state/journal" <(journal_line)
+    for stamp in "$armed" "$held" "$storage" "$closed"; do [[ $stamp =~ ^(null|[1-9][0-9]{12})$ ]]; done
+    [[ $proof =~ ^(-|[a-f0-9]{64})$ ]]
     case $action:$phase in
-      prepare:held|certify:prepared|switch:certified) ;;
+      hold:armed|prepare:held|certify:prepared|switch:certified) ;;
       rollback:*)
-        [[ $phase =~ ^((abort-|thaw-)?(holding|held|preparing|prepared|certifying|certified|freezing)|writers|applying|fenced|importing|restoring)$ ]] ;;
+        [[ $phase =~ ^((abort-|thaw-)?(arming|armed|holding|held|closing|preparing|prepared|certifying|certified|freezing)|writers|applying|fenced|importing|restoring)$ ]] ;;
       *) return 1 ;;
     esac
     case $phase in
@@ -70,11 +76,19 @@ journal() {
       fenced) [[ $base =~ ^(T0|T1|unknown)$ ]] ;;
       *) [[ $base == T0 ]] ;;
     esac
+    # The storage horizon moves until hold seals it. Only thaw may already
+    # contain the result of a mutation whose acknowledgement was lost.
+    if [[ $held == null ]]; then
+      [[ $storage == null && $closed == null ]]
+    else
+      [[ $armed != null && $storage != null ]]
+    fi
     case ${phase#*-} in
-      holding) [[ $closed == null && $proof == - ]] ;;
-      held|preparing) [[ $held != null && $proof == - ]] ;;
-      prepared) [[ $held != null && $closed != null && $proof == - ]] ;;
-      *) [[ $held != null && $closed != null && $proof != - ]] ;;
+      arming) [[ ( $phase == thaw-arming || $armed == null ) && $held == null && $proof == - ]] ;;
+      armed|holding) [[ $armed != null && ( $phase == thaw-holding || $held == null ) && $closed == null && $proof == - ]] ;;
+      held|closing) [[ $held != null && ( $phase == thaw-closing || $closed == null ) && $proof == - ]] ;;
+      preparing|prepared) [[ $closed != null && $proof == - ]] ;;
+      *) [[ $closed != null && $proof != - ]] ;;
     esac
   fi
   if [[ $action != rollback ]]; then [[ ! -e $state/T1.zip && ! -e $state/reconciled ]]; fi
@@ -97,7 +111,7 @@ authorize() {
   if [[ $target == staging ]]; then
     route=webhook:$CUTOVER_SITE/league/payments/ngonlenin
   fi
-  [[ $(wc -l <"$gate") == 1 && $(<"$gate") == "$expires $authority $target $action $binding $route $approved_proof" ]]
+  cmp -s "$gate" <(printf '%s\n' "$expires $authority $target $action $binding $route $approved_proof")
   attempt=$(mktemp -d "$state/attempt.XXXXXXXX")
   mv -T "$gate" "$attempt/approval"
 }

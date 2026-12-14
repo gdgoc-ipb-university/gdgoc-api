@@ -44,7 +44,16 @@ case $name in
           basename "$3" .json >mode
           event "installed $(<mode)"
         fi ;;
-      tools/migration/reverse-manifest.ts) event "map ${2##*/}"; echo native ;;
+      tools/migration/reverse-manifest.ts)
+        event "map ${2##*/}"
+        [[ $3 == "$DEPLOY_TARGET" && $4 == "$REVISION" && $5 == "$CYCLE" ]]
+        if [[ $2 == */T0.zip ]]; then
+          [[ $# == 5 ]]
+        else
+          [[ $# == 10 && ${10} == "$PROOF" ]]
+          [[ "$6 $7 $8 $9" == "$(jq -r '[.armedAt,.heldAt,.storageUntil,.closedAt] | join(" ")' receipt)" ]]
+        fi
+        echo native ;;
       tools/apply-delta.ts) [[ $2 == */T0.zip && $3 == */T1.zip && $4 == --apply ]]; event apply ;;
       tools/reverse-delta.ts)
         [[ ( $3 == */TARGET.zip || $3 == "$2" ) && $4 == */OUT.zip && ! -e $4 && $# == 4 ]]
@@ -57,26 +66,40 @@ case $name in
     case "$1 $2" in
       'env set') event "pause $4"; echo "$4" >paused ;;
       'env get') event readback; cat paused ;;
-      'run cutover:hold'|'run cutover:begin'|'run cutover:certify')
+      'run cutover:arm'|'run cutover:hold'|'run cutover:begin'|'run cutover:certify')
         event "$2"
+        [[ $# == 3 ]]
+        if [[ $2 != cutover:certify ]]; then [[ $(<mode) == holding && $3 == '{}' ]]; fi
         case $2 in
-          cutover:hold) [[ $(<mode) == holding ]]; filter='.heldAt=$now' ;;
-          cutover:begin) [[ $(<mode) == preparing ]]; filter='.closedAt=$now' ;;
+          cutover:arm) filter='.armedAt=$now | .storageUntil=$now' ;;
+          cutover:hold) filter='.heldAt=$now | .storageUntil=($seal // .storageUntil)' ;;
+          cutover:begin)
+            if [[ -n ${LATE_WORK:-} ]]; then : >work; fi
+            if [[ -e work ]]; then event "rejected busy"; exit 1; fi
+            filter='.closedAt=$now' ;;
           cutover:certify)
             [[ $(<mode) == preparing ]]
-            jq -e --arg c "$CYCLE" --arg e "$PROOF" '.cycle==$c and .evidence==$e' <<<"$3" >/dev/null
+            jq -e --arg c "$CYCLE" --arg e "$PROOF" '. == {cycle:$c,evidence:$e}' <<<"$3" >/dev/null
             filter='.evidence=$proof' ;;
         esac
-        jq --argjson now "$((NOW*1000))" --arg proof "$PROOF" "$filter" receipt >next
+        jq --argjson now "$((NOW*1000 + ${MS:-0}))" --argjson seal "${SEAL:-null}" --arg proof "$PROOF" "$filter" receipt >next
         mv next receipt
         event "committed $2" ;;
       'run cutover:status')
         event status
-        reply=$(jq --arg mode "$(<mode)" --argjson paused "$(<paused)" --arg revision "$REVISION" --arg cycle "$CYCLE" \
+        [[ $# == 3 && $3 == '{}' ]]
+        mode=$(<mode)
+        case $mode in live) mode=writable ;; holding) mode=observing ;; esac
+        reply=$(jq --arg mode "$mode" --argjson paused "$(<paused)" --arg revision "$REVISION" --arg cycle "$CYCLE" \
           --arg target "$DEPLOY_TARGET" --argjson auth "${AUTH:-true}" '
-          ($mode=="frozen") as $f | . + {mode:$mode,revision:$revision,target:$target,cycle:$cycle,
+          ($mode=="frozen") as $f | . + {protocol:2,mode:$mode,revision:$revision,target:$target,cycle:$cycle,
           cronsPaused:$paused,cronGuard:true,authFrozen:($f and $auth),legacyFrozen:$f,storageFrozen:$f,
-          paymentHeld:true,paymentsClear:true,drained:($f or ($mode=="preparing" and .evidence!=null))}' receipt)
+          jobsClear:true,workClear:true,paymentHeld:true,paymentsClear:true,
+          drained:($f or ($mode=="preparing" and .evidence!=null))}' receipt)
+        if [[ -e work ]]; then
+          reply=$(jq '.workClear=false' <<<"$reply")
+          event "$(jq -r '"busy \(.mode) closedAt=\(.closedAt)"' <<<"$reply")"
+        fi
         if [[ -z ${AFTER:-} ]] || grep -Fxq "$AFTER" trace; then
           case ${GUARD:-} in
             rpc) echo "$reply"; exit 1 ;;
@@ -90,7 +113,18 @@ case $name in
         echo "$reply" ;;
       'export --include-file-storage')
         event "export ${4##*/}"
-        if [[ -e imported.zip ]]; then cp imported.zip "$4"; else cp native.zip "$4"; fi ;;
+        if [[ -e imported.zip ]]; then cp imported.zip "$4"; else
+          cp native.zip "$4"
+          python3 - "$4" <<'PY'
+import json,os,sys,zipfile
+with open("receipt") as f:
+    row = json.load(f)
+row.update(protocol=2,target=os.environ["DEPLOY_TARGET"],revision=os.environ["REVISION"],
+           cycle=os.environ["CYCLE"],_id="control",_creationTime=row["armedAt"])
+with zipfile.ZipFile(sys.argv[1],"a") as f:
+    f.writestr("cutoverControl/documents.jsonl",json.dumps(row))
+PY
+        fi ;;
       'import --replace')
         [[ $3 == --yes && $4 == */OUT.zip ]]
         event import

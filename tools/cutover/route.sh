@@ -29,6 +29,7 @@ route() {
     (.ingress[] | select(.hostname == "convex-site.gdgocipb.com").service) = $to' <<<"$before")
   if [[ $before != "$after" ]]; then
     step 'replace only convex-site service through cf and verify readback'
+    switch_window
     jq -c '{config: .}' <<<"$after" | cf tunnels config update "$CF_TUNNEL_ID" --body @/dev/stdin
     actual=$(read_route)
     [[ $actual == "$after" ]]
