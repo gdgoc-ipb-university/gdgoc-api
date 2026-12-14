@@ -49,7 +49,12 @@ Use a fresh database with the API migrations applied, before starting the API, s
 
 The import uses app table names from the Drizzle schema and the five Better Auth models under `_components/betterAuth/`. App IDs and fractional creation times survive. Better Auth retains its original IDs and converts millisecond timestamps to database dates. Its Convex JWT signing keys are skipped. Unmapped populated tables and fields stop conversion. Worker state stays local. The import refuses a nonempty destination, even on a second run.
 
-`cutoverControl` is Convex-only. When present, its table number stays in the native inventory; every snapshot in the cycle must include the table, even when empty. The importer and both delta planners validate the optional singleton but never move it into Postgres or generate edits for it. Reverse export preserves the frozen destination's document stream verbatim. Compare it in the re-export before thaw.
+For [cutover](CUTOVER.md), take T0 on the reviewed live build **before arm**. Include both Convex-only streams and their table numbers even when empty. `cutoverWork` must be empty. `cutoverControl` may be empty or contain one valid protocol 2 receipt from a **different** cycle, including a partial receipt after abort. Never remove a marker or lease to make an export qualify. Neither table becomes Postgres data or delta edits. Reverse export preserves both frozen TARGET streams verbatim; compare them on re-export before thaw.
+
+`bun tools/migration/reverse-manifest.ts ZIP` prints the native table map for ordinary snapshots. For a cycle use these stricter forms with the same output:
+
+- `ZIP TARGET REVISION CYCLE` for T0, using the planned deployment target, web SHA and cycle.
+- `ZIP TARGET REVISION CYCLE ARMED HELD STORAGE CLOSED PROOF` for T1, frozen rollback destinations, reverse output and re-export. Require the complete v2 receipt matching the journal's four millisecond stamps and evidence digest. A matching table map alone does not establish this binding.
 
 Stop for review on an unknown document stream, duplicate stats rows or unknown counter or division. The delta also checks that even unchanged photo and assignment references still have storage metadata. Keep both exports intact.
 
@@ -64,7 +69,7 @@ The uploader uses `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_ACCOUNT_ID
 
 # Apply a Postgres delta
 
-Use the same database, bucket configuration and export options as conversion. Put the original export used to seed this database first, then the newer export. Confirm the database, origins, table inventory and export times independently. The tool rejects a destination without the initial member stats row, but cannot prove which archive seeded it. Keep writers and workers paused during the final run.
+Use the same database, bucket configuration and export options as conversion. Put the original export used to seed this database first, then the newer export. Confirm the database, origins, table inventory and export times independently. The tool rejects a destination without the initial member stats row, but cannot prove which archive seeded it. Keep writers and workers paused for a standalone rehearsal. During the controlled switch the API can already accept writes; follow [the journal and recovery procedure](CUTOVER.md) instead of manually repeating these steps.
 
 1. Run `bun tools/apply-delta.ts BASE.zip SOURCE.zip` to preview the number of pending edits per table. Resolve any row conflicts before continuing. A preview checks changed file references and database contents. It does not attempt writes or exercise database constraints.
 2. Run the same command with `--apply`. This copies or verifies newly referenced objects, checks for conflicts again and writes all pending changes in a serializable transaction. A profile change triggers a member counts rebuild in that transaction.

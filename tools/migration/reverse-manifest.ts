@@ -31,10 +31,13 @@ export async function inventory(path: string) {
 
 if (import.meta.main) {
   try {
-    if (process.argv.length !== 3) throw new Error();
-    console.log((await inventory(process.argv[2])).encoded);
+    const [path, target, revision, cycle, ...receipt] = process.argv.slice(2);
+    if (!path) throw new Error();
+    const { snapshot, encoded } = await inventory(path);
+    if (target !== undefined) snapshot.requireCutover(target, revision, cycle, receipt);
+    console.log(encoded);
   } catch {
-    console.error("Expected a complete native snapshot: bun tools/migration/reverse-manifest.ts BASE.zip");
+    console.error("Expected a complete native snapshot: bun tools/migration/reverse-manifest.ts ZIP [TARGET REVISION CYCLE [ARMED HELD STORAGE CLOSED PROOF]]");
     process.exitCode = 1;
   }
 }

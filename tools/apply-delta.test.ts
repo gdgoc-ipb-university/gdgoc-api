@@ -32,10 +32,12 @@ async function seed() {
   return base;
 }
 
-it("validates the Convex control singleton without converting or planning changes to it", async () => {
-  const held = doc("control", { target: "staging", revision: "a".repeat(40), cycle: "b".repeat(64), heldAt: 1000 });
-  const base = await fixture.archive({ ...baseData, cutoverControl: [held] });
-  const next = await fixture.archive({ ...baseData, cutoverControl: [{ ...held, closedAt: 3901000, evidence: "c".repeat(64) }] });
+it("keeps both Convex cutover streams out of conversion and delta writes", async () => {
+  const heldAt = 1000 + 6_300_000;
+  const held = doc("control", { protocol: 2, target: "staging", revision: "a".repeat(40), cycle: "b".repeat(64),
+    armedAt: 1000, heldAt, storageUntil: 1000 });
+  const base = await fixture.archive({ ...baseData, cutoverControl: [held], cutoverWork: [] });
+  const next = await fixture.archive({ ...baseData, cutoverControl: [{ ...held, closedAt: heldAt, evidence: "c".repeat(64) }], cutoverWork: [] });
   await convert(database.db, base, { save, log: () => {} });
   expect((await delta(database.db, base, next, save)).pending.size).toBe(0);
 });
