@@ -1,5 +1,12 @@
 import { SQL } from "bun";
 import { readFileSync, realpathSync } from "node:fs";
+import { signedUrlSeconds } from "../../packages/shared/src/lib/league-submission";
+
+// Each league upload, statement or legacy download schedules a purge of its temporary object an hour ahead
+// (src/modules/league/objects.ts). Drain runs one early only once nothing can still need the object: no row names it
+// except a rejected upload, and every signed PUT or GET for it, plus a minute for the action that signed it, expired.
+const temporary = "^league/(incoming|verified|download)/[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$";
+const reach = signedUrlSeconds + 60;
 
 function checkWriter(pid: string) {
   if (!/^[1-9][0-9]*$/.test(pid) || realpathSync(`/proc/${pid}/cwd`) !== realpathSync(".")) throw Error();
@@ -36,6 +43,30 @@ async function control(action: string) {
       const [row] = await db`select not exists (select from pgboss.job where state in ('created','retry','active')) as idle`;
       return row.idle === true;
     }
+    // Pulls settled delayed cleanup forward for the running worker. False when waiting `seconds` more can't succeed:
+    // a failed job, whose effect would be lost, or a job not due by then that won't be settled cleanup by then.
+    async function promote(seconds: number) {
+      const [row] = await db`with clock as (select pgboss.job_now() as now),
+        cleanup as (
+          select j.id, j.created_on from pgboss.job j
+          cross join lateral (select case jsonb_typeof(j.data->'keys') when 'array' then j.data->'keys' else '[null]' end as keys) d
+          where j.name = 'leagueDocuments.purge' and j.state = 'created' and jsonb_array_length(d.keys) > 0
+            and (case jsonb_typeof(j.data) when 'object' then j.data - 'keys' - 'trigger' end) = '{}'::jsonb
+            and not exists (select from jsonb_array_elements(d.keys) k where jsonb_typeof(k) <> 'string'
+              or k #>> '{}' !~ ${temporary}
+              or exists (select from league_uploads u where u.key = k #>> '{}' and u.status <> 'rejected')
+              or exists (select from league_documents u where u.key = k #>> '{}' and u.status <> 'rejected')
+              or exists (select from league_withdrawals u where u.key = k #>> '{}' and u.state <> 'rejected'))),
+        promoted as (
+          update pgboss.job j set start_after = clock.now from clock, cleanup
+          where j.id = cleanup.id and j.state = 'created' and j.start_after > clock.now
+            and cleanup.created_on <= clock.now - make_interval(secs => ${reach}))
+        select not exists (select from pgboss.job where state = 'failed')
+          and not exists (select from pgboss.job j, clock where j.state in ('created','retry')
+            and j.start_after > clock.now + make_interval(secs => ${seconds}) and not exists (select from cleanup
+              where cleanup.id = j.id and cleanup.created_on <= clock.now + make_interval(secs => ${seconds - reach}))) as viable`;
+      return row.viable === true;
+    }
     switch (action) {
       case "ready":
         if (!server.login || await paused() !== true) throw Error();
@@ -55,8 +86,10 @@ async function control(action: string) {
         break;
       }
       case "drain":
-        for (let i = 0; !await idle(); i++) {
-          if (i >= 60) throw Error();
+        for (let i = 0; ; i++) {
+          const viable = await promote(60 - i);
+          if (viable && await idle()) break;
+          if (!viable || i >= 60) throw Error();
           await Bun.sleep(1000);
         }
         break;
