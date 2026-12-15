@@ -22,7 +22,7 @@ function fixture(target = "staging", phase: "new" | "armed" | "held" | "prepared
 
 it("arms outside the window without maintenance, then closes, certifies and switches at warm-up with no extra floor", () => {
   const f = fresh("production");
-  const outside = { WIB: "2026121623" };
+  const outside = { WIB: "2026121523" };
   expect(f.run("switch").code).not.toBe(0);
   expect(f.run("hold").code).not.toBe(0);
   const arm = f.run("arm", { ...outside, ...patch({ paymentHeld: false, paymentsClear: false }) });
@@ -62,7 +62,7 @@ it("arms outside the window without maintenance, then closes, certifies and swit
   f.put(f.state + "/evidence", "another review");
   expect(f.run("switch").code).not.toBe(0);
   f.put(f.state + "/evidence", "synthetic review");
-  const switched = f.run("switch");
+  const switched = f.run("switch", { WIB: "2026121601" });
   expect(switched.code, switched.messages).toBe(0);
 }, 20000);
 
@@ -476,9 +476,10 @@ it("never thaws, restarts or resumes on an unknown restore state", () => {
   expect(retry.trace).not.toMatch(/push live|pause false/);
 }, 20000);
 
-it("limits production exposure to the two named WIB hours, not future daily openings", () => {
+it("limits production exposure to the three named WIB hours, not future daily openings", () => {
   const f = fixture("production");
-  for (const WIB of ["2026121700", "2026121702", "2026121801", "2027010601", "2027010702", "2027010801", "2028010701"]) {
+  for (const WIB of ["2026121501", "2026121600", "2026121602", "2026121700", "2026121702", "2026121801",
+    "2027010601", "2027010702", "2027010801", "2028010701"]) {
     const blocked = f.run("switch", { WIB });
     expect(blocked.code).not.toBe(0);
     expect(blocked.trace).toBe("");
