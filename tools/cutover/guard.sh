@@ -45,7 +45,7 @@ switch_window() {
   ((now < expires && expires <= now + 900))
   if [[ $target == production && $action == switch ]]; then
     day=$(TZ=Asia/Jakarta date +%Y%m%d%H)
-    [[ $day == 2026121701 || $day == 2027010701 ]]
+    [[ $day == 2026121601 || $day == 2026121701 || $day == 2027010701 ]]
   fi
 }
 
