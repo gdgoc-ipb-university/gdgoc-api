@@ -1,0 +1,16 @@
+[Unit]
+Description=GDGoC IPB client IP and rate-limit monitor
+After=network-online.target gdgoc-api-postgres.service
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/lib/postgresql/17/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/credentials/gdgoc-api/client-ips.env
+ExecStart=%h/.bun/bin/bun --no-env-file %h/.local/bin/gdgoc-api-client-ips.ts
+Nice=10
+CPUQuota=10%
+MemoryMax=128M
+TimeoutStartSec=30
+NoNewPrivileges=true
+LimitCORE=0
+UMask=0077
