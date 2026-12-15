@@ -1,4 +1,6 @@
-// Never follow a redirect with the captain's cookie or bot key.
+import { leaguePaymentStatuses } from "../../src/db/schema/league";
+
+// Never follow a redirect with the member's cookie or bot key.
 async function check(url: string, options: RequestInit = {}, status = 200) {
   const result = await fetch(url, { ...options, redirect: "error", signal: AbortSignal.timeout(8000) });
   if (result.status !== status) throw Error();
@@ -27,6 +29,12 @@ async function live(api: string, origin: string, cookie: string, topic: string) 
   }
 }
 
+// A successful read returns null for members without a visible attempt, not a missing value.
+function checkPayment(value: unknown) {
+  if (value === null) return;
+  if (typeof value !== "object" || !("status" in value) || !leaguePaymentStatuses.some(status => status === value.status)) throw Error();
+}
+
 async function smoke(elysia: boolean) {
   const { SITE_URL: web, LEAGUE_URL: league, API_URL: api, CUTOVER_CONVEX: convex,
     CUTOVER_SITE: site, BOT_READ_KEY: key, CUTOVER_COOKIE: cookie } = process.env;
@@ -48,7 +56,7 @@ async function smoke(elysia: boolean) {
     const payment = await check(api + "/leaguePayments/current", {
       ...post, headers: { ...post.headers, cookie }, body: "{}",
     });
-    if (!(await payment.json())?.status) throw Error();
+    checkPayment(await payment.json());
     await live(api, league, cookie, `member:${session.user.id}`);
   } else {
     const { token } = await (await check(web + "/api/auth/convex/token", auth)).json();
@@ -58,7 +66,8 @@ async function smoke(elysia: boolean) {
       body: JSON.stringify({ path: "leaguePayments:current", args: {}, format: "json" }),
     });
     const payment = await result.json();
-    if (payment.status !== "success" || !payment.value?.status) throw Error();
+    if (payment.status !== "success") throw Error();
+    checkPayment(payment.value);
   }
 }
 
