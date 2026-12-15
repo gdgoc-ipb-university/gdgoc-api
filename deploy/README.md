@@ -89,3 +89,48 @@ cause and removes the marker. Preserve the active build and recent healthy build
 Rollback switches code only. Keep schema changes compatible with the prior version. Rehearse restoration
 from a separate backup before any destructive migration. See [backup templates](BACKUPS.md). Host validation, backup rehearsal and the public
 traffic switch remain operator work.
+
+## Client IP monitor
+
+Optional production-only operator install. The timer runs a separate Bun process once a minute, without
+catch-up. It never calls the API or worker. Use PostgreSQL 17 `psql` and the Bun installation above.
+Create `~/credentials/gdgoc-api/client-ips.env` (0600, parent 0700) **outside** the build:
+
+- Copy `PGHOST`, `PGPORT` (default 5432), `PGUSER`, `PGDATABASE` and the absolute `PGPASSFILE` path
+  from the [read-only dump configuration](BACKUPS.md). Keep the password file mode 0600.
+- Set `CF_ZONE_ID` for `gdgocipb.com` and `CLOUDFLARE_ANALYTICS_TOKEN` with Zone Analytics Read for that zone only.
+- Use a dedicated, private HTTPS `KUMA_PUSH_URL` from a Push monitor. Allow at least 90 seconds for a
+  missed heartbeat. The URL and message travel in the request target: suppress access logs for the push
+  endpoint, restrict monitor history and notifications to operators and never publish it on a status page.
+  The collector does not journal addresses or request URLs. Do not reuse the backup monitor or runtime file.
+
+From a reviewed checkout, as the operator:
+
+```bash
+install -Dm600 deploy/client-ips.ts ~/.local/bin/gdgoc-api-client-ips.ts
+install -Dm644 -t ~/.config/systemd/user deploy/gdgoc-api-client-ips.{service,timer}
+systemctl --user daemon-reload
+systemctl --user start gdgoc-api-client-ips.service
+# Confirm both sources in private Kuma and check database cost before enabling:
+systemctl --user enable --now gdgoc-api-client-ips.timer
+```
+
+The message is limited to 250 characters. Alert thresholds are nonnegative integers in the same file:
+
+| Setting | Default down condition |
+| --- | --- |
+| `IP_REQUEST_THRESHOLD` | More than 500 requests from one IP to one of www, league or api in five minutes |
+| `AUTH_LIMIT` | At least 60 on one auth IP/path key updated in the last minute |
+| `EDGE_EVENT_THRESHOLD` | More than 300 total HTTP 429s plus blocked or challenged requests in five minutes |
+
+Cloudflare counts are adaptive estimates. The combined threshold adds the two totals even if an event
+appears in both. Per-client 429s appear only for matching top groups. A Cloudflare timeout (10 seconds)
+or error reports `Cloudflare unavailable` and still evaluates auth. A failed database read or rejected
+push fails the service; check for a missing heartbeat. No automatic blocking or rate-limit changes.
+
+The single read-only query returns the 20 highest active counters. Better Auth may group IPv6 addresses
+by subnet. Exempt routes such as `/sign-in/social` have no counter; unrecognized paths display as `/other`.
+The table has no time index: the result limit does not bound rows scanned. The query disables parallel
+workers and times out after two seconds. Check `gdgoc-api-client-ips` in PostgreSQL before enabling
+on a large table. The unit CPU quota does not apply to PostgreSQL. Stop collection with
+`systemctl --user disable --now gdgoc-api-client-ips.timer`.
