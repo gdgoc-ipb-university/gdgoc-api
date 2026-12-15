@@ -1,0 +1,91 @@
+# API and worker release units
+
+These are operator templates for #17. Installing them and verifying each host are separate steps.
+The production cutover still depends on E20. The timer must remain off until the host is ready for that branch.
+
+| Host | `DEPLOY_TARGET` | Branch | Frontend |
+| --- | --- | --- | --- |
+| Evergarden OCI | `staging` | `main` | Tsukuru, `www.gdgocipb.space` |
+| aws-dev | `production` | `release` | `www.gdgocipb.com` and `league.gdgocipb.com` |
+
+## Host prerequisites
+
+Ask the host administrator for a dedicated unprivileged account with a private home (0700), its own UID,
+a persistent systemd user manager (linger) and no sudo, Docker group or access to other deployments.
+Use a real login session for that account: changing `HOME` does not change systemd's `%h` or user bus.
+On Evergarden, reserve separate disk and memory budgets for builds, PostgreSQL and WAL before installation.
+Do not reuse the operator or CI account. Give staging its own database, buckets and credentials.
+
+Install the Bun version pinned in package.json at `~/.bun/bin/bun`, plus Node on the unit PATH for
+TypeScript, Git, SSH, tar, flock and systemd-notify. Keep an initialized PostgreSQL 17 service on loopback
+on the same host. Precreate `vector` and `pg_trgm` as the database administrator. The runtime role needs
+rights to apply Drizzle migrations and manage the pg-boss schema, not SUPERUSER or CREATEROLE.
+Reserve a different administrative login for [cutover and fencing](../tools/migration/CUTOVER.md).
+Keep backup settings in the backup files only: Bun SQL can prefer `PGDATABASE` over `DATABASE_URL`.
+
+- Create `~/gdgoc-api/repo.git` as a bare clone with read-only origin access to this repository. Configure its
+  deploy key under `~/credentials/gdgoc-api/`. Verify GitHub's host key independently. The script fetches only
+  the selected branch, never pushes and never merges.
+- Create `~/.config/gdgoc-api/target.env` with exactly one assignment, such as `DEPLOY_TARGET=staging`.
+  Create `~/credentials/gdgoc-api/runtime.env` with the [runtime variables](../README.md#environment-variables)
+  for the API and worker in systemd EnvironmentFile syntax. Keep the credentials directory mode 0700 and
+  files 0600, owned by the running account. For cutover, the URLs and `CONVEX_TABLE_NUMBERS` must be literal,
+  unquoted one-line assignments. Set `INCIDENT_WEBHOOK_URL` for incident notifications after isolation
+  tests. Keep `DISCORD_ROLE_IDS` unset on staging.
+- Both processes need the same `MEMBER_PHOTOS_BUCKET`, `LEAGUE_SUBMISSIONS_BUCKET`,
+  `ASSIGNMENT_SUBMISSIONS_BUCKET` and R2 credentials. Scope the application token to these private buckets
+  for reads, uploads and cleanup. Permit browser PUT with Content-Type from the corresponding frontend
+  origins. Keep backup credentials separate.
+
+## First deployment
+
+1. From a reviewed checkout, install the controller **outside** `current`. Bun reads the script; only
+   the Bun binary must be executable. Install the units under the same account and refresh them together.
+
+   ```bash
+   umask 077
+   install -Dm600 deploy/deploy.ts ~/.local/bin/gdgoc-api-deploy.ts
+   install -Dm644 -t ~/.config/systemd/user deploy/gdgoc-api{,-worker,-deploy}.service deploy/gdgoc-api-deploy.timer
+   systemctl --user daemon-reload
+   ```
+2. Verify the selected branch contains the API, worker, `deploy/target.ts` and `deploy/migrate.ts`.
+   Never substitute `main` for an unprepared `release`. Keep timers off. For an isolated check leave
+   external integrations unset, use generated local credentials and an empty private database.
+3. **Pause before starting either unit.** A fresh database defaults to running schedules. From the
+   reviewed revision with frozen dependencies and the runtime environment supplied privately, run
+   `bun deploy/migrate.ts staging` (use `production` for release), `bun tools/crons.ts pause preparation`
+   and `bun tools/crons.ts status`. Verify the pause. Do not source an EnvironmentFile as shell code.
+   One-off jobs still run. For a cutover candidate, install the target's T0 ID map before any writes.
+4. Run `systemctl --user start gdgoc-api-deploy.service` once. Check `~/gdgoc-api/current/.deploy-ok` against
+   the approved SHA, `http://127.0.0.1:PORT/health` for `{"ok":true}`, and both units individually with
+   `systemctl --user is-active`. Worker activation waits for pg-boss and handler registration. Confirm
+   the pause again. Enable both app units at boot only after success.
+5. Rehearse a failed health check on isolated builds. Enable the timer only after approval for routine
+   deploys; leave it disabled throughout the [switch and rollback window](../tools/migration/CUTOVER.md).
+   The switch requires port 3340, the confirmed staging alias `api.gdgocipb.space` or production
+   `api.gdgocipb.com`, verified frontend cookies, trusted origins and WebSocket upgrades. Provisioning
+   those routes is separate from switching the production Convex HTTP rule.
+
+An isolated systemd rehearsal with local `main` and `release` refs, PG17/pgvector and paused schedules
+verified HTTP 200, a candidate-only HTTP 503, rollback to the prior API and worker, and a retry with no
+rebuild or restart. This did not install either host, exercise a public tunnel or promote a release.
+
+## Failure handling
+
+Each run fetches the branch into a bare repository, unpacks a fresh directory in `~/gdgoc-api/builds/`,
+installs with a frozen lockfile and typechecks before migrating. Only the migration command receives the
+application environment. After an atomic switch of `current`, both units restart. The worker signals readiness
+after registering its jobs. The API must return `{"ok":true}`, and both units must be active.
+
+On failure the release script restores the previous link and restarts both units. A first failure without a
+known-good release stops both units. A `switching` marker makes an interrupted activation recover before another
+deployment. While this marker exists, both units require the deploy service's runtime directory to start;
+after a reboot, run the deploy service to recover before starting either unit directly.
+Systemd's post-stop hook also reports timeouts and forced termination when the script cannot send its own alert.
+If the rollback itself fails, inspect both journals and restore the last healthy services before
+resuming the timer. A `failed` marker holds that commit until the branch advances or an operator resolves the
+cause and removes the marker. Preserve the active build and recent healthy builds when pruning older directories.
+
+Rollback switches code only. Keep schema changes compatible with the prior version. Rehearse restoration
+from a separate backup before any destructive migration. See [backup templates](BACKUPS.md). Host validation, backup rehearsal and the public
+traffic switch remain operator work.

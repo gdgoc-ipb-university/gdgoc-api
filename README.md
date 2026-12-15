@@ -51,7 +51,33 @@ docker run -d --name gdgoc-api-pg -p 55432:5432 \
 export DATABASE_URL=postgres://gdgoc:gdgoc@127.0.0.1:55432/gdgoc
 ```
 
-Running the server and the worker locally is documented here when #2 adds them.
+After changing a table in `src/db/schema/`, generate its migration and commit it with the change:
+
+```bash
+bun run db:generate   # writes drizzle/NNNN_*.sql; the tests apply every migration to a fresh database per test file
+```
+
+Run the API:
+
+```bash
+bun run dev     # restarts on change; http://127.0.0.1:3340/health, the API spec at /openapi
+```
+
+Run the worker, which runs the crons in `src/jobs/schedule.ts` (pg-boss, in the `pgboss` schema it creates):
+
+```bash
+bun run worker
+bun tools/crons.ts status             # paused or not, and which crons have a handler yet
+bun tools/crons.ts pause "the move"   # scheduled runs do nothing from their next run; no restart needed
+bun tools/crons.ts resume
+bun tools/crons.ts run viewAs.expireDue   # one cron's handler now, paused or not
+```
+
+A cron is scheduled once its handler is registered in `src/jobs/handlers.ts`; until then the worker logs it as left
+out, and `bun tools/crons.ts check` (the "Cron handlers" CI job) fails naming the issue that ports it. The last
+failed try of a run posts to the incident channel, at most once per cron every ten minutes. View-as access ends at its
+deadline whether or not the worker runs; `viewAs.expireDue` only deletes due rows and logs their end, and catches up
+after downtime.
 
 ## Environment variables
 
@@ -59,17 +85,61 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 
 | Variable | Used by | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | API, worker, tests | Postgres connection string |
+| `BOT_SYNC_KEY` | API | Secret. Gogo sync requires its own key of at least 32 characters. Unset, short or equal to BOT_READ_KEY returns 503 |
+| `BOT_READ_KEY` | API | Secret. Bearer key for bot reads including memory search. Unset returns 503 |
+| `VOYAGE_API_KEY` | API, worker | Secret. Enables Voyage embeddings for Gogo memory. Unset skips embedding and leaves word search available |
+| `DATABASE_URL` | API, worker, tests | Postgres connection string. Required |
+| `CONVEX_TABLE_NUMBERS` | API, worker, migration | Target-specific ID map from the [T0 export](tools/migration/CUTOVER.md). Required before starting any writer for cutover |
+| `MIGRATION_DATABASE_URL` | Cutover operator only | Separate login for the [Postgres fence](tools/migration/CUTOVER.md), never the runtime login |
+| `SITE_URL` | API | Where sign-in starts and Google returns: the site, which forwards `/api/auth` here (`https://www.gdgocipb.com`). Required |
+| `LEAGUE_URL` | API | Tech League's host, trusted as a sign-in origin (`https://league.gdgocipb.com`) |
+| `AUTH_COOKIE_DOMAIN` | API | Parent domain for the auth cookies, so one login covers both hosts (`gdgocipb.com`) |
+| `BETTER_AUTH_SECRET` | API | Signs cookies, encrypts OAuth tokens; production's value, or every member is signed out. A secret, required |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | API | Google sign-in, set together. The secret is a secret |
+| `AUTH_FORWARD_KEY` | API | Shared with gdgoc-web's `/api/auth` forward so the member's IP it sends is believed. A secret |
+| `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` | API, worker | Discord linking and the server join; all four or Discord stays off. The secret and token are secrets |
+| `DISCORD_ROLE_IDS` | API, worker | The Discord roles the site manages, as gdgoc-web reads it; the member page says whether the role sync is on |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `LEAGUE_SUBMISSIONS_BUCKET` | API, worker | Private league files. Use a dedicated bucket per deployment. The API needs read/write access and browser PUT CORS for `Content-Type`; the worker needs delete access. Missing configuration disables uploads and downloads and fails purge jobs. |
+| `ASSIGNMENT_SUBMISSIONS_BUCKET` | API, worker | Private bucket for assignment files, using the shared R2 credentials. A missing bucket disables assignment uploads and downloads. |
+| `MEMBER_PHOTOS_BUCKET` | API, worker | Members' profile photos, with the same R2 credentials: presigned uploads, one-hour photo URLs, deletes by the worker. Without it, photo uploads are off and the Google photo shows |
+| `R2_ENDPOINT` | API | Optional S3-compatible endpoint in place of the R2 account endpoint |
+| `APPRECIATION_ADMIN_EMAILS` | API | Owners' emails, comma-separated; a verified one holds every permission |
+| `LEAGUE_MAINTENANCE`, `LEAGUE_MAINTENANCE_FROM`, `LEAGUE_MAINTENANCE_UNTIL`, `LEAGUE_MAINTENANCE_KIND` | API | Pause `registration`, `payment` or `all`. Optional ISO times with offset and wording `jeda` or `pemeliharaan` |
+| `NGONLENIN_API_KEY` | API, worker | Secret used for creating and reading payment attempts |
+| `NGONLENIN_API_URL`, `NGONLENIN_MERCHANT_ID` | API, worker | The default URL uses v1. For the merchant API set its base URL and the merchant UUID on both processes |
+| `NGONLENIN_WEBHOOK_SECRET` | API | Verifies the body of `POST /league/payments/ngonlenin`. Without it the endpoint returns 503 |
+| `LEAGUE_PAYMENT_TEST`, `LEAGUE_SUBMISSIONS_OPEN` | API | Staging only. Set to `true` to show test payment or early submissions |
+| `LEAGUE_DOCUMENTS_CLOSES_AT`, `LEAGUE_SUBMISSIONS_CLOSES_AT` | API | Staging only. Override document or work deadlines with ISO times including the offset |
+| `LEAGUE_TEAMS_OPEN` | API | `true` opens Tech League's team registration and the member oprec's league path early. Staging only; production never sets it |
+| `API_URL` | API | Its public origin, as incident alerts name it (`https://api.gdgocipb.com`) |
+| `INCIDENT_WEBHOOK_URL` | API, worker, deployment | Discord webhook of the incident channel; unset turns alerts off. A secret |
+| `GDGOC_BACKUP_REMOTE`, `RCLONE_CONFIG` | Backups, PostgreSQL archive | Scoped R2 remote and absolute private config path in archive.env |
+| `PGHOST`, `PGUSER`, `PGDATABASE`, `PGPASSFILE` | Backups | Local PostgreSQL connection and absolute password file path, separately for dump and base |
+| `KUMA_PUSH_URL` | Backups | Secret HTTPS heartbeat URL, separate monitors for nightly dumps and weekly base backups |
+| `PORT` | API, deployment | Port on 127.0.0.1, default 3340 |
+| `DEPLOY_TARGET` | Deployment, API and worker units | Required host choice in target.env, either `staging` or `production` |
+| `NOTIFY_SOCKET` | Worker | Supplied by systemd for the worker's readiness notification |
+
+## Migration checks
+
+Run [the read comparator](tools/migration/README.md) against two isolated rehearsal copies with matching data.
 
 ## Deployment
 
-Production deploys from `release` and staging from `main`, each by a timer on its host that builds, migrates, switches and health-checks, with a switch back on failure ([#17](https://github.com/gdgoc-ipb-university/gdgoc-api/issues/17)):
+The [deployment guide](deploy/README.md) covers private systemd user units, the branch timer and
+loopback PostgreSQL 17. The deployer builds and migrates before switching `current`. It checks API
+`/health` and worker readiness, restores the previous build on failed activation and holds the bad SHA.
+Isolated local rehearsals of both branch paths do not establish host, tunnel or cutover readiness.
 
-- **Production:** `aws-dev`, the VM that runs production's Convex backend today, reached at `api.gdgocipb.com` (and at `convex-site.gdgocipb.com` from the switch on).
-- **Staging:** Evergarden OCI, called by the staging frontend at `www.gdgocipb.space`.
+- **Staging:** Evergarden OCI tracks `main`. Confirm `api.gdgocipb.space` and the tunnel before connecting the Tsukuru frontend. Start with scheduled work paused.
+- **Production:** aws-dev tracks `release` only. Wait for a maintainer-approved release containing the API. `api.gdgocipb.com` is the planned API origin; `convex-site.gdgocipb.com` stays on Convex until the [separately approved switch](tools/migration/CUTOVER.md).
+
+[PostgreSQL backup and restore templates](deploy/BACKUPS.md) cover local PostgreSQL 17, nightly
+dumps, physical base backups, WAL archiving to R2 and Kuma heartbeats. The R2 restore rehearsal
+remains a cutover prerequisite.
 
 Releasing is a `main` → `release` pull request merged with a merge commit, only when the maintainer asks.
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before your first pull request: issue and approach comment first, `feature/`, `fix/` or `chore/` branches, small Conventional Commits, pull requests under about 500 lines. Architecture is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), decisions in [docs/decisions/](docs/decisions/README.md).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before your first pull request: issue and approach comment first, `feature/`, `fix/` or `chore/` branches, small Conventional Commits, pull requests under about 500 lines. Architecture is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), decisions in [docs/decisions/](docs/decisions/README.md), and how to port a Convex module in [docs/PORTING.md](docs/PORTING.md).

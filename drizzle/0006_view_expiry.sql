@@ -1,0 +1,1 @@
+CREATE INDEX "view_as_due" ON "view_as" USING btree ("expires_at","id");
