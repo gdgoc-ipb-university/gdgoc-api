@@ -12,6 +12,7 @@ flowchart LR
     api["API: Elysia on Bun<br/>api.gdgocipb.com and, from the switch,<br/>convex-site.gdgocipb.com"]
     worker["Worker: same code<br/>pg-boss jobs and crons"]
     pg[("Postgres 17<br/>pgvector")]
+    monitor["Client IP monitor<br/>systemd timer"]
   end
   r2[("R2<br/>files, backups")]
   bot["Discord bot"]
@@ -25,6 +26,9 @@ flowchart LR
   api -- "OAuth" --> google
   api --> pg
   worker --> pg
+  monitor -- "read-only auth counters" --> pg
+  monitor -- "five-minute query" --> analytics["Cloudflare Analytics"]
+  monitor -- "private push" --> kuma["Uptime Kuma"]
   pg -. "NOTIFY, on commit" .-> api
   api -- "presigned PUT and GET" --> r2
   bot -- "/bot/v1, same keys" --> api
@@ -38,6 +42,7 @@ flowchart LR
 - **API** (`src/app.ts`): every HTTP route and the `/live` WebSocket. Stateless apart from its open sockets, so more than one copy can run behind the tunnel.
 - **Worker** (same code, its own entry point): pg-boss jobs and the crons. Crons are scheduled in Postgres, so they run once however many processes are up, and an environment switch pauses them.
 - **Postgres**: the only state. Every write goes through `write()`, a `SERIALIZABLE` transaction retried on conflict.
+- **[Client IP monitor](../deploy/README.md#client-ip-monitor)**: an optional, separately installed one-minute process. It reads the dump role's auth counters and Cloudflare aggregates, not the API or worker. There is no request-path instrumentation.
 
 ## Contract with the outside
 
