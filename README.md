@@ -114,8 +114,10 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `API_URL` | API | Its public origin, as incident alerts name it (`https://api.gdgocipb.com`) |
 | `INCIDENT_WEBHOOK_URL` | API, worker, deployment | Discord webhook of the incident channel; unset turns alerts off. A secret |
 | `GDGOC_BACKUP_REMOTE`, `RCLONE_CONFIG` | Backups, PostgreSQL archive | Scoped R2 remote and absolute private config path in archive.env |
-| `PGHOST`, `PGUSER`, `PGDATABASE`, `PGPASSFILE` | Backups | Local PostgreSQL connection and absolute password file path, separately for dump and base |
-| `KUMA_PUSH_URL` | Backups | Secret HTTPS heartbeat URL, separate monitors for nightly dumps and weekly base backups |
+| `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGPASSFILE` | Backups, [client IP monitor](deploy/README.md#client-ip-monitor) | Local PostgreSQL connection and absolute password file path. The monitor uses the read-only dump role, never the base backup or application role. Port defaults to 5432. |
+| `KUMA_PUSH_URL` | Backups, client IP monitor | Secret HTTPS push URL. Use separate monitors for nightly dumps, weekly base backups and client IPs. |
+| `CF_ZONE_ID`, `CLOUDFLARE_ANALYTICS_TOKEN` | Client IP monitor only | Production zone and its read-only Analytics token |
+| `IP_REQUEST_THRESHOLD`, `AUTH_LIMIT`, `EDGE_EVENT_THRESHOLD` | Client IP monitor only | Optional alert thresholds: over 500 requests per IP/host, at least 60 per auth key, over 300 combined 429 and security events |
 | `PORT` | API, deployment | Port on 127.0.0.1, default 3340 |
 | `DEPLOY_TARGET` | Deployment, API and worker units | Required host choice in target.env, either `staging` or `production` |
 | `NOTIFY_SOCKET` | Worker | Supplied by systemd for the worker's readiness notification |
