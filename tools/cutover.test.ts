@@ -476,15 +476,15 @@ it("never thaws, restarts or resumes on an unknown restore state", () => {
   expect(retry.trace).not.toMatch(/push live|pause false/);
 }, 20000);
 
-it("limits production exposure to the four named WIB hours, not future daily openings", () => {
+it("limits production exposure to the named WIB windows, not future daily openings", () => {
   const f = fixture("production");
-  for (const WIB of ["2026121501", "2026121521", "2026121523", "2026121600", "2026121602", "2026121622",
-    "2026121700", "2026121702", "2026121801", "2027010601", "2027010702", "2027010801", "2028010701"]) {
+  for (const WIB of ["2026121501", "2026121521", "2026121523", "2026121600", "2026121605", "2026121614", "2026121622",
+    "2026121700", "2026121702", "2026121704", "2026121801", "2027010601", "2027010702", "2027010801", "2028010701"]) {
     const blocked = f.run("switch", { WIB });
     expect(blocked.code).not.toBe(0);
     expect(blocked.trace).toBe("");
   }
-  for (const WIB of ["2026121601", "2026121701"]) {
+  for (const WIB of ["2026121601", "2026121602", "2026121603", "2026121604", "2026121701"]) {
     expect(fixture("production").run("switch", { WIB }).code, WIB).toBe(0);
   }
   expect(f.run("switch", { WIB: "2027010701" }).code).toBe(0);
