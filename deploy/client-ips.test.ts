@@ -10,8 +10,10 @@ const auth = (count: number, key = "203.0.113.7|/unlink-account") => ({ key, cou
 const group = (count: number, host = "api", ip = "203.0.113.7") => ({
   count, dimensions: { clientIP: ip, clientRequestHTTPHost: `${host}.gdgocipb.com` },
 });
-const edge = (traffic = [group(500)], limited = 0, security = 0, by429: typeof traffic = []) =>
-  Response.json({ data: { viewer: { zones: [{ traffic, by429, limited: [{ count: limited }], security: [{ count: security }] }] } } });
+const edge = (traffic = [group(500)], limited = 0, security = 0, by429: typeof traffic = [], scans = 0) => {
+  const zone = { traffic, by429, limited: [{ count: limited }], security: [{ count: security }], scans: scans ? [{ count: scans }] : [] };
+  return Response.json({ data: { viewer: { zones: [zone] } } });
+};
 
 async function collect(response: Response | Error, rows = [auth(59)], thresholds = {}) {
   const pushes: URL[] = [];
@@ -37,12 +39,34 @@ it("keeps IPs separate by host, attributes 429s to the matching pair and queries
   expect(msg).toContain("api 203.0.113.7 500/5m (429x18)");
   expect(msg).toContain("www 203.0.113.7 120/5m");
   expect(msg).not.toContain("120/5m (429");
-  expect(msg).toContain("blocked/challenged 282");
+  expect(msg).toContain("blocked/challenged 282 scans blocked 0");
   expect(msg).not.toContain("auth limit");
   expect(await request.json()).toMatchObject({ variables: {
     zone: "zone", hosts: ["www.gdgocipb.com", "league.gdgocipb.com", "api.gdgocipb.com"],
     start: "2026-12-16T02:05:00.000Z", end: "2026-12-16T02:10:00.000Z",
   } });
+});
+
+it("reports a custom-rule scan burst first without alerting or counting it against other clients", async () => {
+  const { status, msg, request } = await collect(edge([], 0, 0, [], 1700), []);
+  expect(status).toBe("up");
+  expect(msg).toStartWith("5m: 429x0 blocked/challenged 0 scans blocked 1700");
+  // Cloudflare filters before grouping. An unfiltered top ten could hide a real flood.
+  const { query } = await request.json() as { query: string };
+  const filters = Object.fromEntries(Array.from(query.matchAll(/(\w+):\s*httpRequestsAdaptiveGroups\(\s*filter:\s*\{([^}]*)\}/g),
+    ([, alias, filter]) => [alias, filter]));
+  for (const alias of ["traffic", "by429", "limited", "security"]) {
+    expect(filters[alias]).toContain('securitySource_neq: "firewallCustom"');
+  }
+  expect(filters.scans).toContain('securitySource: "firewallCustom"');
+  expect(filters.scans).not.toContain("securitySource_neq");
+});
+
+it("still alerts on a real flood alongside a larger scan burst", async () => {
+  const { status, msg } = await collect(edge([group(501)], 0, 0, [], 1700), []);
+  expect(status).toBe("down");
+  expect(msg).toContain("scans blocked 1700");
+  expect(msg).toContain("api 203.0.113.7 501/5m");
 });
 
 it("alerts independently on over 500, at 60 auth requests, or over 300 edge events beyond the top IPs", async () => {

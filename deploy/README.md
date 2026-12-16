@@ -123,10 +123,15 @@ The message is limited to 250 characters. Alert thresholds are nonnegative integ
 | `AUTH_LIMIT` | At least 60 on one auth IP/path key updated in the last minute |
 | `EDGE_EVENT_THRESHOLD` | More than 300 total HTTP 429s plus blocked or challenged requests in five minutes |
 
-Cloudflare counts are adaptive estimates. The combined threshold adds the two totals even if an event
-appears in both. Per-client 429s appear only for matching top groups. A Cloudflare timeout (10 seconds)
-or error reports `Cloudflare unavailable` and still evaluates auth. A failed database read or rejected
-push fails the service; check for a missing heartbeat. No automatic blocking or rate-limit changes.
+The leading five-minute totals include `scans blocked N` for requests matching the zone's custom WAF
+rules (`firewallCustom`). These are informational only: they never enter the top IPs, per-client 429s
+or either Cloudflare alert threshold. Auth counters are independent.
+
+Cloudflare counts are adaptive estimates. The combined threshold adds the remaining 429 and security
+totals even if an event appears in both. Per-client 429s appear only for matching top groups.
+A Cloudflare timeout (10 seconds) or error reports `Cloudflare unavailable` and still evaluates auth.
+A failed database read or rejected push fails the service; check for a missing heartbeat.
+No automatic blocking or rate-limit changes.
 
 The single read-only query returns the 20 highest active counters. Better Auth may group IPv6 addresses
 by subnet. Exempt routes such as `/sign-in/social` have no counter; unrecognized paths display as `/other`.
