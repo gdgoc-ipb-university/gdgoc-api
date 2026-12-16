@@ -20,7 +20,13 @@ done
 [[ $(<"builds/$old/.backend") == convex && $(<"builds/$new/.backend") == elysia ]]
 [[ -f builds/$old/.deploy-ok ]]
 live=$(readlink current)
-[[ $live == "builds/$old" || $live == "builds/$new" ]]
+if [[ $action == inspect || $action == convex ]]; then
+  # After the switch gdgoc-web deploys frontend-only Elysia releases (its ADR 0026), so the rollback
+  # starts from OLD or any Elysia build, NEW included. Every other action requires the pair itself.
+  [[ $live == "builds/$old" || ( $live =~ ^builds/[^/]+$ && -f $live/.backend && $(<"$live/.backend") == elysia ) ]]
+else
+  [[ $live == "builds/$old" || $live == "builds/$new" ]]
+fi
 case $action in
   check) [[ $live == "builds/$old" ]]; exit ;;
   inspect) exit 0 ;;
