@@ -28,7 +28,8 @@ async function readAuth({ PGHOST, PGPORT, PGUSER, PGDATABASE, PGPASSFILE }: Env)
 }
 
 const hosts = ["www.gdgocipb.com", "league.gdgocipb.com", "api.gdgocipb.com"];
-const scope = "datetime_geq: $start, datetime_lt: $end, clientRequestHTTPHost_in: $hosts";
+const hostWindow = "datetime_geq: $start, datetime_lt: $end, clientRequestHTTPHost_in: $hosts";
+const scope = `${hostWindow}, securitySource_neq: "firewallCustom"`;
 const top = "limit: 10, orderBy: [count_DESC]";
 const group = "count dimensions { clientIP clientRequestHTTPHost }";
 // Totals must include clients outside either top ten. A missing 429 breakdown isn't a zero.
@@ -38,11 +39,13 @@ const query = `query Clients($zone: string!, $hosts: [string!]!, $start: Time!, 
     by429: httpRequestsAdaptiveGroups(filter: {${scope}, edgeResponseStatus: 429}, ${top}) { ${group} }
     limited: httpRequestsAdaptiveGroups(filter: {${scope}, edgeResponseStatus: 429}, limit: 1) { count }
     security: httpRequestsAdaptiveGroups(filter: {${scope}, securityAction_in: ["block", "challenge", "js_challenge", "managed_challenge"]}, limit: 1) { count }
+    scans: httpRequestsAdaptiveGroups(filter: {${hostWindow}, securitySource: "firewallCustom"}, limit: 1) { count }
   } }
 }`;
 
 type Group = { count: number; dimensions: { clientIP: string; clientRequestHTTPHost: string } };
-type Zone = { traffic: Group[]; by429: Group[]; limited: { count: number }[]; security: { count: number }[] };
+type Total = { count: number }[];
+type Zone = { traffic: Group[]; by429: Group[]; limited: Total; security: Total; scans: Total };
 
 async function analytics(env: Env, send: Fetch, now: number) {
   const zone = env.CF_ZONE_ID, token = env.CLOUDFLARE_ANALYTICS_TOKEN;
@@ -57,7 +60,7 @@ async function analytics(env: Env, send: Fetch, now: number) {
   const { data, errors } = await response.json() as { data?: { viewer: { zones: Zone[] } }; errors?: unknown[] };
   if (errors?.length || data?.viewer.zones.length !== 1) return null;
   const result = data.viewer.zones[0];
-  for (const rows of [result.traffic, result.by429, result.limited, result.security]) {
+  for (const rows of [result.traffic, result.by429, result.limited, result.security, result.scans]) {
     if (!Array.isArray(rows) || rows.some(({ count }) => !Number.isSafeInteger(count) || count < 0)) return null;
   }
   for (const { dimensions: d } of [...result.traffic, ...result.by429]) {
@@ -99,7 +102,9 @@ function summarize(rows: Auth[], edge: Zone | null, env: Env) {
     edge?.traffic.some(({ count }) => count > volume);
 
   // Keep both sources and totals visible even when a long list of IPv6 clients won't fit.
-  const totals = edge ? `5m: 429x${limited} blocked/challenged ${blocked}` : "Cloudflare unavailable";
+  const totals = edge
+    ? `5m: 429x${limited} blocked/challenged ${blocked} scans blocked ${edge.scans[0]?.count ?? 0}`
+    : "Cloudflare unavailable";
   const parts = [totals, auth[0] ?? "auth: idle", ...traffic, ...auth.slice(1)];
   let msg = parts[0];
   for (const part of parts.slice(1)) {
