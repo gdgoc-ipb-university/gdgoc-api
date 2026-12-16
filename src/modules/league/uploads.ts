@@ -1,9 +1,11 @@
 import { and, count, eq, gt } from "drizzle-orm";
 import { t } from "elysia";
 import { leagueUploads } from "../../db/schema/league";
-import { action, mutation, query, type ActionCtx } from "../../functions";
-import { copyArg, keepCopy, temporaryKey } from "./objects";
-import { readBack } from "./verification";
+import { action, ApiError, mutation, query, runMutation, type ActionCtx } from "../../functions";
+import type { JobHandler } from "../../jobs/handlers";
+import { finishHandoff } from "./submissions";
+import { checkingWork, copyArg, keepCopy, temporaryKey } from "./objects";
+import { snapshot, verify } from "./verification";
 import { myTeam } from "./manage";
 import { fail, requireSubmissionWindow, writer } from "./writer";
 import {
@@ -23,7 +25,14 @@ function fileField(track: Parameters<typeof workField>[0], key: string) {
 
 /** A stored upload as the form shows it before it is saved: the shape `worksOf` gives a file of the submission. */
 const storedFile = (upload: typeof leagueUploads.$inferSelect) => ({ field: upload.field, uploadId: upload.id, name: upload.name, size: upload.size, type: upload.type, sha256: upload.sha256 ?? "", uploadedAt: upload.checkedAt ?? upload.createdAt });
-type Settled = { error?: string; file?: ReturnType<typeof storedFile> };
+type Settled = { error?: string; checking?: true; file?: ReturnType<typeof storedFile> };
+
+// A pending grant has no confirmation time. Once stamped, its key is private and cannot be re-signed.
+function result(upload: typeof leagueUploads.$inferSelect): Settled | null {
+  if (upload.status === "rejected") return { error: upload.error ?? "Berkas ini ditolak. Unggah ulang." };
+  if (upload.status === "stored") return { file: storedFile(upload) };
+  return checkingWork(upload) ? { checking: true, file: storedFile(upload) } : null;
+}
 
 const requestArgs = t.Object({
   field: t.String(), name: t.String(), type: t.String(), size: t.Number(),
@@ -87,17 +96,17 @@ export const pending = query({
     const { user, team } = await myTeam(ctx);
     const [upload] = await ctx.db.select().from(leagueUploads).where(eq(leagueUploads.id, uploadId));
     if (!upload || upload.teamId !== team.id || team.captainId !== user.id) fail("NOT_FOUND", "Unggahan ini tidak ditemukan.");
-    return { key: upload.key, field: upload.field, format: upload.format as FileFormat, size: upload.size, status: upload.status, track: team.track, file: upload.status === "stored" ? storedFile(upload) : undefined };
+    return { key: upload.key, field: upload.field, format: upload.format as FileFormat, size: upload.size, track: team.track, result: result(upload) };
   },
 });
 
 async function finish(ctx: ActionCtx, uploadId: string): Promise<Settled> {
   const upload = await ctx.runQuery(pending, { uploadId });
-  if (upload.status !== "pending") return upload.file ? { file: upload.file } : { error: "Berkas ini ditolak. Unggah ulang." };
+  if (upload.result) return upload.result;
   requireSubmissionWindow(ctx);
   const config = ctx.config.leagueBucket;
   if (!config) fail("UPLOADS_OFF", notReady);
-  return ctx.runMutation(settle, { uploadId, ...(await readBack(ctx, config, fileField(upload.track, upload.field), upload)) });
+  return ctx.runMutation(settle, { uploadId, ...(await snapshot(ctx, config, fileField(upload.track, upload.field), upload)) });
 }
 
 // Share one in-flight storage operation per authenticated caller and upload in the API process.
@@ -116,22 +125,53 @@ export const confirm = action({
   },
 });
 
-/** Records what `confirm` found. A file is stored only for the captain, inside the window; the save decides whether it is handed in. */
+/** Take ownership of the private snapshot and enqueue its only check in the same transaction. */
 export const settle = mutation({
   internal: true,
-  args: t.Object({ uploadId: t.String(), copy: copyArg, size: t.Optional(t.Number()), sha256: t.Optional(t.String()), error: t.Optional(t.String()) }),
-  handler: async (ctx, { uploadId, copy, size, sha256, error }): Promise<Settled> => {
-    const [upload] = await ctx.db.select().from(leagueUploads).where(eq(leagueUploads.id, uploadId));
-    if (!upload || upload.status !== "pending") return upload?.status === "stored" ? { file: storedFile(upload) } : { error: error ?? "Berkas ini ditolak. Unggah ulang." };
+  args: t.Object({ uploadId: t.String(), copy: copyArg, error: t.Optional(t.String()) }),
+  handler: async (ctx, { uploadId, copy, error }): Promise<Settled> => {
     const { team } = await writer(ctx);
-    if (upload.teamId !== team.id) fail("NOT_FOUND", "Unggahan ini tidak ditemukan.");
-    const now = ctx.receivedAt;
-    if (error || size === undefined || !sha256 || !copy) {
-      await ctx.db.update(leagueUploads).set({ status: "rejected", error: error ?? "Tidak terbaca.", checkedAt: now }).where(eq(leagueUploads.id, uploadId));
-      return { error: error ?? "Berkas ini tidak terbaca. Unggah ulang." };
+    const [upload] = await ctx.db.select().from(leagueUploads).where(eq(leagueUploads.id, uploadId));
+    if (!upload || upload.teamId !== team.id) fail("NOT_FOUND", "Unggahan ini tidak ditemukan.");
+    const previous = result(upload);
+    if (previous) return previous;
+    const checkedAt = ctx.receivedAt;
+    if (!copy) {
+      await ctx.db.update(leagueUploads).set({ status: "rejected", error, checkedAt }).where(eq(leagueUploads.id, uploadId));
+      return { error };
     }
     const key = await keepCopy(ctx, copy);
-    await ctx.db.update(leagueUploads).set({ status: "stored", key, size, sha256, checkedAt: now }).where(eq(leagueUploads.id, uploadId));
-    return { file: storedFile({ ...upload, status: "stored", size, sha256, checkedAt: now }) };
+    await ctx.db.update(leagueUploads).set({ key, checkedAt }).where(eq(leagueUploads.id, uploadId));
+    await ctx.scheduler.runAfter(0, "leagueUploads.verify", { uploadId, track: team.track });
+    return { checking: true, file: storedFile({ ...upload, checkedAt }) };
   },
 });
+
+const verified = mutation({
+  internal: true,
+  args: t.Object({ uploadId: t.String(), error: t.Optional(t.String()), sha256: t.Optional(t.String()) }),
+  handler: async (ctx, { uploadId, error, sha256 }) => {
+    const [upload] = await ctx.db.select().from(leagueUploads).where(eq(leagueUploads.id, uploadId));
+    if (!upload || !checkingWork(upload)) return;
+    if (error) await ctx.scheduler.runAfter(0, "leagueDocuments.purge", { keys: [upload.key] });
+    await ctx.db.update(leagueUploads).set({ status: error ? "rejected" : "stored", error, sha256 }).where(eq(leagueUploads.id, uploadId));
+    await finishHandoff(ctx, upload.teamId, uploadId);
+  },
+});
+
+export const verifyUpload: JobHandler = async (ctx, { uploadId, track }) => {
+  if (typeof uploadId !== "string" || typeof track !== "string") throw Error("Invalid verification job");
+  const [upload] = await ctx.db.select().from(leagueUploads).where(eq(leagueUploads.id, uploadId));
+  if (!upload || !checkingWork(upload)) return;
+  const config = ctx.config.leagueBucket;
+  const field = fileField(track as Parameters<typeof workField>[0], upload.field);
+  let outcome: { error?: string; sha256?: string };
+  try {
+    if (!config) fail("RETRY", notReady);
+    outcome = await verify(config, upload.key, field, { key: upload.key, size: upload.size, format: upload.format as FileFormat }, ctx.signal);
+  } catch (cause) {
+    if (!ctx.lastAttempt || !(cause instanceof ApiError && cause.code === "RETRY")) throw cause;
+    outcome = { error: "Penyimpanan tidak dapat membaca berkas ini. Hubungi panitia." };
+  }
+  await runMutation(ctx, null, verified, outcome.error ? { uploadId, error: outcome.error } : { uploadId, sha256: outcome.sha256 });
+};

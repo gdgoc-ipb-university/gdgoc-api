@@ -53,6 +53,39 @@ afterAll(async () => {
   await database?.drop();
 });
 
+it("caps simultaneous file checks without serializing the queue", async () => {
+  const isolated = await testDatabase();
+  const queue = createBoss(isolated.db.$client);
+  const firstPair = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), complete = Promise.withResolvers<void>();
+  let active = 0, peak = 0, total = 0;
+  try {
+    await queue.start();
+    const settings = testConfig({ LEAGUE_VERIFICATION_CONCURRENCY: "2" });
+    await startWorker(queue, { deps: { db: isolated.db, config: settings }, crons: [], alert: async () => {},
+      handlers: { "leagueUploads.verify": async () => {
+        peak = Math.max(peak, ++active);
+        if (active === 2) firstPair.resolve();
+        await release.promise;
+        active--;
+        if (++total === 5) complete.resolve();
+      } },
+    });
+    for (let n = 0; n < 5; n++) await queue.send("leagueUploads.verify", { n });
+    await firstPair.promise;
+    release.resolve();
+    await complete.promise;
+    expect(peak).toBe(2);
+  } finally {
+    release.resolve();
+    await queue.stop({ graceful: false, close: false });
+    await isolated.drop();
+  }
+});
+
+it("refuses unsafe verification pool settings", () => {
+  for (const value of ["0", "-2", "1.5", "65", "many"]) expect(() => testConfig({ LEAGUE_VERIFICATION_CONCURRENCY: value })).toThrow("LEAGUE_VERIFICATION_CONCURRENCY");
+});
+
 it("schedules each cron with a handler in UTC, and unschedules the rest", async () => {
   expect(left.map(({ name }) => name)).toEqual(["bogorRun.pruneRuns"]);
   const schedules = (await boss.getSchedules()).map(({ name, cron, timezone }) => ({ name, cron, timezone }));

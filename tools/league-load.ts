@@ -84,7 +84,8 @@ async function submit({ track, cookie }: { track: LeagueTrack; cookie: string },
     const response = await fetch(`${api}/${path}`, { method: "POST", headers: { cookie, origin, "content-type": "application/json" },
       redirect: "error", body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]) });
     if (!response.ok) { await response.body?.cancel(); throw response; }
-    return await response.json() as { url: string; uploadId: string; file?: { uploadId: string }; receipt?: string };
+    return await response.json() as { url: string; uploadId: string; file?: { uploadId: string }; receipt?: string; pending?: boolean;
+      verification?: { error: string | null }; final?: { receipt: string } };
   };
   const files: LeagueWorkFiles = [], urls: LeagueWorkLinks = [];
   for (const field of leagueWorks[track]) {
@@ -105,8 +106,18 @@ async function submit({ track, cookie }: { track: LeagueTrack; cookie: string },
     });
     files.push({ field: field.key, uploadId });
   }
-  await timed("save", async () => {
-    if (!(await post("leagueSubmissions/save", { base: 0, files, links: urls, accepted: true })).receipt) throw Error("no receipt");
+  const saved = await timed("save", () => post("leagueSubmissions/save", { base: 0, files, links: urls, accepted: true }));
+  if (saved.receipt) return;
+  await timed("verification", async () => {
+    if (!saved.pending) throw Error("no receipt");
+    const until = Date.now() + 10 * 60_000;
+    while (Date.now() < until) {
+      await delay(2000, undefined, { signal });
+      const view = await post("leagueSubmissions/current", {});
+      if (view.final?.receipt) return;
+      if (!view.verification || view.verification.error) throw Error("rejected");
+    }
+    throw Error("no verification result");
   });
 }
 
@@ -169,6 +180,7 @@ async function exercise(input: Plan, db: Db) {
   const start = Math.ceil(Date.now() / 1000) * 1000 + 30_000;
   const env = { ...input.storage, DATABASE_URL: input.database, PORT: "63340", API_URL: api, SITE_URL: origin,
     BETTER_AUTH_SECRET: secret, DEPLOY_TARGET: "staging", LEAGUE_SUBMISSIONS_OPEN: "true",
+    LEAGUE_VERIFICATION_CONCURRENCY: process.env.LEAGUE_VERIFICATION_CONCURRENCY,
     LEAGUE_SUBMISSIONS_CLOSES_AT: new Date(start + duration).toISOString().replace(".000Z", "Z") };
   const queue = new Bun.SQL({ url: input.database, max: 4 });
   const boss = createBoss(queue);

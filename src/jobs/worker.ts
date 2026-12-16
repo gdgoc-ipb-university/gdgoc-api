@@ -49,7 +49,7 @@ export async function runJob(
     return;
   }
   try {
-    await handler({ ...deps, signal: job.signal, jobId: job.id }, data);
+    await handler({ ...deps, signal: job.signal, jobId: job.id, lastAttempt: job.retryCount >= job.retryLimit }, data);
     onRun?.({ name, outcome: "done" });
   } catch (error) {
     if (job.retryCount >= job.retryLimit) await alert(name, error, job.retryCount + 1);
@@ -94,7 +94,10 @@ export async function startWorker(boss: PgBoss, options: WorkerOptions) {
   for (const { spec, cron } of queues) {
     const handler = handlers[spec.name];
     if (!handler) continue;
-    await boss.work<Record<string, unknown>, unknown, typeof work>(spec.name, work, async ([job]) => {
+    const settings = spec.name === "leagueUploads.verify"
+      ? { ...work, localConcurrency: options.deps.config.leagueVerificationConcurrency, pollingIntervalSeconds: pollingIntervalSeconds ?? 0.5 }
+      : work;
+    await boss.work<Record<string, unknown>, unknown, typeof work>(spec.name, settings, async ([job]) => {
       if (job) await runJob(options, spec.name, handler, job, cron);
     });
   }

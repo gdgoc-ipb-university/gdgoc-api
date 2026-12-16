@@ -136,7 +136,9 @@ Staff use `/leagueStaff` for the team list, totals and export. Only `league.mana
 through `/league/importRegistrations`, which looks up the current captains again.
 
 For submitted works, the captain gets a signed PUT from `/leagueUploads/request` and calls
-`/leagueUploads/confirm` after the upload. The API verifies the bytes and records the hash. The work
+`/leagueUploads/confirm` after the upload. The API protects a private snapshot and queues its
+verification in pg-boss. `checking: true` identifies a received file, not a verified download.
+Repeating confirmation returns the current verdict. The worker records the hash or rejection. The work
 remains unsubmitted until the captain saves it. The existing audited download serves the team and staff. The captain submits the whole form to `/leagueSubmissions/save`
 with the version that was open. Identical retries return the same receipt.
 Each request, confirmation and save has its own server timestamp at the HTTP handler, after the
@@ -147,6 +149,12 @@ The file's upload time records confirmation arrival, not the end of verification
 from the same captain share the in-flight operation. Pass one optional `requestId` per file selection
 to renew an expired PUT or recover a lost response without claiming another upload. Only the same
 captain, team and file metadata may reuse it, and never after verification starts or near cleanup.
+
+A complete, accepted save can name checking files, never an unconfirmed grant. In that case
+`pending: true` acknowledges arrival without a receipt. The team sees `verification.submittedAt`
+and any `verification.error` on `current`. Another edit cannot supersede the frozen request.
+The last check publishes the receipt at the original save time, or reports a refusal and preserves
+the previous version. The normal deadline applies to any replacement, even after failure.
 
 Registration documents use `/leagueDocuments`. Reviewers accept them or ask for a replacement with a reason.
 Statements for withdrawals and removals use `/leagueWithdrawals`. Each staff queue has its own review

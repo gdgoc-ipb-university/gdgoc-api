@@ -73,12 +73,13 @@ function jpegHeader() {
 
 // R2 doesn't promise a full-object SHA-256 on HEAD. Bound even a buffered transport to one 1 MiB range,
 // hash each chunk exactly once, and read only header ranges until a poster's dimensions are known.
-async function verify(config: BucketConfig, key: string, field: FileField, { size, format }: Upload) {
+export async function verify(config: BucketConfig, key: string, field: FileField, { size, format }: Upload, signal?: AbortSignal) {
   const hash = new Bun.CryptoHasher("sha256");
   const head = new Uint8Array(24);
   const jpeg = field.image && format === "jpg" ? jpegHeader() : null;
   let dimensions: { width: number; height: number } | null | undefined;
   for (let start = 0; start < size;) {
+    signal?.throwIfAborted();
     const first = start === 0;
     const checkingImage = field.image && dimensions === undefined;
     const limit = checkingImage ? (jpeg ? 65536 : head.length) : 1024 * 1024;
@@ -111,7 +112,7 @@ async function verify(config: BucketConfig, key: string, field: FileField, { siz
 }
 
 /** The browser can replay its PUT. Check and retain only the private snapshot, never a later copy of the writable key. */
-export async function readBack(ctx: ActionCtx, config: BucketConfig, field: FileField, upload: Upload) {
+export async function snapshot(ctx: ActionCtx, config: BucketConfig, field: FileField, upload: Upload) {
   const { headers } = await storage(config, "HEAD", upload.key);
   const etag = headers.get("etag");
   if (!etag || !headers.has("content-length")) return retry();
@@ -120,6 +121,13 @@ export async function readBack(ctx: ActionCtx, config: BucketConfig, field: File
   if (size !== upload.size) return { error: "Berkas yang sampai tidak utuh. Unggah ulang." };
   const copy = await ctx.runMutation(reserveCopy, {});
   await copyObject(config, upload, etag, copy.key);
+  return { copy };
+}
+
+// Registration documents and withdrawal statements do not participate in the works hand-in.
+export async function readBack(ctx: ActionCtx, config: BucketConfig, field: FileField, upload: Upload) {
+  const { copy, error } = await snapshot(ctx, config, field, upload);
+  if (!copy) return { error };
   const result = await verify(config, copy.key, field, upload);
   return result.error ? result : { ...result, copy };
 }

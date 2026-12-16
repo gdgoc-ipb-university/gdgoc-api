@@ -1,10 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { t } from "elysia";
-import { leagueSubmissions, leagueSubmissionVersions, leagueTeams, leagueUploads, leagueParticipants, memberProfiles } from "../../db/schema";
+import { leagueSubmissions, leagueSubmissionVersions, leagueTeams, leagueUploads, leagueParticipants, memberProfiles, type LeagueHandoff } from "../../db/schema";
 import { mutation, query, type QueryCtx } from "../../functions";
 import { unique } from "../../db/unique";
 import { participantAccess, requirePermission } from "../access/permissions";
 import { myTeam } from "./manage";
+import { checkingWork } from "./objects";
 import { documentsOf } from "./mine";
 import { membersOf, membershipOf, notifyTeam } from "./teams";
 import { fail, writer, isRegistered } from "./writer";
@@ -87,34 +89,70 @@ export const current = query({
       draft: legacy ? worksOf(await uploadsOf(ctx, [legacy]), team.id, team.track, legacy) : null, final,
       // Handed in more than once: the team reads "terakhir diubah", never a version number.
       changed: versions.length > 1,
+      verification: team.handoff ? { submittedAt: team.handoff.submittedAt, error: team.handoff.error ?? null } : null,
     };
   },
 });
 
+const receiptOf = (row: Pick<Version, "version" | "receipt" | "submittedAt">) => ({ version: row.version, receipt: row.receipt, submittedAt: row.submittedAt });
+type Answer = ReturnType<typeof receiptOf> | { pending: true; submittedAt: number; receipt?: never; version?: never };
+
+async function publish(ctx: QueryCtx, teamId: string, form: LeagueHandoff) {
+  const version = {
+    teamId, season: leagueSeason, track: form.track, version: form.base + 1, draftRevision: 0, receipt: newReceipt(),
+    links: form.links, files: form.files, submittedAt: form.submittedAt, submittedBy: form.submittedBy, guidebookAccepted: form.guidebookAccepted,
+  };
+  await ctx.db.insert(leagueSubmissionVersions).values(version);
+  await ctx.db.update(leagueTeams).set({ handoff: null, submittedAt: form.submittedAt, updatedAt: Date.now() }).where(eq(leagueTeams.id, teamId));
+  await notifyTeam(ctx, teamId, ["leagueSubmissions.current"]);
+  return receiptOf(version);
+}
+
+// Runs in the same serializable transaction as the file verdict. Two last checks racing must
+// see one another on retry; the winner consumes the intent and publishes exactly one receipt.
+export async function finishHandoff(ctx: QueryCtx, teamId: string, uploadId: string) {
+  const [team] = await ctx.db.select().from(leagueTeams).where(eq(leagueTeams.id, teamId));
+  const form = team?.handoff;
+  if (!form || form.error || !form.files.some((item) => item.uploadId === uploadId)) return;
+  const uploads = await uploadsOf(ctx, [form]);
+  const rows = form.files.map((item) => uploads.get(item.uploadId));
+  const bad = rows.find((row) => row?.status === "rejected");
+  let error = bad ? `${bad.name}: ${bad.error ?? "Berkas ditolak."}` : null;
+  if (!error && rows.some((row) => row?.status === "pending")) return;
+  const works = worksOf(uploads, teamId, form.track, form);
+  const same = duplicateFiles(works.files)[0];
+  if (same) error = duplicateProblem(form.track, same);
+  if (!error && works.files.length !== form.files.length) error = "Berkas yang dikumpulkan tidak ditemukan.";
+  if (!error && (team.withdrawnAt || team.track !== form.track || team.captainId !== form.submittedBy)) error = "Data tim berubah saat berkas diperiksa.";
+  if (!error) {
+    const [latest] = await versionsOf(ctx, teamId);
+    if ((latest?.version ?? 0) !== form.base) error = "Karya timmu sudah berubah.";
+  }
+  if (error) {
+    await ctx.db.update(leagueTeams).set({ handoff: { ...form, error } }).where(eq(leagueTeams.id, teamId));
+    await notifyTeam(ctx, teamId, ["leagueSubmissions.current"]);
+  } else await publish(ctx, teamId, form);
+}
+
 /**
- * "Kumpulkan" and "Simpan perubahan" (PRD 8.6): replaces the team's whole submission with what the form holds, in one
- * transaction, so what is handed in is never partly changed. `links` are the form's addresses and `files` one stored
- * upload per file item; `base` is the submission the form was opened on (0 before the first), so a save from a second
- * device is refused instead of overwriting. It checks the captain, the registration, the window on the server's clock,
- * every member's registration documents (#520), each link, that each upload is the team's own stored file for that item,
- * that every required item is there and that no two items hold the very same file; a refusal names the item. A retry
- * that holds exactly what is handed in returns that receipt and writes nothing, also after the deadline. Each save is
- * recorded with its own receipt number for staff; the team sees the latest.
+ * Freeze the complete form at HTTP arrival. A signed PUT grant alone never counts. If any private snapshot
+ * still needs verification, only the final successful verdict can replace the previous version. Identical
+ * retries return the existing acknowledgement or receipt, including after close.
  */
 export const save = mutation({
   args: t.Object({ base: t.Number(), links: t.Array(t.Object({ field: t.String(), url: t.String() })), files: t.Array(t.Object({ field: t.String(), uploadId: t.String() })), accepted: t.Boolean() }),
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<Answer> => {
     const mine = await myTeam(ctx);
     const track = mine.team.track;
     const versions = await versionsOf(ctx, mine.team.id);
     const latest = versions[0];
-    const receiptOf = (row: Pick<typeof leagueSubmissionVersions.$inferSelect, "version" | "receipt" | "submittedAt">) => ({ version: row.version, receipt: row.receipt, submittedAt: row.submittedAt });
     // What the form holds, as far as it is valid: the problems are named below, once the caller is known to be the captain.
     const uploads = await uploadsOf(ctx, latest ? [args, latest] : [args]);
     const errors: Record<string, string> = {};
     const links = [];
     const files = [];
     let stray: string | null = null;
+    let checking = false;
     for (const field of leagueWorks[track]) {
       if (field.kind === "link") {
         const typed = args.links.find((item) => item.field === field.key)?.url ?? "";
@@ -125,34 +163,39 @@ export const save = mutation({
       }
       const item = args.files.find((entry) => entry.field === field.key);
       const upload = item && uploads.get(item.uploadId);
-      if (upload && upload.teamId === mine.team.id && upload.field === field.key && upload.status === "stored") files.push({ field: field.key, uploadId: upload.id });
-      else if (item) stray ??= field.label;
+      if (upload && upload.teamId === mine.team.id && upload.field === field.key &&
+          (upload.status === "stored" || checkingWork(upload)) && (upload.checkedAt ?? upload.createdAt) <= ctx.receivedAt) {
+        files.push({ field: field.key, uploadId: upload.id });
+        if (upload.status === "pending") checking = true;
+      } else if (item) stray ??= field.label;
     }
     const works = worksOf(uploads, mine.team.id, track, { links, files });
-    const clean = !Object.keys(errors).length && !stray;
-    if (clean && latest && mine.team.captainId === mine.user.id && sameWorks(works, worksOf(uploads, mine.team.id, latest.track, latest))) return receiptOf(latest);
+    const clean = !Object.keys(errors).length && args.files.length === files.length;
+    const pending = mine.team.handoff;
+    if (clean && pending && !pending.error && args.accepted && pending.submittedBy === mine.user.id && pending.base === args.base &&
+        isDeepStrictEqual(pending.files, files) && isDeepStrictEqual(pending.links, links)) return { pending: true, submittedAt: pending.submittedAt };
+    if (!checking && clean && latest && mine.team.captainId === mine.user.id && sameWorks(works, worksOf(uploads, mine.team.id, latest.track, latest))) return receiptOf(latest);
     const { user, team } = await writer(ctx);
+    if (pending && !pending.error) fail("CONFLICT", "Berkas timmu sedang diperiksa. Tunggu hasilnya sebelum mengubah karya.");
     if (args.base !== (latest?.version ?? 0)) fail("CONFLICT", "Karya timmu diubah dari perangkat lain; muat ulang halaman ini, lalu ubah lagi.");
     if (Object.keys(errors).length) fail("VALIDATION", "Periksa tautan yang ditandai, lalu simpan lagi.", errors);
     if (stray) fail("VALIDATION", `Berkas ${stray} tidak ditemukan. Unggah ulang berkasnya.`);
+    if (args.files.length !== files.length) fail("VALIDATION", "Pilih satu berkas untuk tiap butir.");
     if (!args.accepted) fail("VALIDATION", "Centang pernyataan di atas tombolnya.");
     const members = await membersOf(ctx, team.id);
     const documents = await documentsOf(ctx, team.id, members);
     if (!documents.submitted) fail("DOCUMENTS", documentsFirst(documents.missing));
-    const missing = missingWorks(track, works);
+    const missing = missingWorks(track, { links, files });
     if (missing.length) fail("INCOMPLETE", `Belum lengkap: ${missing.join(", ")}.`);
     const same = duplicateFiles(works.files)[0];
     if (same) fail("DUPLICATE", duplicateProblem(track, same));
     const submittedAt = ctx.receivedAt;
     if (versions.filter((row) => row.submittedAt > submittedAt - submissionLimits.windowMs).length >= submissionLimits.submitsPerHour) fail("RATE_LIMITED", "Timmu terlalu sering menyimpan karya. Coba lagi sebentar lagi.");
-    const version = {
-      teamId: team.id, season: leagueSeason, track, version: (latest?.version ?? 0) + 1, draftRevision: 0, receipt: newReceipt(),
-      links, files, submittedAt, submittedBy: user.id, guidebookAccepted: guidebookFor(team.track) !== null,
-    };
-    await ctx.db.insert(leagueSubmissionVersions).values(version);
-    await ctx.db.update(leagueTeams).set({ submittedAt, updatedAt: Date.now() }).where(eq(leagueTeams.id, team.id));
+    const form = { links, files, base: args.base, track, submittedAt, submittedBy: user.id, guidebookAccepted: guidebookFor(track) !== null };
+    if (!checking) return publish(ctx, team.id, form);
+    await ctx.db.update(leagueTeams).set({ handoff: form }).where(eq(leagueTeams.id, team.id));
     await notifyTeam(ctx, team.id, ["leagueSubmissions.current"]);
-    return receiptOf(version);
+    return { pending: true, submittedAt };
   },
 });
 

@@ -29,9 +29,14 @@ export type LeagueRegistrationLock = {
 };
 export type LeagueWorkLinks = { field: string; url: string }[];
 export type LeagueWorkFiles = { field: string; uploadId: string }[];
+export type LeagueHandoff = {
+  links: LeagueWorkLinks; files: LeagueWorkFiles; base: number; track: typeof leagueTracks[number];
+  submittedBy: string; submittedAt: number; guidebookAccepted: boolean; error?: string;
+};
 
 export const leagueTeams = pgTable("league_teams", {
   ...system("leagueTeams"),
+  handoff: jsonObject().$type<LeagueHandoff>(),
   season: text().notNull(),
   name: text().notNull(),
   track: text({ enum: leagueTracks }).notNull(),

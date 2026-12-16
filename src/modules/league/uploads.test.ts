@@ -5,12 +5,12 @@ import { leagueSeason, type LeagueTrack } from "../../../packages/shared/src/lib
 import { sha256Hex } from "../../../packages/shared/src/lib/s3-sign";
 import type { ApiTest as Test } from "../../../test/api";
 import { serve } from "../../routes";
-import { leagueTeamMembers, leagueTeams, leaguePayments, leagueUploads, leagueSubmissions, leagueSubmissionVersions } from "../../db/schema";
+import { leagueDocuments, leagueTeamMembers, leagueTeams, leaguePayments, leagueUploads, leagueSubmissions, leagueSubmissionVersions } from "../../db/schema";
 import { fileTests, code, pdf, png, put, objectKey, purgeAll } from "./files.testing";
 import { uploadDownload } from "./downloads";
-import { current } from "./submissions";
-import { account } from "./teams.testing";
-import { request, confirm } from "./uploads";
+import { current, save } from "./submissions";
+import { account, type Account } from "./teams.testing";
+import { request, confirm, verifyUpload } from "./uploads";
 
 const { setup, store } = fileTests("2026-12-22T10:00:00+07:00");
 
@@ -28,6 +28,19 @@ async function team(t: Test, track: LeagueTrack = "software", paid = true) {
 }
 
 const proposal = (size = 2048) => ({ field: "proposal", name: "SoftDev_Tim_Kapten_Proposal.pdf", type: "application/pdf", size });
+
+async function check(t: Test, uploadId: string, lastAttempt = false) {
+  const job = (await t.sent("leagueUploads.verify")).find((item) => item.uploadId === uploadId);
+  if (!job) throw Error("Missing verification");
+  await verifyUpload({ ...t.deps, signal: new AbortController().signal, lastAttempt }, job);
+}
+
+async function confirmed(t: Test, captain: Account, uploadId: string) {
+  const result = await captain.action(confirm, { uploadId });
+  if (!result.checking) return result;
+  await check(t, uploadId);
+  return captain.action(confirm, { uploadId });
+}
 
 describe("Tech League submission files", () => {
   it("signs a five-minute upload without the judging code, for one type and one size", async () => {
@@ -124,7 +137,15 @@ describe("Tech League submission files", () => {
     const reads: string[] = [];
     store().onRequest = (req) => { reads.push(req.method); };
     const [one, two, other] = await Promise.all([captain.action(confirm, args), captain.action(confirm, args), code(mate.action(confirm, args))]);
-    expect([one, two, other]).toEqual([stored, stored, "NOT_FOUND"]);
+    expect(one).toMatchObject({ checking: true, file: { uploadId: first.uploadId } });
+    expect(two).toEqual(one);
+    expect(other).toBe("NOT_FOUND");
+    expect(await code(mate.action(uploadDownload, args))).toBe("NOT_FOUND");
+    expect(await captain.action(confirm, args)).toEqual(one);
+    expect(await t.sent("leagueUploads.verify")).toHaveLength(1);
+    expect(reads).toEqual(["HEAD", "PUT"]);
+    await check(t, first.uploadId);
+    expect(await captain.action(confirm, args)).toEqual(stored);
     expect(reads).toEqual(["HEAD", "PUT", "GET"]);
     delete store().onRequest;
     await put(first.url, new Uint8Array(bytes.length));
@@ -152,7 +173,7 @@ describe("Tech League submission files", () => {
     const upload = async (args: { field: string; name: string; type: string; size: number }, bytes: Uint8Array) => {
       const { url, uploadId } = await captain.action(request, args);
       await put(url, bytes, args.type);
-      return [(await captain.action(confirm, { uploadId })).error, (await t.run((db) => db.select().from(leagueUploads).where(eq(leagueUploads.id, uploadId)).then(([row]) => row)))!.status];
+      return [(await confirmed(t, captain, uploadId)).error, (await t.run((db) => db.select().from(leagueUploads).where(eq(leagueUploads.id, uploadId)).then(([row]) => row)))!.status];
     };
     const rejected = (problem: RegExp) => [expect.stringMatching(problem), "rejected"];
     const zip = new Uint8Array(2048); zip.set([0x50, 0x4b, 0x03, 0x04]);
@@ -180,7 +201,7 @@ describe("Tech League submission files", () => {
       reads.push([key, req.headers.get("range")]);
       bucket.objects.get(objectKey(url))!.body.fill(0);
     };
-    const { file } = await captain.action(confirm, { uploadId });
+    const { file } = await confirmed(t, captain, uploadId);
     expect(file?.sha256).toBe(await sha256Hex(bytes));
     await purgeAll(t, bucket);
     const verified = [...bucket.objects.keys()][0];
@@ -198,7 +219,7 @@ describe("Tech League submission files", () => {
     bucket.onRequest = (req) => {
       if (req.method === "PUT") bucket.objects.get(objectKey(url))!.body[100]++;
     };
-    const finish = () => code(captain.action(confirm, { uploadId }));
+    const finish = () => code(confirmed(t, captain, uploadId));
     expect(await finish()).toBe("RETRY");
     bucket.onRequest = (req) => req.method === "PUT" ? new Response("<Error><Code>SlowDown</Code></Error>") : undefined;
     expect(await finish()).toBe("RETRY");
@@ -220,7 +241,7 @@ describe("Tech League submission files", () => {
     const poster = async (bytes: Uint8Array<ArrayBuffer>, type: string) => {
       const { uploadId, url } = await captain.action(request, { field: "poster", name: "poster", type, size: bytes.length });
       await put(url, bytes, type);
-      return captain.action(confirm, { uploadId });
+      return confirmed(t, captain, uploadId);
     };
     expect((await poster(png(800, 1000, 512 * 1024), "image/png")).error).toContain("800 × 1000");
     expect(reads).toEqual(["bytes=0-23"]);
@@ -230,6 +251,20 @@ describe("Tech League submission files", () => {
     expect((await poster(jpeg, "image/jpeg")).file?.sha256).toBe(await sha256Hex(jpeg));
     jpeg[65538] = 0;
     expect((await poster(jpeg, "image/jpeg")).error).toContain("1080 × 1280");
+  });
+
+  it("turns an exhausted storage failure into a visible refusal and purges the snapshot", async () => {
+    const t = await setup();
+    const { captain } = await team(t);
+    const { uploadId, url } = await captain.action(request, proposal());
+    await put(url, pdf());
+    await captain.action(confirm, { uploadId });
+    store().onRequest = (req) => req.method === "GET" ? new Response(null, { status: 503 }) : undefined;
+    expect(await code(check(t, uploadId))).toBe("RETRY");
+    await check(t, uploadId, true);
+    expect((await captain.action(confirm, { uploadId })).error).toContain("Hubungi panitia");
+    await purgeAll(t, store());
+    expect(store().objects.size).toBe(0);
   });
 
   it("opens a legacy coded key through a temporary team copy, leaving the original available to staff", async () => {
@@ -247,6 +282,94 @@ describe("Tech League submission files", () => {
     expect([...store().objects.keys()]).toEqual([key]);
     const staff = await account(t, "owner@example.com");
     expect(objectKey(await staff.action(uploadDownload, args))).toBe(key);
+  });
+
+  const last = Date.parse("2027-01-06T23:59:59.999+07:00");
+  async function ready() {
+    const t = await setup();
+    const { captain, mate, teamId } = await team(t);
+    for (const { id } of [captain, mate]) for (const kind of ["pelajar", "instagram", "twibbon"]) {
+      await t.run((db) => db.insert(leagueDocuments).values({ teamId, ownerId: id, kind, season: leagueSeason,
+        format: "jpg", key: `${id}/${kind}`, name: kind, type: "image/jpeg", size: 2048, status: "stored", review: "waiting", createdBy: id, createdAt: Date.now() }));
+    }
+    const send = async (field: string, bytes: Uint8Array) => {
+      const type = field === "poster" ? "image/png" : "application/pdf";
+      const { uploadId, url } = await captain.action(request, { field, name: field, type, size: bytes.length });
+      await put(url, bytes, type);
+      return { field, uploadId };
+    };
+    const files = [await send("proposal", pdf()), await send("poster", png(1080, 1350)), await send("orisinalitas", pdf(1000))];
+    const links = [{ field: "repositori", url: "https://github.com/test/test" }, { field: "video", url: "https://youtu.be/demo" }, { field: "aplikasi", url: "https://example.org/" }];
+    return { t, captain, mate, send, form: { base: 0, accepted: true, links, files } };
+  }
+
+  it("freezes the complete explicit last-millisecond form and publishes once after delayed concurrent checks", async () => {
+    const { t, captain, mate, form } = await ready();
+    setSystemTime(last);
+    await expect(captain.mutation(save, form)).rejects.toMatchObject({ code: "VALIDATION" });
+    for (const { uploadId } of form.files) await captain.action(confirm, { uploadId });
+    await expect(captain.mutation(save, { ...form, accepted: false })).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(mate.mutation(save, form)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const extra = { field: "proposal", uploadId: "missing" };
+    expect(await code(captain.mutation(save, { ...form, files: [...form.files, extra] }))).toBe("VALIDATION");
+    const post = new Request("http://localhost/leagueSubmissions/save", { method: "POST", headers: { origin: t.config.siteUrl } });
+    const submit = serve({ ...t.deps, identityOf: async () => {
+      setSystemTime(last + 1);
+      return { subject: captain.id };
+    } }, save);
+    const answer = await submit({ request: post, body: form });
+    expect(answer).toEqual({ pending: true, submittedAt: last });
+    const changed = { ...form, links: form.links.slice(1) };
+    expect(await captain.mutation(save, form)).toEqual(answer);
+    expect(await code(captain.mutation(save, changed))).toBe("CLOSED");
+    expect(await mate.query(current, {})).toMatchObject({ verification: { submittedAt: last, error: null }, final: null });
+    setSystemTime(last + 3_700_000);
+    await purgeAll(t, store());
+    await check(t, form.files[0].uploadId);
+    expect((await captain.query(current, {}))?.final).toBeNull();
+    await Promise.all(form.files.slice(1).map(({ uploadId }) => check(t, uploadId)));
+    await check(t, form.files[1].uploadId);
+    const view = await mate.query(current, {});
+    expect(view).toMatchObject({ verification: null, final: { version: 1, submittedAt: last, receipt: expect.any(String) } });
+    expect(view?.final?.files.map((file) => file.uploadedAt)).toEqual([last, last, last]);
+    expect(await t.run((db) => db.select().from(leagueSubmissionVersions))).toHaveLength(1);
+  });
+
+  it("holds the selected files fixed and refuses a duplicate discovered only by the worker", async () => {
+    const { t, captain, form, send } = await ready();
+    form.files[2] = await send("orisinalitas", pdf());
+    for (const { uploadId } of form.files) await captain.action(confirm, { uploadId });
+    await captain.mutation(save, form);
+    expect(await code(captain.mutation(save, { ...form, links: form.links.slice(1) }))).toBe("CONFLICT");
+    for (const { uploadId } of form.files) await check(t, uploadId);
+    expect(await captain.query(current, {})).toMatchObject({ verification: { error: expect.stringContaining("sama persis") }, final: null });
+  });
+
+  it("does not turn an on-time confirmation into a late hand-in", async () => {
+    const { t, captain, form } = await ready();
+    setSystemTime(last);
+    for (const { uploadId } of form.files) await captain.action(confirm, { uploadId });
+    setSystemTime(last + 1);
+    expect(await code(captain.mutation(save, form))).toBe("CLOSED");
+    for (const { uploadId } of form.files) await check(t, uploadId);
+    expect(await captain.query(current, {})).toMatchObject({ verification: null, final: null });
+  });
+
+  it.each([false, true])("reports a rejected pending form without changing the earlier receipt (previous: %s)", async (previous) => {
+    const { t, captain, mate, form, send } = await ready();
+    for (const { uploadId } of form.files) await confirmed(t, captain, uploadId);
+    const original = previous ? await captain.mutation(save, form) : null;
+    const bad = await send("poster", png(800, 1000));
+    setSystemTime(last);
+    await captain.action(confirm, { uploadId: bad.uploadId });
+    const files = form.files.map((f) => f.field === "poster" ? bad : f);
+    await captain.mutation(save, { ...form, base: previous ? 1 : 0, files });
+    setSystemTime(last + 1);
+    await check(t, bad.uploadId);
+    const view = await mate.query(current, {});
+    expect(view?.verification?.error).toContain("800 × 1000");
+    expect(view?.final?.receipt ?? null).toBe(original?.receipt ?? null);
+    expect(await code(captain.mutation(save, { ...form, files }))).toBe("CLOSED");
   });
 
   it("limits how many upload addresses a team gets in an hour", async () => {
