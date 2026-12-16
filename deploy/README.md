@@ -113,7 +113,8 @@ and one-off job worker without crons. It measures origin and R2, not Cloudflare 
    start in the first half, 1,000 in the next 25 minutes and 600 in the last five. At most 64 teams
    run concurrently. Only this API has the synthetic closing time. No external accounts or payments.
 5. Save the JSON report: attempts, receipts, errors by phase/status, p50/p95/p99 and maxima for
-   request, PUT, confirm, save, start lag and successful team-to-receipt times (ms). Every two seconds
+   request, PUT, confirm, save, pending verification, start lag and successful team-to-receipt times
+   (ms). Pending saves wait for an actual receipt for up to ten minutes. Every two seconds
    it samples API RSS (MiB), CPU (% of one core), database transactions and block reads per second,
    active backends and lock waiters. Nonzero exit means failure, interruption or missing receipts.
 6. Use SIGINT or SIGTERM once to stop, then allow cleanup. Verify the empty-bucket and dropped-DB

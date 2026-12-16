@@ -4,7 +4,7 @@ import type { Db } from "../db/client";
 import { write } from "../db/write";
 import { claimAlert } from "../incidents";
 
-/** Tells the incident channel a job failed its last try. Never throws: the job's own failure is what matters. */
+/** Report exhausted attempts, or an overdue queue (zero attempts). Never mask the job's own error. */
 export type JobAlert = (name: string, error: unknown, attempts: number) => Promise<void>;
 
 /**
@@ -14,7 +14,8 @@ export type JobAlert = (name: string, error: unknown, attempts: number) => Promi
 export function jobAlerts(db: Db, config: Pick<Config, "incidentWebhookUrl" | "apiUrl">, fetcher: typeof fetch = fetch): JobAlert {
   return async (name, error, attempts) => {
     const message = thrownError(error);
-    console.error(`Job ${name} failed after ${attempts} ${attempts === 1 ? "try" : "tries"}: ${message}`);
+    const status = attempts ? `failed after ${attempts} ${attempts === 1 ? "try" : "tries"}` : "overdue";
+    console.error(`Job ${name} ${status}: ${message}`);
     const webhookUrl = config.incidentWebhookUrl;
     if (!webhookUrl) return;
     try {
@@ -23,7 +24,7 @@ export function jobAlerts(db: Db, config: Pick<Config, "incidentWebhookUrl" | "a
       if (!claim.post) return;
       const lines = [
         `**Job alert** from the worker · ${hostOf(config.apiUrl)}`,
-        `Job: \`${scrub(name, 80)}\`, failed after ${attempts} ${attempts === 1 ? "try" : "tries"}`,
+        `Job: \`${scrub(name, 80)}\`, ${status}`,
         `Time: ${wibTime(at)}`,
         `Error: ${message || "(none)"}`,
       ];

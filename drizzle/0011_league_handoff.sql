@@ -1,0 +1,1 @@
+ALTER TABLE "league_teams" ADD COLUMN "handoff" jsonb;

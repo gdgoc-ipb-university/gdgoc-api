@@ -136,7 +136,9 @@ Staff use `/leagueStaff` for the team list, totals and export. Only `league.mana
 through `/league/importRegistrations`, which looks up the current captains again.
 
 For submitted works, the captain gets a signed PUT from `/leagueUploads/request` and calls
-`/leagueUploads/confirm` after the upload. The API verifies the bytes and records the hash. The work
+`/leagueUploads/confirm` after the upload. The API protects a private snapshot and queues its
+verification in pg-boss. `checking: true` identifies a received file, not a verified download.
+Repeating confirmation returns the current verdict. The worker records the hash or rejection. The work
 remains unsubmitted until the captain saves it. The existing audited download serves the team and staff. The captain submits the whole form to `/leagueSubmissions/save`
 with the version that was open. Identical retries return the same receipt.
 Each request, confirmation and save has its own server timestamp at the HTTP handler, after the
@@ -147,6 +149,27 @@ The file's upload time records confirmation arrival, not the end of verification
 from the same captain share the in-flight operation. Pass one optional `requestId` per file selection
 to renew an expired PUT or recover a lost response without claiming another upload. Only the same
 captain, team and file metadata may reuse it, and never after verification starts or near cleanup.
+
+A complete, accepted save can name checking files, never an unconfirmed grant. In that case
+`pending: true` acknowledges arrival without a receipt. The team sees `verification.submittedAt`
+and any `verification.error` on `current`. The latest on-time form **that passes** wins.
+The team keeps earlier pending forms in descending HTTP arrival order until a newer form passes.
+An unresolved newer form blocks older receipts. If C fails, check B, then A. The first passing
+form earns one receipt at its own arrival time, never the replacement's or the worker's time.
+If none pass, the existing receipt (if any) stands. No edit after close can enter the chain.
+
+The newest refusal remains visible while an earlier attempt is checked (`verification.refused`)
+and after it settles (`verification.error`). The captain can resume from `verification.form`:
+the latest attempted links and same-team files, excluding refused files. Unfinished checks are
+explicitly marked. Older attempts and private storage keys are never returned.
+
+Only a content verdict can reject a file. A worker crash, timeout, missing storage configuration
+or failed read leaves the snapshot private and checking. Each job has a two-minute lease.
+Every minute `leagueUploads.reconcile` requeues up to 500 checks without a created, active or
+retrying job. It also queues `leagueSubmissions.finish` for up to 500 teams with a pending
+hand-in whose files are settled but the receipt decision is missing. That job always rereads the
+current chain. The incident channel reports both overdue files and overdue settled hand-ins,
+even with a live job, after `LEAGUE_VERIFICATION_ALERT_MINUTES` (default 5). Pausing crons pauses recovery.
 
 Registration documents use `/leagueDocuments`. Reviewers accept them or ask for a replacement with a reason.
 Statements for withdrawals and removals use `/leagueWithdrawals`. Each staff queue has its own review

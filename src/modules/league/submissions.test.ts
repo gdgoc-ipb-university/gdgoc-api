@@ -74,10 +74,11 @@ describe("Tech League submissions", () => {
   it("follows the window on the server's clock: from 21 December to 23.59 WIB on 6 January", async () => {
     const t = await setup();
     const { captain, teamId } = await team(t);
-    const form = await formOf(t, teamId, captain.id);
+    const early = await formOf(t, teamId, captain.id);
     at("2026-12-20T23:59:59+07:00");
-    await expect(captain.mutation(save, form)).rejects.toMatchObject({ code: "CLOSED", message: expect.stringMatching(/dibuka/) });
+    await expect(captain.mutation(save, early)).rejects.toMatchObject({ code: "CLOSED", message: expect.stringMatching(/dibuka/) });
     at("2026-12-21T00:00:00+07:00");
+    const form = await formOf(t, teamId, captain.id);
     expect(await captain.mutation(save, form)).toMatchObject({ version: 1 });
     at("2027-01-06T23:59:59+07:00");
     const last = { ...form, base: 1, links: [...softwareLinks.slice(0, 2), { field: "video", url: "https://youtu.be/akhir" }] };
@@ -113,8 +114,8 @@ describe("Tech League submissions", () => {
     for (const value of ["1", "TRUE", "yes"]) expect(testConfig({ LEAGUE_SUBMISSIONS_OPEN: value }).leagueSubmissionsOpen).toBe(false);
     const t = await setup({ LEAGUE_SUBMISSIONS_OPEN: "true" });
     const { captain, teamId } = await team(t);
-    const form = await formOf(t, teamId, captain.id);
     at("2026-12-06T10:00:00+07:00");
+    const form = await formOf(t, teamId, captain.id);
     expect(await code(captain.mutation(save, form))).toBe("OK");
     expect((await captain.query(current, {}))!.early).toBe(true);
     expect((await captain.query(mine, {}))).toMatchObject({ submissionsOpenEarly: true });

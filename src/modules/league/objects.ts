@@ -5,6 +5,11 @@ import { fail } from "./writer";
 
 const purge = "leagueDocuments.purge";
 
+/** Only a stamped private snapshot is awaiting verification. A grant or legacy pending row isn't a file. */
+export function checkingWork(upload: { status: string; key: string; checkedAt: number | null }) {
+  return upload.status === "pending" && upload.checkedAt !== null && upload.key.startsWith("league/verified/");
+}
+
 // The browser only writes incoming objects. Purge after its five-minute grant expires, even if it never confirms
 // or replays the PUT. A legacy download copy also lives only long enough for its signed GET.
 export async function temporaryKey(ctx: MutationCtx, scope: "incoming" | "download") {
