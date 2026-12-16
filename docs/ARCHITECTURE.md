@@ -143,6 +143,10 @@ Each request, confirmation and save has its own server timestamp at the HTTP han
 complete body arrives but before session lookup. The submission window uses that timestamp through
 storage work and transaction retries. A save received at the last millisecond counts and its receipt
 shows that time. An upload started on time does not extend the deadline for confirmation or saving.
+The file's upload time records confirmation arrival, not the end of verification. Concurrent confirms
+from the same captain share the in-flight operation. Pass one optional `requestId` per file selection
+to renew an expired PUT or recover a lost response without claiming another upload. Only the same
+captain, team and file metadata may reuse it, and never after verification starts or near cleanup.
 
 Registration documents use `/leagueDocuments`. Reviewers accept them or ask for a replacement with a reason.
 Statements for withdrawals and removals use `/leagueWithdrawals`. Each staff queue has its own review
