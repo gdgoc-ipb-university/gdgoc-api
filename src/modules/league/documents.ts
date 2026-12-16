@@ -9,7 +9,7 @@ import { profileName } from "./file-context";
 import { myTeam } from "./manage";
 import { documentsOf, storedDocuments } from "./mine";
 import { membersOf, membershipOf, notifyTeam, notify } from "./teams";
-import { readBack } from "./uploads";
+import { readBack } from "./verification";
 import { copyArg, keepCopy, temporaryKey } from "./objects";
 import { fail, isRegistered } from "./writer";
 import { documentKind, documentLimits, documentsClosed, documentsWindow, leagueDocuments } from "../../../packages/shared/src/lib/league-document";

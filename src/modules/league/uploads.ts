@@ -1,16 +1,16 @@
 import { and, count, eq, gt } from "drizzle-orm";
 import { t } from "elysia";
 import { leagueUploads } from "../../db/schema/league";
-import { action, mutation, query, type ActionCtx } from "../../functions";
-import { copyArg, keepCopy, putPrivate, reserveCopy, temporaryKey } from "./objects";
+import { action, mutation, query } from "../../functions";
+import { copyArg, keepCopy, temporaryKey } from "./objects";
+import { readBack } from "./verification";
 import { myTeam } from "./manage";
 import { fail, requireSubmissionWindow, writer } from "./writer";
 import {
-  fileFormats, fileProblem, formatOf, imageProblem, matchesFormat, signedUrlSeconds, submissionLimits, workField, type FileField, type FileFormat,
+  fileFormats, fileProblem, formatOf, signedUrlSeconds, submissionLimits, workField, type FileFormat,
 } from "../../../packages/shared/src/lib/league-submission";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
-import { imageFacts } from "../../../packages/shared/src/lib/profile-photo";
-import { presign, sha256Hex, type BucketConfig } from "../../../packages/shared/src/lib/s3-sign";
+import { presign } from "../../../packages/shared/src/lib/s3-sign";
 
 const notReady = "Unggahan berkas belum siap. Tautan tetap bisa disimpan; coba unggah lagi nanti.";
 
@@ -73,30 +73,6 @@ export const pending = query({
     return { key: upload.key, field: upload.field, format: upload.format as FileFormat, size: upload.size, status: upload.status, track: team.track, file: upload.status === "stored" ? storedFile(upload) : undefined };
   },
 });
-
-/**
- * Reads an uploaded object back once and checks it against what was declared: its size, its first bytes for its
- * format, and a picture's pixel size where the field asks one. Returns the size and SHA-256 the server saw, or why the
- * file is refused. The registration documents (leagueDocuments.ts) pass through here too.
- */
-export async function readBack(ctx: ActionCtx, config: BucketConfig, field: FileField, upload: { key: string; format: FileFormat; size: number }) {
-  let response: Response;
-  try { response = await fetch(await presign(config, { method: "GET", key: upload.key, expiresIn: 60, now: Date.now() })); } catch { fail("RETRY", "Penyimpanan berkas tidak menjawab. Coba lagi."); }
-  if (response.status === 404) fail("RETRY", "Berkasmu belum sampai. Unggah ulang.");
-  if (!response.ok) fail("RETRY", `Penyimpanan berkas menjawab ${response.status}. Coba lagi.`);
-  const tooLarge = `${field.label} melebihi batas ukurannya.`;
-  if (Number(response.headers.get("content-length") ?? 0) > field.maxBytes) { await response.body?.cancel(); return { error: tooLarge }; }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.length > field.maxBytes) return { error: tooLarge };
-  if (bytes.length !== upload.size) return { error: "Berkas yang sampai tidak utuh. Unggah ulang." };
-  if (!matchesFormat(upload.format, bytes)) return { error: `Isi berkas ini bukan ${fileFormats[upload.format].label}. Simpan ulang dalam format itu, lalu unggah lagi.` };
-  const picture = imageProblem(field, field.image ? imageFacts(bytes) : null);
-  if (picture) return { error: picture };
-  // Never copy from the writable key after validation: the browser can still replace it.
-  const copy = await ctx.runMutation(reserveCopy, {});
-  await putPrivate(config, copy.key, bytes, fileFormats[upload.format].type);
-  return { size: bytes.length, sha256: await sha256Hex(bytes), copy };
-}
 
 /**
  * After the browser has uploaded: reads the object back (`readBack`), and accepts it only if its size is the one

@@ -151,6 +151,15 @@ inside the transaction. Browser PUTs write only to temporary objects. The API sa
 under a new private key; reusing a PUT cannot change accepted files. The worker deletes superseded files,
 temporary objects and abandoned verification copies through `leagueDocuments.purge`.
 
+The API checks the declared length with HEAD and conditionally copies the incoming ETag to a new
+private key using R2 CopyObject. It verifies that snapshot, not the replayable PUT target. The
+[R2 checksum table](https://developers.cloudflare.com/r2/api/s3/api/#checksum-types) lists SHA-256
+as composite only, not a full-object digest for HEAD. The API therefore hashes the snapshot once
+in sequential GET ranges of at most 1 MiB. For poster dimensions it reads the PNG header (24 bytes)
+or JPEG markers (64 KiB ranges until the frame), reusing those bytes for the hash. Per verification:
+one range in flight, 24 header bytes, up to 10 JPEG marker bytes and constant hash state, excluding
+transport overhead. Copy responses are checked separately; a 200 with an embedded error is not success.
+
 The browser links Discord through Better Auth. A per-account bucket guards `/api/auth/link-social`, and the
 Discord callback queues `discord.join` after the provider account commits. The worker reads a fresh token through
 Better Auth, verifies the Discord ID and joins the server. `POST /discord/mine` reads that status,

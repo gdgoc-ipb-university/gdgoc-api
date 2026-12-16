@@ -8,6 +8,7 @@ export type FakeBucket = {
   objects: Map<string, { body: Uint8Array<ArrayBuffer>; type: string; modifiedAt?: number }>;
   /** While set, every DELETE answers 500, as an outage would. */
   failDeletes: boolean;
+  onRequest?: (request: Request, key: string) => Response | void;
   stop(): void;
 };
 
@@ -35,7 +36,21 @@ export function fakeBucket(bucket = "test-photos"): FakeBucket {
       }
       if (!url.pathname.startsWith(prefix)) return new Response(null, { status: 403 });
       const key = decodeURIComponent(url.pathname.slice(prefix.length));
+      const override = fake.onRequest?.(request, key);
+      if (override) return override;
       const object = objects.get(key);
+      const etag = (bytes: Uint8Array) => `"${Bun.hash(bytes)}"`;
+      const source = request.headers.get("x-amz-copy-source");
+      if (request.method === "PUT" && source) {
+        const signed = query.get("X-Amz-SignedHeaders")?.split(";");
+        if (!source.startsWith(prefix) || !["x-amz-copy-source", "x-amz-copy-source-if-match", "x-amz-metadata-directive", "content-type"].every((h) => signed?.includes(h))) return new Response(null, { status: 403 });
+        const original = objects.get(decodeURIComponent(source.slice(prefix.length)));
+        if (!original) return new Response(null, { status: 404 });
+        if (request.headers.get("x-amz-copy-source-if-match") !== etag(original.body)) return new Response(null, { status: 412 });
+        const type = request.headers.get("x-amz-metadata-directive") === "REPLACE" ? request.headers.get("content-type")! : original.type;
+        objects.set(key, { body: original.body.slice(), type, modifiedAt: Date.now() });
+        return new Response(`<CopyObjectResult><ETag>${etag(original.body)}</ETag></CopyObjectResult>`);
+      }
       if (request.method === "PUT") {
         objects.set(key, { body: new Uint8Array(await request.arrayBuffer()), type: request.headers.get("content-type") ?? "application/octet-stream", modifiedAt: Date.now() });
         return new Response(null, { status: 200 });
@@ -46,7 +61,17 @@ export function fakeBucket(bucket = "test-photos"): FakeBucket {
         return new Response(null, { status: 204 });
       }
       if (!object) return new Response(null, { status: 404 });
-      return new Response(request.method === "HEAD" ? null : object.body, { headers: { "content-type": object.type, "content-length": String(object.body.length) } });
+      const range = request.headers.get("range")?.match(/^bytes=(\d+)-(\d+)$/);
+      if (request.method === "GET" && range) {
+        const start = Number(range[1]), end = Math.min(Number(range[2]), object.body.length - 1);
+        if (end < start) return new Response(null, { status: 416 });
+        return new Response(object.body.subarray(start, end + 1), { status: 206, headers: {
+          "content-type": object.type, "content-range": `bytes ${start}-${end}/${object.body.length}`,
+        } });
+      }
+      return new Response(request.method === "HEAD" ? null : object.body, { headers: {
+        "content-type": object.type, "content-length": String(object.body.length), etag: etag(object.body),
+      } });
     },
   });
   fake.env = {
