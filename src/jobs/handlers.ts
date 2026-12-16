@@ -11,6 +11,7 @@ import { rebuild as rebuildMemberCounts } from "../modules/members/counts";
 import { purgeDocuments } from "../modules/league/documents";
 import { verifyUpload } from "../modules/league/uploads";
 import { reconcileUploads } from "../modules/league/reconcile-uploads";
+import { settleHandoff } from "../modules/league/submissions";
 import type { JobAlert } from "./alerts";
 import { reconcile } from "../modules/discord/reconcile";
 import { removeRoles } from "../modules/discord/removal";
@@ -39,6 +40,10 @@ export const jobHandlers: Partial<Record<JobName, JobHandler>> = {
   "leagueDocuments.purge": purgeDocuments,
   "leagueUploads.verify": verifyUpload,
   "leagueUploads.reconcile": reconcileUploads,
+  "leagueSubmissions.finish": async (ctx, { teamId }) => {
+    if (typeof teamId !== "string") throw Error("Missing hand-in team");
+    return runMutation(ctx, null, settleHandoff, { teamId });
+  },
   "assignments.purgeFiles": purgeFiles,
   "assignments.cleanupUploads": runUploadCleanup,
   "flags.rebuildBoard": (ctx) => runMutation(ctx, null, rebuildBoard, {}),

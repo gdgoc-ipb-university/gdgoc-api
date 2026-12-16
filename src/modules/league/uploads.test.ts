@@ -7,6 +7,7 @@ import type { ApiTest as Test } from "../../../test/api";
 import { serve } from "../../routes";
 import { runMutation } from "../../functions";
 import { runJob } from "../../jobs/worker";
+import { jobHandlers } from "../../jobs/handlers";
 import { reconcileUploads } from "./reconcile-uploads";
 import { leagueDocuments, leagueTeamMembers, leagueTeams, leaguePayments, leagueUploads, leagueSubmissions, leagueSubmissionVersions } from "../../db/schema";
 import { fileTests, code, pdf, png, put, objectKey, purgeAll } from "./files.testing";
@@ -358,7 +359,7 @@ describe("Tech League submission files", () => {
     };
     const files = [await send("proposal", pdf()), await send("poster", png(1080, 1350)), await send("orisinalitas", pdf(1000))];
     const links = [{ field: "repositori", url: "https://github.com/test/test" }, { field: "video", url: "https://youtu.be/demo" }, { field: "aplikasi", url: "https://example.org/" }];
-    return { t, captain, mate, send, form: { base: 0, accepted: true, links, files } };
+    return { t, captain, mate, teamId, send, form: { base: 0, accepted: true, links, files } };
   }
 
   it("freezes the complete explicit last-millisecond form and publishes once after delayed concurrent checks", async () => {
@@ -417,7 +418,7 @@ describe("Tech League submission files", () => {
     setSystemTime(last);
     expect(await captain.mutation(save, second)).toEqual({ pending: true, submittedAt: last });
     setSystemTime(last + 1);
-    expect(await code(runMutation(t.deps, { subject: captain.id }, save, first, last - 1))).toBe("CONFLICT");
+    expect(await runMutation(t.deps, { subject: captain.id }, save, first, last - 1)).toMatchObject({ pending: true });
     expect(await code(captain.mutation(save, first))).toBe("CLOSED");
     await check(t, bad.uploadId);
     expect((await captain.query(current, {}))?.verification).toMatchObject({ submittedAt: last, error: null });
@@ -426,6 +427,70 @@ describe("Tech League submission files", () => {
     expect(view?.final?.submittedAt).toBe(last);
     expect(view?.final?.files.find((f) => f.field === "poster")?.uploadId).toBe(replacement.uploadId);
     expect(view?.final?.version).toBe(1);
+  });
+
+  it.each([
+    { valid: [true, true, true], order: [2, 1, 0], winner: 2 },
+    { valid: [true, true, false], order: [0, 1, 2], winner: 1 },
+    { valid: [true, false, false], order: [2, 1, 0], winner: 0 },
+    { valid: [true, false, false], order: [0, 2, 1], winner: 0 },
+    { valid: [false, false, false], order: [2, 0, 1], winner: -1 },
+  ])("publishes only the newest passing timely form: %j", async ({ valid, order, winner }) => {
+    const { t, captain, form, send } = await ready();
+    for (const { field, uploadId } of form.files) if (field !== "poster") await confirmed(t, captain, uploadId);
+    const posters: typeof form.files = [];
+    for (const ok of valid) {
+      const item = await send("poster", ok ? png(1080, 1350) : png(800, 1000));
+      await captain.action(confirm, { uploadId: item.uploadId });
+      posters.push(item);
+    }
+    // B finishes authentication after C. All three reached the server by close.
+    setSystemTime(last + 1);
+    for (const i of [0, 2, 1]) {
+      const files = form.files.map((f) => f.field === "poster" ? posters[i] : f);
+      expect(await runMutation(t.deps, { subject: captain.id }, save, { ...form, files }, last - 2 + i)).toMatchObject({ pending: true });
+    }
+    const done = new Set<number>();
+    for (const i of order) {
+      await check(t, posters[i].uploadId);
+      done.add(i);
+      const view = await captain.query(current, {});
+      if (winner >= 0 && valid.every((_, j) => j < winner || done.has(j))) {
+        expect(view?.final).toMatchObject({ version: 1, submittedAt: last - 2 + winner });
+        expect(view?.final?.files.find((f) => f.field === "poster")?.uploadId).toBe(posters[winner].uploadId);
+      } else expect(view?.final).toBeNull();
+      if (done.has(2) && !valid[2] && !done.has(1)) expect(view?.verification?.refused).toContain("800 × 1000");
+    }
+    if (winner !== 2) expect((await captain.query(current, {}))?.verification?.error).toContain("800 × 1000");
+    expect(await t.run((db) => db.select().from(leagueSubmissionVersions))).toHaveLength(winner === -1 ? 0 : 1);
+  });
+
+  it("requeues and alerts on a fully settled hand-in without racing live work or replaying a receipt", async () => {
+    const { t, captain, teamId, form } = await ready();
+    setSystemTime(last);
+    for (const { uploadId } of form.files) await captain.action(confirm, { uploadId });
+    await captain.mutation(save, form);
+    const [team] = await t.run((db) => db.select().from(leagueTeams).where(eq(leagueTeams.id, teamId)));
+    const ctx = { ...t.deps, signal: new AbortController().signal };
+    const alerts: string[] = [];
+    const sweep = () => reconcileUploads({ ...ctx, alert: async (_, error) => { alerts.push(String(error)); } }, {});
+    expect(await sweep()).toEqual({ sent: 0, overdue: 0 });
+    for (const { uploadId } of form.files) await check(t, uploadId);
+    await t.run(async (db) => {
+      await db.delete(leagueSubmissionVersions).where(eq(leagueSubmissionVersions.teamId, teamId));
+      await db.update(leagueTeams).set({ handoff: team.handoff, submittedAt: null }).where(eq(leagueTeams.id, teamId));
+    });
+    setSystemTime(last + 300_001);
+    expect(await sweep()).toEqual({ sent: 1, overdue: 1 });
+    expect(alerts[0]).toContain("1 overdue hand-ins");
+    expect(await sweep()).toEqual({ sent: 0, overdue: 1 });
+    const queue = "leagueSubmissions.finish";
+    const [job] = await t.sent(queue);
+    expect(job.teamId).toBe(teamId);
+    await jobHandlers[queue]!(ctx, job);
+    await jobHandlers[queue]!(ctx, job);
+    expect((await captain.query(current, {}))?.final).toMatchObject({ version: 1, submittedAt: last });
+    expect(await sweep()).toEqual({ sent: 0, overdue: 0 });
   });
 
   it("accepts the new arrival if the old receipt is published during authentication", async () => {

@@ -152,17 +152,24 @@ captain, team and file metadata may reuse it, and never after verification start
 
 A complete, accepted save can name checking files, never an unconfirmed grant. In that case
 `pending: true` acknowledges arrival without a receipt. The team sees `verification.submittedAt`
-and any `verification.error` on `current`. The latest complete on-time save replaces an earlier
-pending form, ordered by HTTP arrival. Dropped forms cannot earn a receipt later. A refusal
-preserves the previous receipt. The captain can resume from `verification.form`: the submitted
-links and same-team files, excluding refused files. Unfinished checks are explicitly marked.
-No replacement is accepted after the deadline, even if verification is still running.
+and any `verification.error` on `current`. The latest on-time form **that passes** wins.
+The team keeps earlier pending forms in descending HTTP arrival order until a newer form passes.
+An unresolved newer form blocks older receipts. If C fails, check B, then A. The first passing
+form earns one receipt at its own arrival time, never the replacement's or the worker's time.
+If none pass, the existing receipt (if any) stands. No edit after close can enter the chain.
+
+The newest refusal remains visible while an earlier attempt is checked (`verification.refused`)
+and after it settles (`verification.error`). The captain can resume from `verification.form`:
+the latest attempted links and same-team files, excluding refused files. Unfinished checks are
+explicitly marked. Older attempts and private storage keys are never returned.
 
 Only a content verdict can reject a file. A worker crash, timeout, missing storage configuration
 or failed read leaves the snapshot private and checking. Each job has a two-minute lease.
 Every minute `leagueUploads.reconcile` requeues up to 500 checks without a created, active or
-retrying job. It reports overdue checks through the throttled incident channel, including live
-jobs older than `LEAGUE_VERIFICATION_ALERT_MINUTES` (default 5). Pausing crons pauses recovery.
+retrying job. It also queues `leagueSubmissions.finish` for up to 500 teams with a pending
+hand-in whose files are settled but the receipt decision is missing. That job always rereads the
+current chain. The incident channel reports both overdue files and overdue settled hand-ins,
+even with a live job, after `LEAGUE_VERIFICATION_ALERT_MINUTES` (default 5). Pausing crons pauses recovery.
 
 Registration documents use `/leagueDocuments`. Reviewers accept them or ask for a replacement with a reason.
 Statements for withdrawals and removals use `/leagueWithdrawals`. Each staff queue has its own review

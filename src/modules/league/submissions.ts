@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { t } from "elysia";
-import { leagueSubmissions, leagueSubmissionVersions, leagueTeams, leagueUploads, leagueParticipants, memberProfiles, type LeagueHandoff } from "../../db/schema";
+import { leagueSubmissions, leagueSubmissionVersions, leagueTeams, leagueUploads, leagueParticipants, memberProfiles, type LeagueAttempt, type LeagueHandoff } from "../../db/schema";
 import { mutation, query, type QueryCtx } from "../../functions";
 import { unique } from "../../db/unique";
 import { participantAccess, requirePermission } from "../access/permissions";
@@ -86,8 +86,9 @@ export const current = query({
     const final = versions[0] ? (await views(ctx, [versions[0]]))[0].view : null;
     const legacy = final ? null : unique(await ctx.db.select().from(leagueSubmissions).where(eq(leagueSubmissions.teamId, team.id)).limit(2), "legacy draft");
     // Only the captain can resume a form. Never expose object keys, rejected files or unconfirmed grants.
-    const form = team.handoff && team.handoff.track === team.track && team.captainId === access.user.id && !team.withdrawnAt
-      ? worksOf(await uploadsOf(ctx, [team.handoff]), team.id, team.track, team.handoff, true) : null;
+    const attempt = team.handoff?.refused ?? team.handoff;
+    const form = attempt && attempt.track === team.track && team.captainId === access.user.id && !team.withdrawnAt
+      ? worksOf(await uploadsOf(ctx, [attempt]), team.id, team.track, attempt, true) : null;
     return {
       early: ctx.config.leagueSubmissionsOpen, uploadsReady: ctx.config.leagueBucket !== null, registered: await isRegistered(ctx, team), captain: team.captainId === access.user.id,
       track: team.track, guidebook: guidebookFor(team.track) !== null,
@@ -96,7 +97,8 @@ export const current = query({
       draft: legacy ? worksOf(await uploadsOf(ctx, [legacy]), team.id, team.track, legacy) : null, final,
       // Handed in more than once: the team reads "terakhir diubah", never a version number.
       changed: versions.length > 1,
-      verification: team.handoff ? { submittedAt: team.handoff.submittedAt, error: team.handoff.error ?? null, form } : null,
+      verification: team.handoff ? { submittedAt: team.handoff.submittedAt, error: team.handoff.error ?? null,
+        refused: team.handoff.refused?.error, form } : null,
     };
   },
 });
@@ -104,51 +106,78 @@ export const current = query({
 const receiptOf = (row: Pick<Version, "version" | "receipt" | "submittedAt">) => ({ version: row.version, receipt: row.receipt, submittedAt: row.submittedAt });
 type Answer = ReturnType<typeof receiptOf> | { pending: true; submittedAt: number; receipt?: never; version?: never };
 
-async function publish(ctx: QueryCtx, teamId: string, form: LeagueHandoff) {
+async function publish(ctx: QueryCtx, teamId: string, form: LeagueAttempt, refused: LeagueHandoff["refused"] | null = null) {
   const version = {
     teamId, season: leagueSeason, track: form.track, version: form.base + 1, draftRevision: 0, receipt: newReceipt(),
     links: form.links, files: form.files, submittedAt: form.submittedAt, submittedBy: form.submittedBy, guidebookAccepted: form.guidebookAccepted,
   };
   await ctx.db.insert(leagueSubmissionVersions).values(version);
-  await ctx.db.update(leagueTeams).set({ handoff: null, submittedAt: form.submittedAt, updatedAt: Date.now() }).where(eq(leagueTeams.id, teamId));
+  await ctx.db.update(leagueTeams).set({ handoff: refused, submittedAt: form.submittedAt, updatedAt: Date.now() }).where(eq(leagueTeams.id, teamId));
   await notifyTeam(ctx, teamId, ["leagueSubmissions.current"]);
   return receiptOf(version);
 }
 
-// Runs in the same serializable transaction as the file verdict. Two last checks racing must
-// see one another on retry; the winner consumes the intent and publishes exactly one receipt.
-export async function finishHandoff(ctx: QueryCtx, teamId: string, uploadId: string) {
-  const [team] = await ctx.db.select().from(leagueTeams).where(eq(leagueTeams.id, teamId));
-  const form = team?.handoff;
-  if (!form || !form.files.some((item) => item.uploadId === uploadId)) return;
-  if (form.error) {
-    // Another file finished after the first refusal. Refresh the captain's recoverable selections.
-    await notifyTeam(ctx, teamId, ["leagueSubmissions.current"]);
-    return;
-  }
-  const uploads = await uploadsOf(ctx, [form]);
-  const rows = form.files.map((item) => uploads.get(item.uploadId));
-  const bad = rows.find((row) => row?.status === "rejected");
-  let error = bad ? `${bad.name}: ${bad.error ?? "Berkas ditolak."}` : null;
-  if (!error && rows.some((row) => row?.status === "pending")) return;
-  const works = worksOf(uploads, teamId, form.track, form);
-  const same = duplicateFiles(works.files)[0];
-  if (same) error = duplicateProblem(form.track, same);
-  if (!error && works.files.length !== form.files.length) error = "Berkas yang dikumpulkan tidak ditemukan.";
-  // The captain was authorized at arrival. A later handover cannot invalidate that submission.
-  if (!error && (team.withdrawnAt || team.track !== form.track)) error = "Data tim berubah saat berkas diperiksa.";
-  if (!error) {
-    const [latest] = await versionsOf(ctx, teamId);
-    if ((latest?.version ?? 0) !== form.base) error = "Karya timmu sudah berubah.";
-  }
-  if (error) {
-    await ctx.db.update(leagueTeams).set({ handoff: { ...form, error } }).where(eq(leagueTeams.id, teamId));
-    await notifyTeam(ctx, teamId, ["leagueSubmissions.current"]);
-  } else await publish(ctx, teamId, form);
+// Keep a flat list, not a recursive copy of every previous chain.
+function attempts({ fallbacks = [], ...head }: LeagueHandoff): LeagueAttempt[] {
+  delete head.refused;
+  return [head, ...fallbacks];
 }
 
+// File verdicts and recovery jobs run this same serializable decision. A passing older form
+// must wait while a newer one can still pass. Once a winner publishes, no fallback remains live.
+export async function finishHandoff(ctx: QueryCtx, teamId: string, uploadId?: string) {
+  const [team] = await ctx.db.select().from(leagueTeams).where(eq(leagueTeams.id, teamId));
+  const handoff = team?.handoff;
+  if (!handoff) return;
+  if (handoff.error || (uploadId && !handoff.files.some((item) => item.uploadId === uploadId))) {
+    if (uploadId && (handoff.refused ?? handoff).files.some((item) => item.uploadId === uploadId)) {
+      await notifyTeam(ctx, teamId, ["leagueSubmissions.current"]);
+    }
+    return;
+  }
+  const candidates = attempts(handoff);
+  const uploads = await uploadsOf(ctx, candidates);
+  let refused = handoff.refused;
+  for (const [index, form] of candidates.entries()) {
+    const rows = form.files.map((item) => uploads.get(item.uploadId));
+    const bad = rows.find((row) => row?.status === "rejected");
+    let error = bad ? `${bad.name}: ${bad.error ?? "Berkas ditolak."}` : null;
+    if (form.submittedAt > ctx.config.leagueSubmissionsClosesAt || rows.some((row) => row && (row.checkedAt ?? row.createdAt) > form.submittedAt)) {
+      error = "Formulir atau berkas diterima terlambat.";
+    }
+    if (!error && rows.some((row) => row && checkingWork(row))) {
+      if (!index) return;
+      const next = { ...form, refused, fallbacks: candidates.slice(index + 1) };
+      await ctx.db.update(leagueTeams).set({ handoff: next }).where(eq(leagueTeams.id, teamId));
+      await notifyTeam(ctx, teamId, ["leagueSubmissions.current"]);
+      return;
+    }
+    const works = worksOf(uploads, teamId, form.track, form);
+    const same = duplicateFiles(works.files)[0];
+    if (same) error = duplicateProblem(form.track, same);
+    if (!error && works.files.length !== form.files.length) error = "Berkas yang dikumpulkan tidak ditemukan.";
+    if (!error && (team.withdrawnAt || team.track !== form.track)) error = "Data tim berubah saat berkas diperiksa.";
+    if (!error) {
+      const [latest] = await versionsOf(ctx, teamId);
+      if ((latest?.version ?? 0) !== form.base || (latest && latest.submittedAt > form.submittedAt)) error = "Karya timmu sudah berubah.";
+    }
+    if (!error) {
+      await publish(ctx, teamId, form, refused);
+      return;
+    }
+    refused ??= { ...form, error };
+  }
+  await ctx.db.update(leagueTeams).set({ handoff: refused }).where(eq(leagueTeams.id, teamId));
+  await notifyTeam(ctx, teamId, ["leagueSubmissions.current"]);
+}
+
+export const settleHandoff = mutation({
+  internal: true, args: t.Object({ teamId: t.String() }),
+  handler: (ctx, { teamId }) => finishHandoff(ctx, teamId),
+});
+
 /**
- * Keep only the latest complete, timely form. A signed PUT grant alone never counts. Only the final
+ * Keep earlier on-time attempts until a newer one passes. A signed PUT grant alone never counts. Only the final
  * successful verdict can replace the previous version. Identical retries return the existing acknowledgement
  * or receipt, including after close.
  */
@@ -194,7 +223,7 @@ export const save = mutation({
     // An earlier check can publish while this newer HTTP request is still authenticating. Advance
     // over that one receipt only, never over an edit already visible when this request arrived.
     const raced = latest && args.base + 1 === base && latest.submittedAt < ctx.receivedAt && latest.creationTime > ctx.receivedAt;
-    if ((args.base !== base && !raced) || (pending && pending.submittedAt > ctx.receivedAt) || (latest && latest.submittedAt > ctx.receivedAt)) {
+    if ((args.base !== base && !raced) || (latest && latest.submittedAt > ctx.receivedAt)) {
       fail("CONFLICT", "Karya timmu diubah dari perangkat lain; muat ulang halaman ini, lalu ubah lagi.");
     }
     if (Object.keys(errors).length) fail("VALIDATION", "Periksa tautan yang ditandai, lalu simpan lagi.", errors);
@@ -209,10 +238,18 @@ export const save = mutation({
     const same = duplicateFiles(works.files)[0];
     if (same) fail("DUPLICATE", duplicateProblem(track, same));
     const submittedAt = ctx.receivedAt;
-    if (versions.filter((row) => row.submittedAt > submittedAt - submissionLimits.windowMs).length >= submissionLimits.submitsPerHour) fail("RATE_LIMITED", "Timmu terlalu sering menyimpan karya. Coba lagi sebentar lagi.");
+    const earlier = pending && !pending.error ? attempts(pending) : [];
+    const recent = (row: LeagueAttempt | Version) => row.submittedAt > submittedAt - submissionLimits.windowMs;
+    if (versions.filter(recent).length + earlier.filter(recent).length >= submissionLimits.submitsPerHour) fail("RATE_LIMITED", "Timmu terlalu sering menyimpan karya. Coba lagi sebentar lagi.");
     const form = { links, files, base, track, submittedAt, submittedBy: user.id, guidebookAccepted: guidebookFor(track) !== null };
-    if (!checking) return publish(ctx, team.id, form);
-    await ctx.db.update(leagueTeams).set({ handoff: form }).where(eq(leagueTeams.id, team.id));
+    // HTTP requests can commit out of order. A slower, older save can only be a fallback.
+    const position = earlier.findIndex((candidate) => candidate.submittedAt <= submittedAt);
+    const index = position < 0 ? earlier.length : position;
+    if (!checking && index === 0) return publish(ctx, team.id, form);
+    earlier.splice(index, 0, form);
+    const [head, ...fallbacks] = earlier;
+    const refused = pending?.refused && pending.refused.submittedAt > submittedAt ? pending.refused : undefined;
+    await ctx.db.update(leagueTeams).set({ handoff: { ...head, fallbacks, refused } }).where(eq(leagueTeams.id, team.id));
     await notifyTeam(ctx, team.id, ["leagueSubmissions.current"]);
     return { pending: true, submittedAt };
   },

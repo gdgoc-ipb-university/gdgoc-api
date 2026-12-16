@@ -29,9 +29,14 @@ export type LeagueRegistrationLock = {
 };
 export type LeagueWorkLinks = { field: string; url: string }[];
 export type LeagueWorkFiles = { field: string; uploadId: string }[];
-export type LeagueHandoff = {
+export type LeagueAttempt = {
   links: LeagueWorkLinks; files: LeagueWorkFiles; base: number; track: typeof leagueTracks[number];
-  submittedBy: string; submittedAt: number; guidebookAccepted: boolean; error?: string;
+  submittedBy: string; submittedAt: number; guidebookAccepted: boolean;
+};
+export type LeagueHandoff = LeagueAttempt & {
+  fallbacks?: LeagueAttempt[];
+  refused?: LeagueAttempt & { error: string };
+  error?: string;
 };
 
 export const leagueTeams = pgTable("league_teams", {
