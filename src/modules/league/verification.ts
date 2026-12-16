@@ -8,9 +8,10 @@ import { fail } from "./writer";
 type Upload = { key: string; format: FileFormat; size: number };
 const retry = (): never => fail("RETRY", "Penyimpanan berkas tidak menjawab. Coba lagi.");
 
-async function storage(config: BucketConfig, method: "HEAD" | "PUT" | "GET", key: string, headers: Record<string, string> = {}) {
+async function storage(config: BucketConfig, method: "HEAD" | "PUT" | "GET", key: string, headers: Record<string, string> = {}, signal?: AbortSignal) {
   const url = await presign(config, { method, key, headers, expiresIn: 60, now: Date.now() });
-  const response = await fetch(url, { method, headers, redirect: "error", signal: AbortSignal.timeout(30_000) }).catch(retry);
+  const timeout = AbortSignal.timeout(30_000);
+  const response = await fetch(url, { method, headers, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout }).catch(retry);
   if (!response.ok) {
     await response.body?.cancel();
     if (response.status === 404) fail("RETRY", "Berkasmu belum sampai. Unggah ulang.");
@@ -84,7 +85,7 @@ export async function verify(config: BucketConfig, key: string, field: FileField
     const checkingImage = field.image && dimensions === undefined;
     const limit = checkingImage ? (jpeg ? 65536 : head.length) : 1024 * 1024;
     const end = Math.min(start + limit, size) - 1;
-    const response = await storage(config, "GET", key, { range: `bytes=${start}-${end}` });
+    const response = await storage(config, "GET", key, { range: `bytes=${start}-${end}` }, signal);
     if (response.status !== 206 || response.headers.get("content-range") !== `bytes ${start}-${end}/${size}` || !response.body) {
       await response.body?.cancel();
       return retry();

@@ -10,6 +10,8 @@ import { rebuildBoard } from "../modules/programs/flags";
 import { rebuild as rebuildMemberCounts } from "../modules/members/counts";
 import { purgeDocuments } from "../modules/league/documents";
 import { verifyUpload } from "../modules/league/uploads";
+import { reconcileUploads } from "../modules/league/reconcile-uploads";
+import type { JobAlert } from "./alerts";
 import { reconcile } from "../modules/discord/reconcile";
 import { removeRoles } from "../modules/discord/removal";
 import { sync, syncOwner } from "../modules/discord/sync";
@@ -21,7 +23,7 @@ import type { JobName } from "./queues";
  * What a job gets: the database, configuration and job queue (to send a continuation), a signal that fires when the
  * worker stops, and the data it was sent with (`{}` from a schedule).
  */
-export type JobCtx = FunctionDeps & { signal: AbortSignal; jobId?: string; lastAttempt?: boolean };
+export type JobCtx = FunctionDeps & { signal: AbortSignal; jobId?: string; alert?: JobAlert };
 export type JobHandler = (ctx: JobCtx, data: Record<string, unknown>) => Promise<unknown>;
 
 /** Each module registers its crons' and jobs' handlers here when it ports them; schedule.ts names each cron's owner. */
@@ -36,6 +38,7 @@ export const jobHandlers: Partial<Record<JobName, JobHandler>> = {
   "ngonlenin.poll": (ctx) => runAction(ctx, null, poll, {}),
   "leagueDocuments.purge": purgeDocuments,
   "leagueUploads.verify": verifyUpload,
+  "leagueUploads.reconcile": reconcileUploads,
   "assignments.purgeFiles": purgeFiles,
   "assignments.cleanupUploads": runUploadCleanup,
   "flags.rebuildBoard": (ctx) => runMutation(ctx, null, rebuildBoard, {}),

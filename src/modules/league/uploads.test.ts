@@ -5,6 +5,9 @@ import { leagueSeason, type LeagueTrack } from "../../../packages/shared/src/lib
 import { sha256Hex } from "../../../packages/shared/src/lib/s3-sign";
 import type { ApiTest as Test } from "../../../test/api";
 import { serve } from "../../routes";
+import { runMutation } from "../../functions";
+import { runJob } from "../../jobs/worker";
+import { reconcileUploads } from "./reconcile-uploads";
 import { leagueDocuments, leagueTeamMembers, leagueTeams, leaguePayments, leagueUploads, leagueSubmissions, leagueSubmissionVersions } from "../../db/schema";
 import { fileTests, code, pdf, png, put, objectKey, purgeAll } from "./files.testing";
 import { uploadDownload } from "./downloads";
@@ -31,10 +34,10 @@ async function team(t: Test, track: LeagueTrack = "software", paid = true) {
 
 const proposal = (size = 2048) => ({ field: "proposal", name: "SoftDev_Tim_Kapten_Proposal.pdf", type: "application/pdf", size });
 
-async function check(t: Test, uploadId: string, lastAttempt = false) {
+async function check(t: Test, uploadId: string) {
   const job = (await t.sent("leagueUploads.verify")).find((item) => item.uploadId === uploadId);
   if (!job) throw Error("Missing verification");
-  await verifyUpload({ ...t.deps, signal: new AbortController().signal, lastAttempt }, job);
+  await verifyUpload({ ...t.deps, signal: new AbortController().signal }, job);
 }
 
 async function confirmed(t: Test, captain: Account, uploadId: string) {
@@ -255,18 +258,71 @@ describe("Tech League submission files", () => {
     expect((await poster(jpeg, "image/jpeg")).error).toContain("1080 × 1280");
   });
 
-  it("turns an exhausted storage failure into a visible refusal and purges the snapshot", async () => {
-    const t = await setup();
+  it("keeps the snapshot across final storage errors, shutdown and lost jobs, then completes the hand-in", async () => {
+    const { t, captain, form } = await ready();
+    const queue = "leagueUploads.verify";
+    const { uploadId } = form.files[0];
+    for (const file of form.files.slice(1)) await confirmed(t, captain, file.uploadId);
+    await captain.action(confirm, { uploadId });
+    await captain.mutation(save, form);
+    const alerts: string[] = [];
+    const alert = async (name: string) => { alerts.push(name); };
+    const job = { data: { uploadId }, retryCount: 3, retryLimit: 3, signal: new AbortController().signal };
+    const lastTry = (deps = t.deps, signal = job.signal) => runJob({ deps, alert }, queue, verifyUpload, { ...job, signal }, false);
+    store().onRequest = (req) => req.method === "GET" ? new Response(null, { status: 503 }) : undefined;
+    expect(await code(lastTry())).toBe("RETRY");
+    expect(await code(lastTry({ ...t.deps, config: { ...t.config, leagueBucket: null } }))).toBe("RETRY");
+    await expect(lastTry(t.deps, AbortSignal.abort(new Error("shutdown")))).rejects.toThrow("shutdown");
+    await expect(lastTry(t.deps, AbortSignal.abort(new DOMException("timeout", "TimeoutError")))).rejects.toThrow("timeout");
+    const offline = { ...t.config.leagueBucket!, endpoint: "http://127.0.0.1:1" };
+    expect(await code(lastTry({ ...t.deps, config: { ...t.config, leagueBucket: offline } }))).toBe("RETRY");
+    expect(alerts).toEqual(Array(5).fill(queue));
+    delete store().onRequest;
+    await purgeAll(t, store());
+    expect(store().objects.size).toBe(3);
+    expect(await captain.action(confirm, { uploadId })).toMatchObject({ checking: true });
+    expect((await captain.query(current, {}))?.verification?.error).toBeNull();
+    const db = t.deps.db.$client;
+    const sweep = () => reconcileUploads({ ...t.deps, alert, signal: job.signal }, {});
+    await db`delete from pgboss.job where name = ${queue}`;
+    expect(await Promise.all([sweep(), sweep()])).toContainEqual({ sent: 1, overdue: 0 });
+    const jobs = await t.sent(queue);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].uploadId).toBe(uploadId);
+    await verifyUpload({ ...t.deps, signal: job.signal }, jobs[0]);
+    expect(await captain.query(current, {})).toMatchObject({ verification: null, final: { version: 1 } });
+  });
+
+  it("reports slow checks including live jobs, leaves delayed retries alone and replaces an expired final try once", async () => {
+    const t = await setup({ LEAGUE_VERIFICATION_ALERT_MINUTES: "2" });
     const { captain } = await team(t);
     const { uploadId, url } = await captain.action(request, proposal());
     await put(url, pdf());
     await captain.action(confirm, { uploadId });
-    store().onRequest = (req) => req.method === "GET" ? new Response(null, { status: 503 }) : undefined;
-    expect(await code(check(t, uploadId))).toBe("RETRY");
-    await check(t, uploadId, true);
-    expect((await captain.action(confirm, { uploadId })).error).toContain("Hubungi panitia");
-    await purgeAll(t, store());
-    expect(store().objects.size).toBe(0);
+    await captain.action(request, proposal()); // a grant awaiting a PUT is never a missed check
+    const queue = "leagueUploads.verify";
+    const boss = t.deps.boss!;
+    const alerts: string[] = [];
+    const sweep = () => reconcileUploads({ ...t.deps, signal: new AbortController().signal,
+      alert: async (name, error) => { alerts.push(`${name}: ${error}`); } }, {});
+    const db = t.deps.db.$client;
+    const [job] = await db`select id, expire_seconds from pgboss.job where name = ${queue}`;
+    expect(job.expire_seconds).toBe(120);
+    setSystemTime(Date.now() + 120_000);
+    expect(await sweep()).toEqual({ sent: 0, overdue: 0 });
+    expect(alerts).toEqual([]);
+    await db`update pgboss.job set state = 'retry', start_after = now() + interval '1 minute' where id = ${job.id}`;
+    setSystemTime(Date.now() + 1);
+    expect(await sweep()).toEqual({ sent: 0, overdue: 1 });
+    expect(alerts[0]).toContain("leagueUploads.reconcile: Error: 1 file checks older than 2 min");
+    await db`update pgboss.job set state = 'active', started_on = now() - interval '3 minutes', retry_count = retry_limit where id = ${job.id}`;
+    expect(await sweep()).toEqual({ sent: 0, overdue: 1 });
+    await boss.supervise(queue);
+    expect((await boss.getJobById(queue, job.id))?.state).toBe("failed");
+    expect(await sweep()).toEqual({ sent: 1, overdue: 1 });
+    expect(await sweep()).toEqual({ sent: 0, overdue: 1 });
+    await check(t, uploadId);
+    expect(await sweep()).toEqual({ sent: 0, overdue: 0 });
   });
 
   it("opens a legacy coded key through a temporary team copy, leaving the original available to staff", async () => {
@@ -339,14 +395,48 @@ describe("Tech League submission files", () => {
     expect(await t.run((db) => db.select().from(leagueSubmissionVersions))).toHaveLength(1);
   });
 
-  it("holds the selected files fixed and refuses a duplicate discovered only by the worker", async () => {
+  it("keeps a complete hand-in after an invalid edit and refuses a duplicate discovered by the worker", async () => {
     const { t, captain, form, send } = await ready();
     form.files[2] = await send("orisinalitas", pdf());
     for (const { uploadId } of form.files) await captain.action(confirm, { uploadId });
     await captain.mutation(save, form);
-    expect(await code(captain.mutation(save, { ...form, links: form.links.slice(1) }))).toBe("CONFLICT");
+    expect(await code(captain.mutation(save, { ...form, links: form.links.slice(1) }))).toBe("INCOMPLETE");
     for (const { uploadId } of form.files) await check(t, uploadId);
     expect(await captain.query(current, {})).toMatchObject({ verification: { error: expect.stringContaining("sama persis") }, final: null });
+  });
+
+  it("takes the latest timely replacement, not a slower save or an obsolete file verdict", async () => {
+    const { t, captain, form, send } = await ready();
+    const replacement = await send("poster", png(1080, 1350));
+    const bad = await send("poster", png(800, 1000));
+    const withPoster = (item: typeof bad) => ({ ...form, files: form.files.map((f) => f.field === "poster" ? item : f) });
+    const first = withPoster(bad), second = withPoster(replacement);
+    setSystemTime(last - 2);
+    for (const { uploadId } of [...first.files, replacement]) await captain.action(confirm, { uploadId });
+    await captain.mutation(save, first);
+    setSystemTime(last);
+    expect(await captain.mutation(save, second)).toEqual({ pending: true, submittedAt: last });
+    setSystemTime(last + 1);
+    expect(await code(runMutation(t.deps, { subject: captain.id }, save, first, last - 1))).toBe("CONFLICT");
+    expect(await code(captain.mutation(save, first))).toBe("CLOSED");
+    await check(t, bad.uploadId);
+    expect((await captain.query(current, {}))?.verification).toMatchObject({ submittedAt: last, error: null });
+    for (const { uploadId } of second.files) await check(t, uploadId);
+    const view = await captain.query(current, {});
+    expect(view?.final?.submittedAt).toBe(last);
+    expect(view?.final?.files.find((f) => f.field === "poster")?.uploadId).toBe(replacement.uploadId);
+    expect(view?.final?.version).toBe(1);
+  });
+
+  it("accepts the new arrival if the old receipt is published during authentication", async () => {
+    const { t, captain, form } = await ready();
+    setSystemTime(last - 1);
+    for (const { uploadId } of form.files) await captain.action(confirm, { uploadId });
+    await captain.mutation(save, form);
+    setSystemTime(last + 1);
+    for (const { uploadId } of form.files) await check(t, uploadId);
+    const newer = { ...form, links: [...form.links.slice(0, 2), { field: "aplikasi", url: "https://example.org/new" }] };
+    expect(await runMutation(t.deps, { subject: captain.id }, save, newer, last)).toMatchObject({ version: 2, submittedAt: last });
   });
 
   it("does not turn an on-time confirmation into a late hand-in", async () => {
@@ -372,6 +462,11 @@ describe("Tech League submission files", () => {
     await check(t, bad.uploadId);
     const view = await mate.query(current, {});
     expect(view?.verification?.error).toContain("800 × 1000");
+    expect(view?.verification?.form).toBeNull();
+    const recovery = (await captain.query(current, {}))?.verification?.form;
+    expect(recovery?.files.map((f) => f.uploadId)).toEqual(files.filter((f) => f.field !== "poster").map((f) => f.uploadId));
+    expect(recovery?.files.some((f) => "key" in f)).toBe(false);
+    expect(recovery?.links).toContainEqual(form.links[1]);
     expect(await mate.query(mine, {})).toMatchObject({ team: { trackLocked: previous, works: { verification: "failed" } } });
     expect(view?.final?.receipt ?? null).toBe(original?.receipt ?? null);
     expect(await code(captain.mutation(save, { ...form, files }))).toBe("CLOSED");

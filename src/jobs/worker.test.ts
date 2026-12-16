@@ -84,6 +84,7 @@ it("caps simultaneous file checks without serializing the queue", async () => {
 
 it("refuses unsafe verification pool settings", () => {
   for (const value of ["0", "-2", "1.5", "65", "many"]) expect(() => testConfig({ LEAGUE_VERIFICATION_CONCURRENCY: value })).toThrow("LEAGUE_VERIFICATION_CONCURRENCY");
+  for (const value of ["0", "-1", "0.1", "many"]) expect(() => testConfig({ LEAGUE_VERIFICATION_ALERT_MINUTES: value })).toThrow("LEAGUE_VERIFICATION_ALERT_MINUTES");
 });
 
 it("schedules each cron with a handler in UTC, and unschedules the rest", async () => {

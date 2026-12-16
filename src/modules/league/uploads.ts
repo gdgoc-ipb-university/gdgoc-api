@@ -1,7 +1,7 @@
 import { and, count, eq, gt } from "drizzle-orm";
 import { t } from "elysia";
 import { leagueUploads } from "../../db/schema/league";
-import { action, ApiError, mutation, query, runMutation, type ActionCtx } from "../../functions";
+import { action, mutation, query, runMutation, type ActionCtx } from "../../functions";
 import type { JobHandler } from "../../jobs/handlers";
 import { finishHandoff } from "./submissions";
 import { checkingWork, copyArg, keepCopy, temporaryKey } from "./objects";
@@ -9,7 +9,7 @@ import { snapshot, verify } from "./verification";
 import { myTeam } from "./manage";
 import { fail, requireSubmissionWindow, writer } from "./writer";
 import {
-  fileFormats, fileProblem, formatOf, signedUrlSeconds, submissionLimits, workField, type FileFormat,
+  fileFormats, fileProblem, formatOf, leagueWorks, signedUrlSeconds, submissionLimits, workField, type FileFormat,
 } from "../../../packages/shared/src/lib/league-submission";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import { presign } from "../../../packages/shared/src/lib/s3-sign";
@@ -142,7 +142,7 @@ export const settle = mutation({
     }
     const key = await keepCopy(ctx, copy);
     await ctx.db.update(leagueUploads).set({ key, checkedAt }).where(eq(leagueUploads.id, uploadId));
-    await ctx.scheduler.runAfter(0, "leagueUploads.verify", { uploadId, track: team.track });
+    await ctx.scheduler.runAfter(0, "leagueUploads.verify", { uploadId });
     return { checking: true, file: storedFile({ ...upload, checkedAt }) };
   },
 });
@@ -159,19 +159,18 @@ const verified = mutation({
   },
 });
 
-export const verifyUpload: JobHandler = async (ctx, { uploadId, track }) => {
-  if (typeof uploadId !== "string" || typeof track !== "string") throw Error("Invalid verification job");
+// Size and format are fixed on the grant. The only dimension rule is the shared poster field.
+const workFiles = Object.values(leagueWorks).flat().filter((field) => field.kind === "file");
+export const verifyUpload: JobHandler = async (ctx, { uploadId }) => {
+  if (typeof uploadId !== "string") throw Error("Invalid verification job");
   const [upload] = await ctx.db.select().from(leagueUploads).where(eq(leagueUploads.id, uploadId));
   if (!upload || !checkingWork(upload)) return;
   const config = ctx.config.leagueBucket;
-  const field = fileField(track as Parameters<typeof workField>[0], upload.field);
-  let outcome: { error?: string; sha256?: string };
-  try {
-    if (!config) fail("RETRY", notReady);
-    outcome = await verify(config, upload.key, field, { key: upload.key, size: upload.size, format: upload.format as FileFormat }, ctx.signal);
-  } catch (cause) {
-    if (!ctx.lastAttempt || !(cause instanceof ApiError && cause.code === "RETRY")) throw cause;
-    outcome = { error: "Penyimpanan tidak dapat membaca berkas ini. Hubungi panitia." };
-  }
+  if (!config) fail("RETRY", notReady);
+  const field = workFiles.find((item) => item.key === upload.field);
+  if (!field) throw Error("Unknown verification field");
+  // Exceptions are not verdicts. Let pg-boss retry and alert, leaving the snapshot available to reconciliation.
+  const outcome = await verify(config, upload.key, field, { key: upload.key, size: upload.size, format: upload.format as FileFormat }, ctx.signal);
+  ctx.signal.throwIfAborted();
   await runMutation(ctx, null, verified, outcome.error ? { uploadId, error: outcome.error } : { uploadId, sha256: outcome.sha256 });
 };

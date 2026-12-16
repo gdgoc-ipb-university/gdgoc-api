@@ -49,7 +49,7 @@ export async function runJob(
     return;
   }
   try {
-    await handler({ ...deps, signal: job.signal, jobId: job.id, lastAttempt: job.retryCount >= job.retryLimit }, data);
+    await handler({ ...deps, signal: job.signal, jobId: job.id, alert }, data);
     onRun?.({ name, outcome: "done" });
   } catch (error) {
     if (job.retryCount >= job.retryLimit) await alert(name, error, job.retryCount + 1);
@@ -67,7 +67,8 @@ type QueueOptions = Pick<WorkerOptions, "crons" | "jobs" | "retryDelaySeconds">;
 export async function createQueues(boss: PgBoss, { crons = cronTable, jobs = jobTable, retryDelaySeconds = 30 }: QueueOptions = {}) {
   const queues = [...crons.map((spec) => ({ spec, cron: true })), ...jobs.map((spec) => ({ spec, cron: false }))];
   for (const { spec, cron } of queues) {
-    const retry = { retryLimit: spec.retryLimit, retryDelay: retryDelaySeconds, retryBackoff: retryDelaySeconds > 0 };
+    const retry = { retryLimit: spec.retryLimit, retryDelay: retryDelaySeconds, retryBackoff: retryDelaySeconds > 0,
+      ...(spec.name === "leagueUploads.verify" && { expireInSeconds: 120 }) };
     // pg-boss fixes a queue's policy at creation: a cron runs once at a time, one-off jobs (one per record) side by side.
     if (await boss.getQueue(spec.name)) await boss.updateQueue(spec.name, retry);
     else await boss.createQueue(spec.name, { policy: cron ? "singleton" : "standard", ...retry });

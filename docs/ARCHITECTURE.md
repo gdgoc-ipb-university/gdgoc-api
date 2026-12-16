@@ -152,9 +152,17 @@ captain, team and file metadata may reuse it, and never after verification start
 
 A complete, accepted save can name checking files, never an unconfirmed grant. In that case
 `pending: true` acknowledges arrival without a receipt. The team sees `verification.submittedAt`
-and any `verification.error` on `current`. Another edit cannot supersede the frozen request.
-The last check publishes the receipt at the original save time, or reports a refusal and preserves
-the previous version. The normal deadline applies to any replacement, even after failure.
+and any `verification.error` on `current`. The latest complete on-time save replaces an earlier
+pending form, ordered by HTTP arrival. Dropped forms cannot earn a receipt later. A refusal
+preserves the previous receipt. The captain can resume from `verification.form`: the submitted
+links and same-team files, excluding refused files. Unfinished checks are explicitly marked.
+No replacement is accepted after the deadline, even if verification is still running.
+
+Only a content verdict can reject a file. A worker crash, timeout, missing storage configuration
+or failed read leaves the snapshot private and checking. Each job has a two-minute lease.
+Every minute `leagueUploads.reconcile` requeues up to 500 checks without a created, active or
+retrying job. It reports overdue checks through the throttled incident channel, including live
+jobs older than `LEAGUE_VERIFICATION_ALERT_MINUTES` (default 5). Pausing crons pauses recovery.
 
 Registration documents use `/leagueDocuments`. Reviewers accept them or ask for a replacement with a reason.
 Statements for withdrawals and removals use `/leagueWithdrawals`. Each staff queue has its own review

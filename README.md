@@ -109,6 +109,7 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `NGONLENIN_API_URL`, `NGONLENIN_MERCHANT_ID` | API, worker | The default URL uses v1. For the merchant API set its base URL and the merchant UUID on both processes |
 | `NGONLENIN_WEBHOOK_SECRET` | API | Verifies the body of `POST /league/payments/ngonlenin`. Without it the endpoint returns 503 |
 | `LEAGUE_VERIFICATION_CONCURRENCY` | Worker | Simultaneous Tech League work checks per worker process. Optional integer 1–64, default 8. Use one worker process for that total cap. |
+| `LEAGUE_VERIFICATION_ALERT_MINUTES` | Worker | Alert through `INCIDENT_WEBHOOK_URL` for checks older than this many minutes. Positive integer, default 5. Keep crons enabled for recovery. |
 | `LEAGUE_PAYMENT_TEST`, `LEAGUE_SUBMISSIONS_OPEN` | API | Staging only. Set to `true` to show test payment or early submissions |
 | `LEAGUE_DOCUMENTS_CLOSES_AT`, `LEAGUE_SUBMISSIONS_CLOSES_AT` | API | Staging only. Override document or work deadlines with ISO times including the offset |
 | `LEAGUE_TEAMS_OPEN` | API | `true` opens Tech League's team registration and the member oprec's league path early. Staging only; production never sets it |

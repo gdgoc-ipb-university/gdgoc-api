@@ -34,13 +34,17 @@ async function uploadsOf({ db }: QueryCtx, works: Works[]) {
 }
 
 /** The links and files that belong to the team's category now, each file with what the server kept of it. */
-function worksOf(uploads: Map<string, Upload>, teamId: string, track: LeagueTrack, source: Works) {
+function worksOf(uploads: Map<string, Upload>, teamId: string, track: LeagueTrack, source: Works, editing = false) {
   const links = source.links.filter((item) => workField(track, item.field)?.kind === "link");
   const files = [];
   for (const item of source.files) {
     if (workField(track, item.field)?.kind !== "file") continue;
     const upload = uploads.get(item.uploadId);
-    if (upload?.status === "stored" && upload.teamId === teamId && upload.field === item.field) files.push({ field: item.field, uploadId: item.uploadId, name: upload.name, size: upload.size, type: upload.type, sha256: upload.sha256 ?? "", uploadedAt: upload.checkedAt ?? upload.createdAt });
+    if (!upload || upload.teamId !== teamId || upload.field !== item.field) continue;
+    const checking = editing && checkingWork(upload);
+    if (upload.status !== "stored" && !checking) continue;
+    files.push({ field: item.field, uploadId: item.uploadId, name: upload.name, size: upload.size, type: upload.type,
+      sha256: upload.sha256 ?? "", uploadedAt: upload.checkedAt ?? upload.createdAt, ...(checking && { checking: true }) });
   }
   return { links, files };
 }
@@ -81,6 +85,9 @@ export const current = query({
     const versions = await versionsOf(ctx, team.id);
     const final = versions[0] ? (await views(ctx, [versions[0]]))[0].view : null;
     const legacy = final ? null : unique(await ctx.db.select().from(leagueSubmissions).where(eq(leagueSubmissions.teamId, team.id)).limit(2), "legacy draft");
+    // Only the captain can resume a form. Never expose object keys, rejected files or unconfirmed grants.
+    const form = team.handoff && team.handoff.track === team.track && team.captainId === access.user.id && !team.withdrawnAt
+      ? worksOf(await uploadsOf(ctx, [team.handoff]), team.id, team.track, team.handoff, true) : null;
     return {
       early: ctx.config.leagueSubmissionsOpen, uploadsReady: ctx.config.leagueBucket !== null, registered: await isRegistered(ctx, team), captain: team.captainId === access.user.id,
       track: team.track, guidebook: guidebookFor(team.track) !== null,
@@ -89,7 +96,7 @@ export const current = query({
       draft: legacy ? worksOf(await uploadsOf(ctx, [legacy]), team.id, team.track, legacy) : null, final,
       // Handed in more than once: the team reads "terakhir diubah", never a version number.
       changed: versions.length > 1,
-      verification: team.handoff ? { submittedAt: team.handoff.submittedAt, error: team.handoff.error ?? null } : null,
+      verification: team.handoff ? { submittedAt: team.handoff.submittedAt, error: team.handoff.error ?? null, form } : null,
     };
   },
 });
@@ -113,7 +120,12 @@ async function publish(ctx: QueryCtx, teamId: string, form: LeagueHandoff) {
 export async function finishHandoff(ctx: QueryCtx, teamId: string, uploadId: string) {
   const [team] = await ctx.db.select().from(leagueTeams).where(eq(leagueTeams.id, teamId));
   const form = team?.handoff;
-  if (!form || form.error || !form.files.some((item) => item.uploadId === uploadId)) return;
+  if (!form || !form.files.some((item) => item.uploadId === uploadId)) return;
+  if (form.error) {
+    // Another file finished after the first refusal. Refresh the captain's recoverable selections.
+    await notifyTeam(ctx, teamId, ["leagueSubmissions.current"]);
+    return;
+  }
   const uploads = await uploadsOf(ctx, [form]);
   const rows = form.files.map((item) => uploads.get(item.uploadId));
   const bad = rows.find((row) => row?.status === "rejected");
@@ -136,9 +148,9 @@ export async function finishHandoff(ctx: QueryCtx, teamId: string, uploadId: str
 }
 
 /**
- * Freeze the complete form at HTTP arrival. A signed PUT grant alone never counts. If any private snapshot
- * still needs verification, only the final successful verdict can replace the previous version. Identical
- * retries return the existing acknowledgement or receipt, including after close.
+ * Keep only the latest complete, timely form. A signed PUT grant alone never counts. Only the final
+ * successful verdict can replace the previous version. Identical retries return the existing acknowledgement
+ * or receipt, including after close.
  */
 export const save = mutation({
   args: t.Object({ base: t.Number(), links: t.Array(t.Object({ field: t.String(), url: t.String() })), files: t.Array(t.Object({ field: t.String(), uploadId: t.String() })), accepted: t.Boolean() }),
@@ -175,10 +187,16 @@ export const save = mutation({
     const pending = mine.team.handoff;
     if (clean && pending && !pending.error && args.accepted && pending.submittedBy === mine.user.id && pending.base === args.base &&
         isDeepStrictEqual(pending.files, files) && isDeepStrictEqual(pending.links, links)) return { pending: true, submittedAt: pending.submittedAt };
-    if (!checking && clean && latest && mine.team.captainId === mine.user.id && sameWorks(works, worksOf(uploads, mine.team.id, latest.track, latest))) return receiptOf(latest);
+    if (!checking && clean && latest && (!pending || args.base !== latest.version) && mine.team.captainId === mine.user.id &&
+        sameWorks(works, worksOf(uploads, mine.team.id, latest.track, latest))) return receiptOf(latest);
     const { user, team } = await writer(ctx);
-    if (pending && !pending.error) fail("CONFLICT", "Berkas timmu sedang diperiksa. Tunggu hasilnya sebelum mengubah karya.");
-    if (args.base !== (latest?.version ?? 0)) fail("CONFLICT", "Karya timmu diubah dari perangkat lain; muat ulang halaman ini, lalu ubah lagi.");
+    const base = latest?.version ?? 0;
+    // An earlier check can publish while this newer HTTP request is still authenticating. Advance
+    // over that one receipt only, never over an edit already visible when this request arrived.
+    const raced = latest && args.base + 1 === base && latest.submittedAt < ctx.receivedAt && latest.creationTime > ctx.receivedAt;
+    if ((args.base !== base && !raced) || (pending && pending.submittedAt > ctx.receivedAt) || (latest && latest.submittedAt > ctx.receivedAt)) {
+      fail("CONFLICT", "Karya timmu diubah dari perangkat lain; muat ulang halaman ini, lalu ubah lagi.");
+    }
     if (Object.keys(errors).length) fail("VALIDATION", "Periksa tautan yang ditandai, lalu simpan lagi.", errors);
     if (stray) fail("VALIDATION", `Berkas ${stray} tidak ditemukan. Unggah ulang berkasnya.`);
     if (args.files.length !== files.length) fail("VALIDATION", "Pilih satu berkas untuk tiap butir.");
@@ -192,7 +210,7 @@ export const save = mutation({
     if (same) fail("DUPLICATE", duplicateProblem(track, same));
     const submittedAt = ctx.receivedAt;
     if (versions.filter((row) => row.submittedAt > submittedAt - submissionLimits.windowMs).length >= submissionLimits.submitsPerHour) fail("RATE_LIMITED", "Timmu terlalu sering menyimpan karya. Coba lagi sebentar lagi.");
-    const form = { links, files, base: args.base, track, submittedAt, submittedBy: user.id, guidebookAccepted: guidebookFor(track) !== null };
+    const form = { links, files, base, track, submittedAt, submittedBy: user.id, guidebookAccepted: guidebookFor(track) !== null };
     if (!checking) return publish(ctx, team.id, form);
     await ctx.db.update(leagueTeams).set({ handoff: form }).where(eq(leagueTeams.id, team.id));
     await notifyTeam(ctx, team.id, ["leagueSubmissions.current"]);
