@@ -114,6 +114,72 @@ describe("Tech League submission files", () => {
     expect(await upload(poster, png(1080, 1350))).toEqual([undefined, "stored"]);
   });
 
+  it("hashes bounded private ranges even if the original is overwritten during verification", async () => {
+    const t = await setup();
+    const { captain } = await team(t);
+    const bytes = pdf(2 * 1024 * 1024 + 17);
+    bytes[bytes.length - 1] = 7;
+    const { url, uploadId } = await captain.action(request, proposal(bytes.length));
+    await put(url, bytes, "text/plain");
+    const bucket = store();
+    const reads: Array<[string, string | null]> = [];
+    bucket.onRequest = (req, key) => {
+      if (req.method !== "GET") return;
+      reads.push([key, req.headers.get("range")]);
+      bucket.objects.get(objectKey(url))!.body.fill(0);
+    };
+    const { file } = await captain.action(confirm, { uploadId });
+    expect(file?.sha256).toBe(await sha256Hex(bytes));
+    await purgeAll(t, bucket);
+    const verified = [...bucket.objects.keys()][0];
+    expect(verified).toStartWith("league/verified/");
+    expect(bucket.objects.get(verified)?.type).toBe("application/pdf");
+    expect(reads).toEqual([[verified, "bytes=0-1048575"], [verified, "bytes=1048576-2097151"], [verified, "bytes=2097152-2097168"]]);
+  });
+
+  it("leaves races, embedded copy errors, ignored ranges and short reads retryable with no retained orphan", async () => {
+    const t = await setup();
+    const { captain } = await team(t);
+    const { url, uploadId } = await captain.action(request, proposal());
+    const bucket = store();
+    await put(url, pdf());
+    bucket.onRequest = (req) => {
+      if (req.method === "PUT") bucket.objects.get(objectKey(url))!.body[100]++;
+    };
+    const finish = () => code(captain.action(confirm, { uploadId }));
+    expect(await finish()).toBe("RETRY");
+    bucket.onRequest = (req) => req.method === "PUT" ? new Response("<Error><Code>SlowDown</Code></Error>") : undefined;
+    expect(await finish()).toBe("RETRY");
+    bucket.onRequest = (req) => req.method === "GET" ? new Response(pdf()) : undefined;
+    expect(await finish()).toBe("RETRY");
+    bucket.onRequest = (req) => req.method === "GET" ? new Response(pdf(1024), { status: 206, headers: { "content-range": "bytes 0-2047/2048" } }) : undefined;
+    expect(await finish()).toBe("RETRY");
+    delete bucket.onRequest;
+    expect(await finish()).toBe("OK");
+    await purgeAll(t, bucket);
+    expect(bucket.objects.size).toBe(1);
+  });
+
+  it("rejects a wrong-sized PNG from its header and finds a JPEG frame across a metadata boundary", async () => {
+    const t = await setup();
+    const { captain } = await team(t);
+    const reads: Array<string | null> = [];
+    store().onRequest = (req) => { if (req.method === "GET") reads.push(req.headers.get("range")); };
+    const poster = async (bytes: Uint8Array<ArrayBuffer>, type: string) => {
+      const { uploadId, url } = await captain.action(request, { field: "poster", name: "poster", type, size: bytes.length });
+      await put(url, bytes, type);
+      return captain.action(confirm, { uploadId });
+    };
+    expect((await poster(png(800, 1000, 512 * 1024), "image/png")).error).toContain("800 × 1000");
+    expect(reads).toEqual(["bytes=0-23"]);
+    const jpeg = new Uint8Array(256 * 1024);
+    jpeg.set([0xff, 0xd8, 0xff, 0xe1, 0xff, 0xf8]);
+    jpeg.set([0xff, 0xc2, 0, 17, 8, 5, 70, 4, 56, 3], 65532);
+    expect((await poster(jpeg, "image/jpeg")).file?.sha256).toBe(await sha256Hex(jpeg));
+    jpeg[65538] = 0;
+    expect((await poster(jpeg, "image/jpeg")).error).toContain("1080 × 1280");
+  });
+
   it("opens a legacy coded key through a temporary team copy, leaving the original available to staff", async () => {
     const t = await setup();
     const { captain, mate, teamId } = await team(t);

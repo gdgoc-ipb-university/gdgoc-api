@@ -6,7 +6,7 @@ import { participantAccess } from "../access/permissions";
 import { profileName } from "./file-context";
 import { isLocked, myTeam } from "./manage";
 import { notifyTeam, notify, membershipOf } from "./teams";
-import { readBack } from "./uploads";
+import { readBack } from "./verification";
 import { copyArg, keepCopy, temporaryKey } from "./objects";
 import { fail } from "./writer";
 import { fileProblem, signedUrlSeconds } from "../../../packages/shared/src/lib/league-submission";
