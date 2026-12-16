@@ -9,6 +9,8 @@ import { leagueDocuments, leagueTeamMembers, leagueTeams, leaguePayments, league
 import { fileTests, code, pdf, png, put, objectKey, purgeAll } from "./files.testing";
 import { uploadDownload } from "./downloads";
 import { current, save } from "./submissions";
+import { mine } from "./mine";
+import { changeTrack } from "./manage";
 import { account, type Account } from "./teams.testing";
 import { request, confirm, verifyUpload } from "./uploads";
 
@@ -323,6 +325,8 @@ describe("Tech League submission files", () => {
     expect(await captain.mutation(save, form)).toEqual(answer);
     expect(await code(captain.mutation(save, changed))).toBe("CLOSED");
     expect(await mate.query(current, {})).toMatchObject({ verification: { submittedAt: last, error: null }, final: null });
+    expect(await mate.query(mine, {})).toMatchObject({ team: { trackLocked: true, works: { verification: "checking", submittedAt: null } } });
+    expect(await code(captain.mutation(changeTrack, { track: "uiux" }))).toBe("LOCKED");
     setSystemTime(last + 3_700_000);
     await purgeAll(t, store());
     await check(t, form.files[0].uploadId);
@@ -368,6 +372,7 @@ describe("Tech League submission files", () => {
     await check(t, bad.uploadId);
     const view = await mate.query(current, {});
     expect(view?.verification?.error).toContain("800 × 1000");
+    expect(await mate.query(mine, {})).toMatchObject({ team: { trackLocked: previous, works: { verification: "failed" } } });
     expect(view?.final?.receipt ?? null).toBe(original?.receipt ?? null);
     expect(await code(captain.mutation(save, { ...form, files }))).toBe("CLOSED");
   });

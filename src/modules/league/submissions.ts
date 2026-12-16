@@ -123,7 +123,8 @@ export async function finishHandoff(ctx: QueryCtx, teamId: string, uploadId: str
   const same = duplicateFiles(works.files)[0];
   if (same) error = duplicateProblem(form.track, same);
   if (!error && works.files.length !== form.files.length) error = "Berkas yang dikumpulkan tidak ditemukan.";
-  if (!error && (team.withdrawnAt || team.track !== form.track || team.captainId !== form.submittedBy)) error = "Data tim berubah saat berkas diperiksa.";
+  // The captain was authorized at arrival. A later handover cannot invalidate that submission.
+  if (!error && (team.withdrawnAt || team.track !== form.track)) error = "Data tim berubah saat berkas diperiksa.";
   if (!error) {
     const [latest] = await versionsOf(ctx, teamId);
     if ((latest?.version ?? 0) !== form.base) error = "Karya timmu sudah berubah.";
