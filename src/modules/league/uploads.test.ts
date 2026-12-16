@@ -4,6 +4,7 @@ import { submissionLimits } from "../../../packages/shared/src/lib/league-submis
 import { leagueSeason, type LeagueTrack } from "../../../packages/shared/src/lib/league-team";
 import { sha256Hex } from "../../../packages/shared/src/lib/s3-sign";
 import type { ApiTest as Test } from "../../../test/api";
+import { serve } from "../../routes";
 import { leagueTeamMembers, leagueTeams, leaguePayments, leagueUploads, leagueSubmissions, leagueSubmissionVersions } from "../../db/schema";
 import { fileTests, code, pdf, png, put, objectKey, purgeAll } from "./files.testing";
 import { uploadDownload } from "./downloads";
@@ -55,6 +56,31 @@ describe("Tech League submission files", () => {
     setSystemTime(Date.parse("2027-01-07T00:00:00+07:00"));
     expect(await code(captain.action(request, proposal()))).toBe("CLOSED");
     expect(await t.run((db) => db.select().from(leagueUploads))).toEqual([]);
+  });
+
+  it("judges opening and confirming separately, even when settlement finishes after midnight WIB", async () => {
+    const t = await setup();
+    const { captain } = await team(t);
+    const last = Date.parse("2027-01-06T23:59:59.999+07:00");
+    setSystemTime(last - 1000);
+    const first = await captain.action(request, proposal());
+    await put(first.url, pdf());
+    const deps = { ...t.deps, identityOf: async () => {
+      setSystemTime(last + 1);
+      return { subject: captain.id };
+    } };
+    const post = new Request("http://localhost/leagueUploads/confirm", { method: "POST", headers: { origin: t.config.siteUrl } });
+    const finish = serve(deps, confirm);
+    const open = serve(deps, request);
+    setSystemTime(last);
+    const result = await finish({ request: post, body: { uploadId: first.uploadId } });
+    expect(result.file).toMatchObject({ uploadId: first.uploadId, uploadedAt: last + 1 });
+    setSystemTime(last);
+    const second = await open({ request: post, body: proposal() });
+    await expect(finish({ request: post, body: { uploadId: second.uploadId } })).rejects.toMatchObject({ code: "CLOSED" });
+    await put(second.url, pdf());
+    await expect(finish({ request: post, body: { uploadId: second.uploadId } })).rejects.toMatchObject({ code: "CLOSED" });
+    await expect(open({ request: post, body: proposal() })).rejects.toMatchObject({ code: "CLOSED" });
   });
 
   it("says uploads are not ready while the bucket is unset", async () => {

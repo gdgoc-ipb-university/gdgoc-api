@@ -27,14 +27,14 @@ export type QueryCtx = BaseCtx;
  * A mutation runs inside `write()`: serializable, retried on conflict, so it may run more than once. `scheduler` sends
  * jobs in the same transaction (src/jobs/scheduler.ts).
  */
-export type MutationCtx = BaseCtx & { scheduler: Scheduler };
+export type MutationCtx = BaseCtx & { scheduler: Scheduler; readonly receivedAt: number };
 
 /**
  * An action may call outside services (R2, Discord), which no transaction may wait on, so it has no `db`: it runs
  * queries and mutations, each in its own transaction, as the caller, as Convex's `ctx.runQuery` and `ctx.runMutation`.
  */
 export type ActionCtx = {
-  identity: Identity | null; config: Config;
+  identity: Identity | null; config: Config; readonly receivedAt: number;
   runQuery<Args extends TSchema, Result>(fn: Query<Args, Result>, args: Static<Args>): Promise<Result>;
   runMutation<Args extends TSchema, Result>(fn: Mutation<Args, Result>, args: Static<Args>): Promise<Result>;
 };
@@ -107,7 +107,7 @@ export async function runQuery<Args extends TSchema, Result>(
 export const viewReadOnly = () => new ApiError("VIEW_AS_READ_ONLY", "Hanya baca: kamu sedang melihat situs sebagai orang lain. Tekan “Selesai” di atas untuk kembali ke akunmu.", 403);
 
 export async function runMutation<Args extends TSchema, Result>(
-  { db, config, boss }: FunctionDeps, identity: Identity | null, fn: Mutation<Args, Result>, args: unknown,
+  { db, config, boss }: FunctionDeps, identity: Identity | null, fn: Mutation<Args, Result>, args: unknown, receivedAt = Date.now(),
 ): Promise<Result> {
   const checked = checkArgs(fn.args, args);
   return write(db, async (tx) => {
@@ -115,7 +115,7 @@ export async function runMutation<Args extends TSchema, Result>(
     if (identity?.sessionId && !Object.is(fn.handler, stopSessionView) && !isFileDownload(fn) && await activeSessionView(tx, identity.sessionId)) {
       throw viewReadOnly();
     }
-    return fn.handler({ db: tx, identity, config, scheduler: schedulerFor(boss, tx) }, checked);
+    return fn.handler({ db: tx, identity, config, receivedAt, scheduler: schedulerFor(boss, tx) }, checked);
   });
 }
 
@@ -125,14 +125,14 @@ export function action<Args extends TSchema, Result>(definition: Definition<Acti
 
 /** Only the three file opens may run during a view; their access mutations authorize and audit the viewed account. */
 export async function runAction<Args extends TSchema, Result>(
-  deps: FunctionDeps, identity: Identity | null, fn: Action<Args, Result>, args: unknown,
+  deps: FunctionDeps, identity: Identity | null, fn: Action<Args, Result>, args: unknown, receivedAt = Date.now(),
 ): Promise<Result> {
   const checked = checkArgs(fn.args, args);
   const session = identity?.sessionId;
   if (session && !isFileDownload(fn) && await deps.db.transaction((tx) => activeSessionView(tx, session), { accessMode: "read only" })) throw viewReadOnly();
   return fn.handler({
-    identity, config: deps.config,
+    identity, config: deps.config, receivedAt,
     runQuery: (read, readArgs) => runQuery(deps, identity, read, readArgs),
-    runMutation: (write, writeArgs) => runMutation(deps, identity, write, writeArgs),
+    runMutation: (write, writeArgs) => runMutation(deps, identity, write, writeArgs, receivedAt),
   }, checked);
 }
