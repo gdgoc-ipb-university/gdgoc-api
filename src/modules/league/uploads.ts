@@ -4,7 +4,7 @@ import { leagueUploads } from "../../db/schema/league";
 import { action, mutation, query, type ActionCtx } from "../../functions";
 import { copyArg, keepCopy, putPrivate, reserveCopy, temporaryKey } from "./objects";
 import { myTeam } from "./manage";
-import { fail, writer } from "./writer";
+import { fail, requireSubmissionWindow, writer } from "./writer";
 import {
   fileFormats, fileProblem, formatOf, imageProblem, matchesFormat, signedUrlSeconds, submissionLimits, workField, type FileField, type FileFormat,
 } from "../../../packages/shared/src/lib/league-submission";
@@ -108,6 +108,7 @@ export const confirm = action({
   handler: async (ctx, { uploadId }): Promise<Settled> => {
     const upload = await ctx.runQuery(pending, { uploadId });
     if (upload.status !== "pending") return upload.file ? { file: upload.file } : { error: "Berkas ini ditolak. Unggah ulang." };
+    requireSubmissionWindow(ctx);
     const config = ctx.config.leagueBucket;
     if (!config) fail("UPLOADS_OFF", notReady);
     return ctx.runMutation(settle, { uploadId, ...(await readBack(ctx, config, fileField(upload.track, upload.field), upload)) });
@@ -121,13 +122,13 @@ export const settle = mutation({
   handler: async (ctx, { uploadId, copy, size, sha256, error }): Promise<Settled> => {
     const [upload] = await ctx.db.select().from(leagueUploads).where(eq(leagueUploads.id, uploadId));
     if (!upload || upload.status !== "pending") return upload?.status === "stored" ? { file: storedFile(upload) } : { error: error ?? "Berkas ini ditolak. Unggah ulang." };
+    const { team } = await writer(ctx);
+    if (upload.teamId !== team.id) fail("NOT_FOUND", "Unggahan ini tidak ditemukan.");
     const now = Date.now();
     if (error || size === undefined || !sha256 || !copy) {
       await ctx.db.update(leagueUploads).set({ status: "rejected", error: error ?? "Tidak terbaca.", checkedAt: now }).where(eq(leagueUploads.id, uploadId));
       return { error: error ?? "Berkas ini tidak terbaca. Unggah ulang." };
     }
-    const { team } = await writer(ctx);
-    if (upload.teamId !== team.id) fail("NOT_FOUND", "Unggahan ini tidak ditemukan.");
     const key = await keepCopy(ctx, copy);
     await ctx.db.update(leagueUploads).set({ status: "stored", key, size, sha256, checkedAt: now }).where(eq(leagueUploads.id, uploadId));
     return { file: storedFile({ ...upload, status: "stored", size, sha256, checkedAt: now }) };

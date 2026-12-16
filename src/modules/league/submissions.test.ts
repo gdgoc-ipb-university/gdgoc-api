@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
 import type { ApiTest as Test } from "../../../test/api";
 import { testConfig } from "../../../test/config";
+import { serve } from "../../routes";
 import { leagueDocuments, leagueTeams, leagueTeamMembers, leaguePayments, leagueSubmissions, leagueSubmissionVersions, leagueUploads } from "../../db/schema";
 import { at, account, leagueTests } from "./teams.testing";
 import { code } from "./files.testing";
@@ -85,6 +86,27 @@ describe("Tech League submissions", () => {
     await expect(captain.mutation(save, { ...form, base: 2 })).rejects.toMatchObject({ code: "CLOSED", message: expect.stringMatching(/ditutup/) });
     // A retry of what was handed in before the deadline still answers with its receipt.
     expect(await captain.mutation(save, last)).toMatchObject({ version: 2 });
+  });
+
+  it("stamps Kumpulkan before session lookup, not when the transaction finishes", async () => {
+    const t = await setup();
+    const { captain, teamId } = await team(t);
+    const form = await formOf(t, teamId, captain.id);
+    const submit = serve({ ...t.deps, identityOf: async () => {
+      at("2027-01-07T00:00:00.000+07:00");
+      return { subject: captain.id };
+    } }, save);
+    const request = new Request("http://localhost/leagueSubmissions/save", {
+      method: "POST", headers: { origin: t.config.siteUrl, "x-received-at": "0" },
+    });
+    at("2027-01-06T23:59:59.999+07:00");
+    const submittedAt = Date.now();
+    const receipt = await submit({ request, body: form });
+    expect(receipt).toMatchObject({ submittedAt, version: 1 });
+    expect((await captain.query(current, {}))?.final?.submittedAt).toBe(submittedAt);
+    expect(await submit({ request, body: form })).toEqual(receipt);
+    const edit = { ...form, base: 1, links: [...form.links.slice(0, 2), { field: "video", url: "https://youtu.be/late" }] };
+    await expect(submit({ request, body: edit })).rejects.toMatchObject({ code: "CLOSED" });
   });
 
   it("opens early only under staging's switch, and still closes at the deadline", async () => {

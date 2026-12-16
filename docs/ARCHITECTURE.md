@@ -139,6 +139,10 @@ For submitted works, the captain gets a signed PUT from `/leagueUploads/request`
 `/leagueUploads/confirm` after the upload. The API verifies the bytes and records the hash. The work
 remains unsubmitted until the captain saves it. The existing audited download serves the team and staff. The captain submits the whole form to `/leagueSubmissions/save`
 with the version that was open. Identical retries return the same receipt.
+Each request, confirmation and save has its own server timestamp at the HTTP handler, after the
+complete body arrives but before session lookup. The submission window uses that timestamp through
+storage work and transaction retries. A save received at the last millisecond counts and its receipt
+shows that time. An upload started on time does not extend the deadline for confirmation or saving.
 
 Registration documents use `/leagueDocuments`. Reviewers accept them or ask for a replacement with a reason.
 Statements for withdrawals and removals use `/leagueWithdrawals`. Each staff queue has its own review

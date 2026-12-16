@@ -11,6 +11,13 @@ export function fail(code: string, message: string, fields?: Record<string, stri
   throw new ApiError(code, message, status[code] ?? 400, fields);
 }
 
+/** Opening, confirming and saving each have their own request time, never a grace period from the previous step. */
+export function requireSubmissionWindow({ config, receivedAt }: Pick<MutationCtx, "config" | "receivedAt">) {
+  const closesAt = config.leagueSubmissionsClosesAt;
+  const state = submissionWindow(receivedAt, config.leagueSubmissionsOpen, closesAt);
+  if (state !== "open") fail("CLOSED", submissionClosed(state, closesAt));
+}
+
 /** A team hands in work once it is registered: its payment is confirmed, on the league or by staff's import. */
 export const isRegistered = async (ctx: QueryCtx, team: Team) => Boolean(team.registration?.paid || await paidAttempt(ctx, team.id));
 
@@ -23,8 +30,6 @@ export async function writer(ctx: MutationCtx) {
   if (mine.team.withdrawnAt) fail("WITHDRAWN", "Timmu sudah mengundurkan diri, jadi tidak bisa lagi mengumpulkan karya.");
   if (mine.team.captainId !== mine.user.id) fail("FORBIDDEN", "Kapten timmu yang menyimpan dan mengumpulkan karya.");
   if (!(await isRegistered(ctx, mine.team))) fail("NOT_REGISTERED", "Karya bisa dikumpulkan setelah timmu terdaftar. Selesaikan pendaftaran di menu Pendaftaran.");
-  const closesAt = ctx.config.leagueSubmissionsClosesAt;
-  const state = submissionWindow(Date.now(), ctx.config.leagueSubmissionsOpen, closesAt);
-  if (state !== "open") fail("CLOSED", submissionClosed(state, closesAt));
+  requireSubmissionWindow(ctx);
   return mine;
 }

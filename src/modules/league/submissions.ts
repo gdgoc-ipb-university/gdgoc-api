@@ -143,14 +143,14 @@ export const save = mutation({
     if (missing.length) fail("INCOMPLETE", `Belum lengkap: ${missing.join(", ")}.`);
     const same = duplicateFiles(works.files)[0];
     if (same) fail("DUPLICATE", duplicateProblem(track, same));
-    const now = Date.now();
-    if (versions.filter((row) => row.submittedAt > now - submissionLimits.windowMs).length >= submissionLimits.submitsPerHour) fail("RATE_LIMITED", "Timmu terlalu sering menyimpan karya. Coba lagi sebentar lagi.");
+    const submittedAt = ctx.receivedAt;
+    if (versions.filter((row) => row.submittedAt > submittedAt - submissionLimits.windowMs).length >= submissionLimits.submitsPerHour) fail("RATE_LIMITED", "Timmu terlalu sering menyimpan karya. Coba lagi sebentar lagi.");
     const version = {
       teamId: team.id, season: leagueSeason, track, version: (latest?.version ?? 0) + 1, draftRevision: 0, receipt: newReceipt(),
-      links, files, submittedAt: now, submittedBy: user.id, guidebookAccepted: guidebookFor(team.track) !== null,
+      links, files, submittedAt, submittedBy: user.id, guidebookAccepted: guidebookFor(team.track) !== null,
     };
     await ctx.db.insert(leagueSubmissionVersions).values(version);
-    await ctx.db.update(leagueTeams).set({ submittedAt: now, updatedAt: now }).where(eq(leagueTeams.id, team.id));
+    await ctx.db.update(leagueTeams).set({ submittedAt, updatedAt: Date.now() }).where(eq(leagueTeams.id, team.id));
     await notifyTeam(ctx, team.id, ["leagueSubmissions.current"]);
     return receiptOf(version);
   },
