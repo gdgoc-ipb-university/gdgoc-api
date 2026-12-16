@@ -1,0 +1,1 @@
+ALTER TABLE "league_uploads" ADD COLUMN "request_id" text;

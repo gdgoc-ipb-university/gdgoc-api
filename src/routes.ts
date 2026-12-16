@@ -33,12 +33,14 @@ export function serve<Args extends Query["args"], Result>(deps: RouteDeps, fn: Q
   if (fn.visibility === "internal") throw new Error("Internal functions have no route.");
   const trusted = [new URL(deps.config.siteUrl).origin, ...(deps.config.leagueUrl ? [new URL(deps.config.leagueUrl).origin] : [])];
   const handler = async ({ body, request }: { body: unknown; request: Request }): Promise<Result> => {
+    // The complete body has arrived. Never use client time, headers alone, or the end of identity lookup.
+    const receivedAt = Date.now();
     if (fn.kind !== "query" && !trusted.includes(request.headers.get("origin") ?? "")) {
       throw new ApiError("ORIGIN_REFUSED", "Permintaan ini harus datang dari situs GDGoC IPB.", 403);
     }
     const identity = await deps.identityOf(request);
     if (fn.kind === "query") return runQuery(deps, identity, fn, body);
-    return fn.kind === "mutation" ? runMutation(deps, identity, fn, body) : runAction(deps, identity, fn, body);
+    return fn.kind === "mutation" ? runMutation(deps, identity, fn, body, receivedAt) : runAction(deps, identity, fn, body, receivedAt);
   };
   servedHandlers.set(handler, fn as Query | Mutation | Action);
   return handler;

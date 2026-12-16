@@ -90,6 +90,37 @@ Rollback switches code only. Keep schema changes compatible with the prior versi
 from a separate backup before any destructive migration. See [backup templates](BACKUPS.md). Host validation, backup rehearsal and the public
 traffic switch remain operator work.
 
+## Tech League deadline burst (staging only, operator scheduled)
+
+Use a reviewed staging checkout on Evergarden, **not** the running service directory or its env.
+Reserve the host, network and R2 budget first. The runner starts its own loopback API (port 63340)
+and one-off job worker without crons. It measures origin and R2, not Cloudflare or browser rendering.
+
+1. Choose a fresh 16-character lowercase hex run ID. Provision a dedicated, empty, private
+   `gdgoc-staging-load-<id>` bucket with an expiry rule as a safety net. Issue a staging key restricted
+   to that bucket (list, read, write, copy, delete). Budget up to 40 GiB of uploads, plus reads and
+   temporary server-side copies. Never share the bucket or reuse the ID.
+2. Use a disposable local PostgreSQL 17 cluster on `127.0.0.1:55437`, with `vector` and `pg_trgm`
+   installed in `template1`. Create a non-superuser `league_load` with LOGIN, CREATEDB and access
+   to `postgres`. Keep its privileges and storage separate from the deployed database.
+3. In a clean shell supply only `DEPLOY_TARGET=staging`, `LOAD_PGPASSWORD`, `LOAD_R2_ACCOUNT_ID`,
+   `LOAD_R2_ACCESS_KEY_ID` and `LOAD_R2_SECRET_ACCESS_KEY` from protected operator configuration.
+   Leave normal API, database and provider settings unset. From the repo root, at the approved time:
+   `flock /tmp/gdgoc-heavy.lock bun --no-env-file tools/league-load.ts staging <id>`.
+4. Allow an hour plus setup and cleanup. The script seeds 2,000 synthetic two-person teams across
+   three tracks with registration and document records. Files use synthetic signatures and bytes,
+   60–100% of the profile (10 MiB proposal, 5 MiB poster, 20 MiB total for business). 400 teams
+   start in the first half, 1,000 in the next 25 minutes and 600 in the last five. At most 64 teams
+   run concurrently. Only this API has the synthetic closing time. No external accounts or payments.
+5. Save the JSON report: attempts, receipts, errors by phase/status, p50/p95/p99 and maxima for
+   request, PUT, confirm, save, start lag and successful team-to-receipt times (ms). Every two seconds
+   it samples API RSS (MiB), CPU (% of one core), database transactions and block reads per second,
+   active backends and lock waiters. Nonzero exit means failure, interruption or missing receipts.
+6. Use SIGINT or SIGTERM once to stop, then allow cleanup. Verify the empty-bucket and dropped-DB
+   confirmation. After a crash or incomplete cleanup, stop the private process, verify the run ID,
+   and remove only `league_load_<id>` and its dedicated bucket. Revoke the key and retire the empty
+   bucket and disposable cluster. Never run cleanup against application buckets or databases.
+
 ## Client IP monitor
 
 Optional production-only operator install. The timer runs a separate Bun process once a minute, without

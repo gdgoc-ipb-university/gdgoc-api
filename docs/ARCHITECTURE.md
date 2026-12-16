@@ -139,6 +139,14 @@ For submitted works, the captain gets a signed PUT from `/leagueUploads/request`
 `/leagueUploads/confirm` after the upload. The API verifies the bytes and records the hash. The work
 remains unsubmitted until the captain saves it. The existing audited download serves the team and staff. The captain submits the whole form to `/leagueSubmissions/save`
 with the version that was open. Identical retries return the same receipt.
+Each request, confirmation and save has its own server timestamp at the HTTP handler, after the
+complete body arrives but before session lookup. The submission window uses that timestamp through
+storage work and transaction retries. A save received at the last millisecond counts and its receipt
+shows that time. An upload started on time does not extend the deadline for confirmation or saving.
+The file's upload time records confirmation arrival, not the end of verification. Concurrent confirms
+from the same captain share the in-flight operation. Pass one optional `requestId` per file selection
+to renew an expired PUT or recover a lost response without claiming another upload. Only the same
+captain, team and file metadata may reuse it, and never after verification starts or near cleanup.
 
 Registration documents use `/leagueDocuments`. Reviewers accept them or ask for a replacement with a reason.
 Statements for withdrawals and removals use `/leagueWithdrawals`. Each staff queue has its own review
@@ -146,6 +154,15 @@ permission. The API publishes query names to `staff:documents`, `staff:withdrawa
 inside the transaction. Browser PUTs write only to temporary objects. The API saves the verified bytes
 under a new private key; reusing a PUT cannot change accepted files. The worker deletes superseded files,
 temporary objects and abandoned verification copies through `leagueDocuments.purge`.
+
+The API checks the declared length with HEAD and conditionally copies the incoming ETag to a new
+private key using R2 CopyObject. It verifies that snapshot, not the replayable PUT target. The
+[R2 checksum table](https://developers.cloudflare.com/r2/api/s3/api/#checksum-types) lists SHA-256
+as composite only, not a full-object digest for HEAD. The API therefore hashes the snapshot once
+in sequential GET ranges of at most 1 MiB. For poster dimensions it reads the PNG header (24 bytes)
+or JPEG markers (64 KiB ranges until the frame), reusing those bytes for the hash. Per verification:
+one range in flight, 24 header bytes, up to 10 JPEG marker bytes and constant hash state, excluding
+transport overhead. Copy responses are checked separately; a 200 with an embedded error is not success.
 
 The browser links Discord through Better Auth. A per-account bucket guards `/api/auth/link-social`, and the
 Discord callback queues `discord.join` after the provider account commits. The worker reads a fresh token through
