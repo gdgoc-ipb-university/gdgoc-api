@@ -23,6 +23,10 @@ it("posts a job's last failure once per window, naming the job and the error wit
   expect(posts[0]).toContain("Job: `discordRoles.reconcile`, failed after 4 tries");
   expect(posts[0]).not.toContain("user:pass");
   expect(posts[1]).toContain("`memberCounts.rebuild`, failed after 1 try");
+  await alert("leagueUploads.reconcile", new Error("2 overdue"), 0);
+  await alert("leagueUploads.reconcile", new Error("3 overdue"), 0);
+  expect(posts).toHaveLength(3);
+  expect(posts[2]).toContain("`leagueUploads.reconcile`, overdue");
   expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body))).toMatchObject({ allowed_mentions: { parse: [] } });
 });
 

@@ -121,6 +121,7 @@ export const changeTrack = mutation({
   args: t.Object({ track: trackArg }),
   handler: async (ctx, { track }) => {
     const { team } = await captainTeam(ctx);
+    if (team.handoff && !team.handoff.error) throw new ApiError("LOCKED", "Kategori tidak bisa diganti selama berkas diperiksa.", 409);
     if (team.submittedAt) throw new ApiError("LOCKED", "Kategori tidak bisa diganti setelah timmu mengumpulkan karya.", 409);
     if (team.track === track) return null;
     await edit(ctx, team, { track });

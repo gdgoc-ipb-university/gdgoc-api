@@ -78,6 +78,13 @@
       "when": 1797389956557,
       "tag": "0010_league_request_id",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797390302113,
+      "tag": "0011_league_handoff",
+      "breakpoints": true
     }
   ]
 }

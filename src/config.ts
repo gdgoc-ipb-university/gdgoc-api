@@ -57,6 +57,8 @@ export type Config = {
   leaguePaymentTest: boolean;
   leagueSubmissionsOpen: boolean;
   leagueSubmissionsClosesAt: number;
+  leagueVerificationConcurrency: number;
+  leagueVerificationAlertMinutes: number;
   leagueDocumentsClosesAt: number;
 };
 
@@ -69,6 +71,14 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     return given;
   };
 
+  const leagueVerificationConcurrency = Number(env.LEAGUE_VERIFICATION_CONCURRENCY ?? 8);
+  if (!Number.isInteger(leagueVerificationConcurrency) || leagueVerificationConcurrency < 1 || leagueVerificationConcurrency > 64) {
+    problems.push("LEAGUE_VERIFICATION_CONCURRENCY must be an integer from 1 to 64");
+  }
+  const leagueVerificationAlertMinutes = Number(env.LEAGUE_VERIFICATION_ALERT_MINUTES ?? 5);
+  if (!Number.isSafeInteger(leagueVerificationAlertMinutes) || leagueVerificationAlertMinutes < 1) {
+    problems.push("LEAGUE_VERIFICATION_ALERT_MINUTES must be a positive integer");
+  }
   const port = Number(env.PORT ?? "3340");
   if (!Number.isInteger(port) || port < 1 || port > 65535) problems.push(`PORT must be a port number, not "${env.PORT}"`);
 
@@ -109,6 +119,8 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     ngonleninWebhookSecret: env.NGONLENIN_WEBHOOK_SECRET?.trim() || undefined,
     leaguePaymentTest: env.LEAGUE_PAYMENT_TEST === "true",
     leagueSubmissionsOpen: env.LEAGUE_SUBMISSIONS_OPEN === "true",
+    leagueVerificationConcurrency,
+    leagueVerificationAlertMinutes,
     leagueSubmissionsClosesAt: closeOverride(env.LEAGUE_SUBMISSIONS_CLOSES_AT) ?? submissionClosesAt,
     leagueDocumentsClosesAt: closeOverride(env.LEAGUE_DOCUMENTS_CLOSES_AT) ?? documentsClosesAt,
     leagueTeamsOpen: env.LEAGUE_TEAMS_OPEN === "true",

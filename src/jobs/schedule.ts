@@ -19,6 +19,7 @@ export type CronSpec = {
 };
 
 export const crons = [
+  { name: "leagueUploads.reconcile", cron: "* * * * *", what: "recover missed Tech League file checks and report overdue verification", owner: "#173", retryLimit: 0, missed: "skip" },
   { name: "assignments.cleanupUploads", cron: "17 * * * *", what: "remove unclaimed assignment uploads and profile photos", owner: "#9", retryLimit: 2, missed: "skip" },
   { name: "flags.rebuildBoard", cron: "0 20 * * *", what: "rebuild the Challenge board (03:00 WIB)", owner: "#9", retryLimit: 3, missed: "once" },
   { name: "bogorRun.pruneRuns", cron: "41 20 * * *", what: "remove Bogor Run run records after 30 days", owner: "#15", retryLimit: 3, missed: "once" },

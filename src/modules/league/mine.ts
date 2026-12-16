@@ -77,6 +77,7 @@ export const mine = query({
     if (!row || !team) return { ...common, removal: access.participant.removal, team: null };
     const rows = await roster(ctx, team.id);
     const captain = team.captainId === access.user.id;
+    const verification = team.handoff ? team.handoff.error ? "failed" : "checking" : null;
     const documents = await documentsOf(ctx, team.id, rows), paid = await paidAttempt(ctx, team.id);
     const [version] = await ctx.db.select({ submittedAt: leagueSubmissionVersions.submittedAt, version: leagueSubmissionVersions.version })
       .from(leagueSubmissionVersions).where(eq(leagueSubmissionVersions.teamId, team.id))
@@ -85,11 +86,11 @@ export const mine = query({
       ...common, removal: null,
       team: {
         id: team.id, name: team.name, track: team.track, trackName: trackName(team.track),
-        captain, inviteCode: captain && inviteCodePattern.test(team.inviteToken) ? team.inviteToken : null, trackLocked: Boolean(team.submittedAt),
+        captain, inviteCode: captain && inviteCodePattern.test(team.inviteToken) ? team.inviteToken : null, trackLocked: Boolean(team.submittedAt) || verification === "checking",
         standing: teamStanding(team, rows.length), size: leagueTeamSize,
         lock: lockOf(team), registration: team.registration ? { paid: team.registration.paid } : null, paid: paidOf(paid),
         documents, accepted: !team.withdrawnAt && documents.complete && Boolean(team.registration?.paid || paid),
-        withdrawnAt: team.withdrawnAt, works: { submittedAt: version?.submittedAt ?? null, changed: (version?.version ?? 0) > 1 },
+        withdrawnAt: team.withdrawnAt, works: { submittedAt: version?.submittedAt ?? null, changed: (version?.version ?? 0) > 1, ...(verification && { verification }) },
         members: rows.map((item) => ({
           id: item.id, name: item.participant ?? (item.member || "Peserta"), captain: item.ownerId === team.captainId,
           you: item.id === row.id, joinedAt: item.joinedAt, profile: item.participant !== null,
