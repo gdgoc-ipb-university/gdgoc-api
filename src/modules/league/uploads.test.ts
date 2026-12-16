@@ -74,13 +74,34 @@ describe("Tech League submission files", () => {
     const open = serve(deps, request);
     setSystemTime(last);
     const result = await finish({ request: post, body: { uploadId: first.uploadId } });
-    expect(result.file).toMatchObject({ uploadId: first.uploadId, uploadedAt: last + 1 });
+    expect(result.file).toMatchObject({ uploadId: first.uploadId, uploadedAt: last });
+    const [row] = await t.run((db) => db.select().from(leagueUploads).where(eq(leagueUploads.id, first.uploadId)));
+    expect(row.checkedAt).toBe(last);
     setSystemTime(last);
     const second = await open({ request: post, body: proposal() });
     await expect(finish({ request: post, body: { uploadId: second.uploadId } })).rejects.toMatchObject({ code: "CLOSED" });
     await put(second.url, pdf());
     await expect(finish({ request: post, body: { uploadId: second.uploadId } })).rejects.toMatchObject({ code: "CLOSED" });
     await expect(open({ request: post, body: proposal() })).rejects.toMatchObject({ code: "CLOSED" });
+  });
+
+  it("reuses a lost grant only for the same captain, selection and still-writable object", async () => {
+    const t = await setup();
+    const { captain } = await team(t);
+    const args = { ...proposal(), requestId: crypto.randomUUID() };
+    const [first, retry] = await Promise.all([captain.action(request, args), captain.action(request, args)]);
+    expect(first.uploadId).toBe(retry.uploadId);
+    setSystemTime(Date.now() + 310_000);
+    const renewed = await captain.action(request, args);
+    expect(renewed.uploadId).toBe(first.uploadId);
+    expect(renewed.url).not.toBe(first.url);
+    expect(objectKey(renewed.url)).toBe(objectKey(first.url));
+    expect(await t.sent("leagueDocuments.purge")).toHaveLength(1);
+    expect(await code(captain.action(request, { ...args, size: 1024 }))).toBe("CONFLICT");
+    await put(renewed.url, pdf());
+    await captain.action(confirm, { uploadId: first.uploadId });
+    expect(await code(captain.action(request, args))).toBe("CONFLICT");
+    expect((await captain.action(request, { ...args, requestId: crypto.randomUUID() })).uploadId).not.toBe(first.uploadId);
   });
 
   it("says uploads are not ready while the bucket is unset", async () => {
@@ -100,7 +121,12 @@ describe("Tech League submission files", () => {
     await put(first.url, bytes);
     const stored = { file: { field: "proposal", uploadId: first.uploadId, name: "SoftDev_Tim_Kapten_Proposal.pdf", size: 2048, type: "application/pdf", sha256: await sha256Hex(bytes), uploadedAt: Date.now() } };
     const args = { uploadId: first.uploadId };
-    expect(await Promise.all([captain.action(confirm, args), captain.action(confirm, args)])).toEqual([stored, stored]);
+    const reads: string[] = [];
+    store().onRequest = (req) => { reads.push(req.method); };
+    const [one, two, other] = await Promise.all([captain.action(confirm, args), captain.action(confirm, args), code(mate.action(confirm, args))]);
+    expect([one, two, other]).toEqual([stored, stored, "NOT_FOUND"]);
+    expect(reads).toEqual(["HEAD", "PUT", "GET"]);
+    delete store().onRequest;
     await put(first.url, new Uint8Array(bytes.length));
     expect(await code(t.action(uploadDownload, args))).toBe("NOT_FOUND");
     const url = await mate.action(uploadDownload, args);

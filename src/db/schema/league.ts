@@ -242,6 +242,7 @@ export const leagueSubmissionVersions = pgTable("league_submission_versions", {
 
 export const leagueUploads = pgTable("league_uploads", {
   ...system("leagueUploads"),
+  requestId: text(),
   teamId: text().notNull(),
   season: text().notNull(),
   field: text().notNull(),
