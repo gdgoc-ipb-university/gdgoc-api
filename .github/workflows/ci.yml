@@ -29,7 +29,10 @@ jobs:
           POSTGRES_PASSWORD: gdgoc
           POSTGRES_DB: gdgoc
         ports: ["5432:5432"]
+        # Keep test-only database copies in memory. PostgreSQL still uses its
+        # normal transactions, WAL, constraints and durability settings.
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=1536m
           --health-cmd "pg_isready -U gdgoc" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       DATABASE_URL: postgres://gdgoc:gdgoc@127.0.0.1:5432/gdgoc
@@ -81,7 +84,7 @@ jobs:
 
       - name: Test
         if: steps.changes.outputs.code == 'true'
-        run: bun test/ci.ts --parallel=3
+        run: bun test/ci.ts --parallel=4
 
   cron-handlers:
     # Not a required check: it stays red until every cron in src/jobs/schedule.ts has a handler (#5, the gate Aldio
