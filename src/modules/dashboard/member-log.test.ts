@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import { account, giveRole } from "../../../test/accounts";
@@ -18,13 +18,11 @@ import { member } from "./member";
 
 const page = { numItems: 20, cursor: null };
 let t: ApiTest;
-const tests: ApiTest[] = [];
 beforeEach(async () => {
   t = await apiTest({ APPRECIATION_ADMIN_EMAILS: "owner@example.com" });
-  tests.push(t);
   await t.mutation(seedRoles, {});
 });
-afterAll(() => Promise.all(tests.map((each) => each.database.drop())));
+afterEach(() => t?.database.drop());
 
 const task = (title: string, fields: Partial<typeof assignments.$inferInsert> = {}) => ({
   title, slug: title.toLowerCase().replace(/\W+/g, "-"), description: "Kerjakan.", status: "published" as const, revision: 1, createdBy: "owner",

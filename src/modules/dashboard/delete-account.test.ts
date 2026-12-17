@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { count, eq, getTableColumns, getTableName, is, sql } from "drizzle-orm";
 import { PgTable } from "drizzle-orm/pg-core";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
@@ -31,13 +31,11 @@ const discord = {
   DISCORD_ROLE_IDS: "member=223456789012345678",
 };
 let t: ApiTest;
-const tests: ApiTest[] = [];
 beforeEach(async () => {
   t = await apiTest({ APPRECIATION_ADMIN_EMAILS: "owner@example.com,second-owner@example.com", ...discord }, { queue: true });
-  tests.push(t);
   await t.mutation(seedRoles, {});
 });
-afterAll(() => Promise.all(tests.map((each) => each.database.drop())));
+afterEach(() => t?.database.drop());
 
 it("invalidates both Bogor Run boards on deactivation, reactivation and deletion, not no-ops", async () => {
   const owner = await account(t, "owner@example.com");

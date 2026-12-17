@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
 import { photoLimits } from "../../../packages/shared/src/lib/profile-photo";
 import { type ApiTest, apiTest } from "../../../test/api";
@@ -29,10 +29,8 @@ beforeEach(async () => {
   t = await apiTest({ ...owners, ...bucket.env }, { queue: true });
   tests.push(t);
 });
-afterAll(async () => {
-  await Promise.all(tests.map((each) => each.database.drop()));
-  bucket.stop();
-});
+afterEach(() => Promise.all(tests.splice(0).map((each) => each.database.drop())));
+afterAll(() => { bucket.stop(); });
 
 async function account(email: string, name: string) {
   const id = email.split("@")[0]!, at = new Date();

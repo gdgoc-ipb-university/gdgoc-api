@@ -1,5 +1,5 @@
 import type { Static } from "@sinclair/typebox";
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
 import type { Page } from "../../db/paginate";
 import { cardTokenPattern } from "../../../packages/shared/src/lib/member-card";
@@ -16,13 +16,11 @@ import { ensure, mine, reissue, setRevoked } from "./cards";
 
 const owners = { APPRECIATION_ADMIN_EMAILS: "owner@example.com" };
 let t: ApiTest;
-const tests: ApiTest[] = [];
 beforeEach(async () => {
   t = await apiTest(owners);
-  tests.push(t);
   await t.mutation(seedRoles, {});
 });
-afterAll(() => Promise.all(tests.map((each) => each.database.drop())));
+afterEach(() => t?.database.drop());
 
 let joined = 0;
 async function account(email: string, name: string, { onboarded = true, image = true } = {}) {
