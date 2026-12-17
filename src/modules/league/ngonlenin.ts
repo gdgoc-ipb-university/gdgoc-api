@@ -14,7 +14,7 @@ export const webhookPath = "/league/payments/ngonlenin";
 /** The largest webhook body read; Ngonlenin's is about 250 bytes. */
 const maxBody = 16 * 1024;
 
-const read = t.Union([t.Null(), t.Object({ status: t.String(), amount: t.Number(), paidAt: t.Union([t.Number(), t.Null()]) })]);
+const read = t.Union([t.Null(), t.Literal(404), t.Object({ status: t.String(), amount: t.Number(), paidAt: t.Union([t.Number(), t.Null()]) })]);
 type Read = Static<typeof read>;
 
 async function paymentRow({ db }: MutationCtx, id: string) {
@@ -26,14 +26,21 @@ export function notifyPayment(ctx: MutationCtx, teamId: string) {
   return notifyTeam(ctx, teamId, ["leaguePayments.current", "leagueDocuments.current", "leagueSubmissions.current", "leagueWithdrawals.current"]);
 }
 
-const readOf = (result: Awaited<ReturnType<typeof readPayment>>): Read => result.ok ? { status: result.data.status, amount: result.data.amount, paidAt: result.data.paidAt } : null;
+export function readOf(result: Awaited<ReturnType<typeof readPayment>>): Read {
+  if (!result.ok) return result.status === 404 ? 404 : null;
+  const { status, amount, paidAt } = result.data;
+  return { status, amount, paidAt };
+}
+
+export const finalRead = (expiresAt: number | null, now: number) => expiresAt !== null && now >= expiresAt + lateReadsMs;
 const rupiah = (amount: number) => `Rp${amount.toLocaleString("id-ID")}`;
 
 /**
  * Applies one read of Ngonlenin's payment to its attempt: paid for the attempt's amount marks it paid, however it was
  * before (a payment confirmed late, after it expired, still counts); paid for another amount fails it for staff to look
  * at; failed, cancelled, reversed or refunded fails it; expired or superseded expires it. `final` is the read after
- * expiry: still pending there means expired. A read that failed (null) changes nothing, so the next minute tries again.
+ * expiry plus the late-read window: still pending or not found (404) there means expired. An earlier 404
+ * can be a create not visible yet. Every other read failure (null) leaves the attempt for the next poll.
  * The merchant API's read has no paid time, so the webhook's `paidAt` stands in for it.
  *
  * A team is settled once (#675): its paid state is its earliest paid attempt (`paidAttempt`). Should a second code of
@@ -45,11 +52,12 @@ const rupiah = (amount: number) => `Rp${amount.toLocaleString("id-ID")}`;
 async function settleAttempt(ctx: MutationCtx, row: typeof leaguePayments.$inferSelect, result: Read, via: "webhook" | "poll", final: boolean, paidAt?: number) {
   if (row.status === "paid") return "paid" as const;
   const now = Date.now();
-  if (!result) return "unconfirmed" as const;
+  if (!result || (result === 404 && (!final || row.status !== "pending"))) return "unconfirmed" as const;
   const checked = { checkedAt: now, updatedAt: now };
-  const state = paymentState(result.status);
-  const log = { attempt: row, actor: "ngonlenin" as const, source: via, statusBefore: row.status, amountRead: result.amount, readStatus: result.status };
-  if (state === "paid") {
+  const log = { attempt: row, actor: "ngonlenin" as const, source: via, statusBefore: row.status,
+    ...(result === 404 ? {} : { amountRead: result.amount, readStatus: result.status }) };
+  const state = result === 404 ? null : paymentState(result.status);
+  if (result !== 404 && state === "paid") {
     if (result.amount !== row.amount) {
       const error = `Ngonlenin mencatat lunas ${rupiah(result.amount)}, bukan ${rupiah(row.amount)}.`;
       await ctx.db.update(leaguePayments).set({ ...checked, status: "failed", error }).where(eq(leaguePayments.id, row.id));
@@ -64,16 +72,16 @@ async function settleAttempt(ctx: MutationCtx, row: typeof leaguePayments.$infer
     await logPayment(ctx, { ...log, kind: "paid", statusAfter: "paid", reason, ...(earlier ? { problem: "twice" as const } : {}), key: `paid:${row.id}` });
     return "paid" as const;
   }
-  if (row.status === "pending" && state === "failed") {
+  if (row.status === "pending" && result !== 404 && state === "failed") {
     const error = `Ngonlenin: ${result.status}.`;
     await ctx.db.update(leaguePayments).set({ ...checked, status: "failed", error }).where(eq(leaguePayments.id, row.id));
     await notifyPayment(ctx, row.teamId);
     await logPayment(ctx, { ...log, kind: "failed", statusAfter: "failed", reason: error, problem: "failed", key: `fail:${row.id}` });
   } else if (row.status === "pending" && (state === "expired" || final)) {
-    await ctx.db.update(leaguePayments).set({ ...checked, status: "expired" }).where(eq(leaguePayments.id, row.id));
+    const reason = result === 404 ? "Ngonlenin tidak menemukan pembayaran ini." : undefined;
+    await ctx.db.update(leaguePayments).set({ ...checked, status: "expired", error: reason }).where(eq(leaguePayments.id, row.id));
     await notifyPayment(ctx, row.teamId);
-    // Ngonlenin says expired, or our last read after the expiry still found it unpaid.
-    await logPayment(ctx, { ...log, kind: "expired", actor: state === "expired" ? "ngonlenin" : "system", statusAfter: "expired", key: `expired:${row.id}` });
+    await logPayment(ctx, { ...log, kind: "expired", actor: state === "expired" ? "ngonlenin" : "system", statusAfter: "expired", reason, key: `expired:${row.id}` });
   } else {
     await ctx.db.update(leaguePayments).set(checked).where(eq(leaguePayments.id, row.id));
   }
@@ -118,7 +126,8 @@ export const receive = mutation({
 export const resolve = mutation({
   internal: true,
   args: t.Object({ eventId: t.String(), read }),
-  handler: async (ctx, { eventId, read: result }) => {
+  handler: async (ctx, { eventId, read: answer }) => {
+    const result = answer === 404 ? null : answer; // Webhook reads are never final.
     const [event] = await ctx.db.select().from(leaguePaymentEvents).where(eq(leaguePaymentEvents.id, eventId));
     if (!event) return;
     const readFields = result ? { readStatus: result.status, readAmount: result.amount } : {};
@@ -194,7 +203,7 @@ export const due = query({
       isNotNull(leaguePayments.paymentTransactionId), isNotNull(leaguePayments.expiresAt)))
       .orderBy(sql`${leaguePayments.checkedAt} nulls first`, leaguePayments.expiresAt, leaguePayments.id).limit(200);
     return rows
-      .map((row) => ({ id: row.id, paymentTransactionId: row.paymentTransactionId!, reference: row.reference, final: now >= row.expiresAt! + lateReadsMs }));
+      .map((row) => ({ id: row.id, paymentTransactionId: row.paymentTransactionId!, reference: row.reference, final: finalRead(row.expiresAt, now) }));
   },
 });
 

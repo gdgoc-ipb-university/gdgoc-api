@@ -8,7 +8,7 @@ import { participantAccess } from "../access/permissions";
 import { logPayment } from "./payment-log";
 import { paidAttempt } from "./mine";
 import { myTeam } from "./manage";
-import { notifyPayment, settle } from "./ngonlenin";
+import { finalRead, notifyPayment, readOf, settle } from "./ngonlenin";
 import { membershipOf, requireNoMaintenance } from "./teams";
 import { fail } from "./writer";
 import { amountDue, chargeFor, chargeOf, defaultExpiryMs, isLive, isVaBank, maxAttemptsPerHour, newPaymentReference, qrisLifetimeMs, vaBanksFor } from "../../../packages/shared/src/lib/league-payment";
@@ -120,7 +120,7 @@ export const earlier = query({
       .filter((attempt) => attempt.id !== paymentId && attempt.method !== "transfer" && attempt.status !== "paid" && attempt.status !== "claimed")
       .filter((attempt) => attempt.createdAt > row.createdAt - 86_400_000 && readable(attempt))
       .slice(0, 5)
-      .map((attempt) => ({ id: attempt.id, paymentTransactionId: attempt.paymentTransactionId ?? null, reference: attempt.reference }));
+      .map(({ id, paymentTransactionId, reference, expiresAt }) => ({ id, paymentTransactionId, reference, expiresAt }));
   },
 });
 
@@ -163,10 +163,10 @@ export const create = action({
     }
     if (!tries) {
       for (const row of await ctx.runQuery(earlier, { paymentId })) {
-        const read = await readPayment(config, row);
-        if (!read.ok || paymentState(read.data.status) !== "paid") continue;
-        const { status, amount, paidAt } = read.data;
-        if (await ctx.runMutation(settle, { paymentId: row.id, read: { status, amount, paidAt }, final: false }) !== "paid") continue;
+        const final = finalRead(row.expiresAt, Date.now());
+        const read = readOf(await readPayment(config, row));
+        if (!read || (read === 404 ? !final : paymentState(read.status) !== "paid")) continue;
+        if (await ctx.runMutation(settle, { paymentId: row.id, read, final }) !== "paid") continue;
         await ctx.runMutation(release, { paymentId, error: `Tidak dibuat: pembayaran ${row.reference} ternyata sudah lunas.` });
         return;
       }
