@@ -130,6 +130,32 @@ describe("a new code once the last one expired (#675)", () => {
     expect(ngonlenin.reads.slice(1).sort()).toEqual([first.paymentTransactionId!, second.paymentTransactionId!].sort());
   });
 
+  it.each([-1, 0])("checks a missing old code before creating another at the final-read boundary %+d ms", async (offset) => {
+    const { t, ngonlenin, captain, id, row, attempts } = await pending();
+    ngonlenin.payments.delete(id);
+    setSystemTime(row.expiresAt! + lateReadsMs + offset);
+    await captain.mutation(pay, { method: "qris" });
+    await runDue(t);
+    expect(ngonlenin.reads).toEqual([id]);
+    expect(await attempts()).toMatchObject([{ status: offset < 0 ? "pending" : "expired" }, { status: "pending" }]);
+  });
+
+  it("lets a later paid read override a final 404 instead of issuing a second code", async () => {
+    const { t, ngonlenin, captain, id, row, attempts } = await pending();
+    const payment = ngonlenin.payments.get(id)!;
+    ngonlenin.payments.delete(id);
+    setSystemTime(row.expiresAt! + lateReadsMs);
+    await t.action(poll, {});
+    expect(await attempts()).toMatchObject([{ status: "expired" }]);
+    ngonlenin.payments.set(id, payment);
+    ngonlenin.pay(id);
+    setSystemTime(Date.now() + minute);
+    await captain.mutation(pay, { method: "qris" });
+    await runDue(t);
+    expect(ngonlenin.creates).toHaveLength(1);
+    expect(await attempts()).toMatchObject([{ status: "paid", confirmedVia: "poll", error: null }, { status: "failed" }]);
+  });
+
   it("settles the team instead of making a new code when the old one turns out paid", async () => {
     const { t, ngonlenin, captain, member, id, row, attempts } = await pending();
     setSystemTime(Date.now() + qrisLifetimeMs);
