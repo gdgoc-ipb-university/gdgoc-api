@@ -40,6 +40,7 @@ bun install
 bun run check   # ESLint, then TypeScript
 bun run drift   # packages/shared still matches gdgoc-web
 bun test        # needs DATABASE_URL pointing at a Postgres 17 database
+bun test/ci.ts --parallel=3  # CI migrates one fresh template and clones it for every fixture
 ```
 
 A local database:

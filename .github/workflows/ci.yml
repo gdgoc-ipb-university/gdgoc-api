@@ -81,7 +81,7 @@ jobs:
 
       - name: Test
         if: steps.changes.outputs.code == 'true'
-        run: bun test
+        run: bun test/ci.ts --parallel=3
 
   cron-handlers:
     # Not a required check: it stays red until every cron in src/jobs/schedule.ts has a handler (#5, the gate Aldio

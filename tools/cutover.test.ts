@@ -495,18 +495,17 @@ it("limits production exposure to the named WIB windows, not future daily openin
   expect(late.trace).not.toMatch(/cf update|restart|apply/);
 }, 10000);
 
-it("uses T0 after a failed restart, export, or confirmed forward conflict", () => {
-  for (const fail of ["restart gdgoc-web.service", "export T1.zip", "apply"]) {
-    const f = fixture();
-    const result = f.run("switch", { FAIL: fail, CODE: "2" });
-    expect(result.code).not.toBe(0);
-    expect(result.trace).not.toContain("pg resume");
-    expect(f.link()).toBe("builds/elysia");
-    const back = f.run("rollback");
-    expect(back.code, back.messages).toBe(0);
-    expect(back.trace).toContain("reverse T0.zip");
-  }
-}, 15000);
+// Each fault starts from its own certified checkpoint and exercises a full rollback.
+it.each(["restart gdgoc-web.service", "export T1.zip", "apply"])("uses T0 after %s fails", (fail) => {
+  const f = fixture();
+  const result = f.run("switch", { FAIL: fail, CODE: "2" });
+  expect(result.code).not.toBe(0);
+  expect(result.trace).not.toContain("pg resume");
+  expect(f.link()).toBe("builds/elysia");
+  const back = f.run("rollback");
+  expect(back.code, back.messages).toBe(0);
+  expect(back.trace).toContain("reverse T0.zip");
+}, 5000);
 
 it("fences but refuses an ambiguous delta until the exact snapshot has been reconciled", () => {
   for (const code of ["signal", "1"]) {
