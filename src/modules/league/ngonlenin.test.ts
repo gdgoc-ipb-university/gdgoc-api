@@ -1,4 +1,4 @@
-import { describe, expect, it, setSystemTime } from "bun:test";
+import { describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { lateReadsMs, qrisLifetimeMs } from "../../../packages/shared/src/lib/league-payment";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
@@ -11,12 +11,12 @@ import { poll } from "./ngonlenin";
 
 const setup = gateways();
 
-async function pending() {
-  const t = await setup();
+async function pending(merchant = false) {
+  const t = await setup(merchant ? { NGONLENIN_MERCHANT_ID: "0193f000-0000-7000-8000-00000000abcd" } : {}, merchant);
   const { ngonlenin } = t;
   const id = crypto.randomUUID(), now = Date.now(), teamId = "fixture-team";
   const expiresAt = now + qrisLifetimeMs;
-  ngonlenin.payments.set(id, { id, amount: qris.total, method: "qris", status: "pending", expiresAt });
+  ngonlenin.payments.set(id, { id, reference: "TLfixture", amount: qris.total, method: "qris", status: "pending", expiresAt });
   await t.run((db) => db.insert(leaguePayments).values({
     teamId, season: leagueSeason, method: "qris", wave: "regular", status: "pending",
     reference: "TLfixture", paymentTransactionId: id, amount: qris.total, price: 150000, fee: qris.fee,
@@ -150,6 +150,61 @@ describe("the payment webhook", () => {
   });
 });
 describe("polling pending payments", () => {
+  it.each([false, true])("expires a missing payment exactly once at the final read, but a later paid webhook wins (merchant: %s)", async (merchant) => {
+    const { t, ngonlenin, id, attempts } = await pending(merchant);
+    const [row] = await attempts();
+    const payment = ngonlenin.payments.get(id)!;
+    ngonlenin.payments.delete(id);
+    const log = () => t.run((db) => db.select().from(leaguePaymentLog).where(eq(leaguePaymentLog.paymentId, row.id)));
+    setSystemTime(row.expiresAt! + lateReadsMs - 1);
+    await t.action(poll, {});
+    expect(await attempts()).toEqual([row]);
+    expect(await log()).toEqual([]);
+
+    setSystemTime(Date.now() + 1);
+    await t.action(poll, {});
+    const [expired] = await attempts();
+    expect(expired).toMatchObject({ status: "expired", checkedAt: Date.now(), error: expect.stringContaining("Ngonlenin tidak menemukan") });
+    setSystemTime(Date.now() + minute);
+    await t.action(poll, {});
+    const lookup = merchant ? row.reference : id;
+    expect(ngonlenin.reads).toEqual([lookup, lookup]);
+    expect(await log()).toMatchObject([{ kind: "expired", key: `expired:${row.id}`, actor: "system", source: "poll",
+      statusBefore: "pending", statusAfter: "expired", reason: expired.error, amountRead: null }]);
+
+    ngonlenin.payments.set(id, payment);
+    ngonlenin.pay(id);
+    expect((await webhook(t, paidEvent(id))).status).toBe(200);
+    expect(await attempts()).toMatchObject([{ status: "paid", confirmedVia: "webhook", error: null }]);
+    expect((await log()).filter(event => event.kind === "expired")).toHaveLength(1);
+  });
+
+  it("leaves final HTTP failures, mismatched replies, timeouts and network errors for the next poll", async () => {
+    const { t, ngonlenin, id, attempts } = await pending();
+    const [row] = await attempts();
+    setSystemTime(row.expiresAt! + lateReadsMs);
+    for (const status of [500, 401, 403, 429, 200]) {
+      ngonlenin.fail = () => Response.json({ id: "other", amountCents: row.amount, status: "paid" }, { status });
+      await t.action(poll, {});
+      expect(await attempts()).toEqual([row]);
+      setSystemTime(Date.now() + minute);
+    }
+    ngonlenin.fail = null;
+    const offline = spyOn(globalThis, "fetch").mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"))
+      .mockRejectedValueOnce(new TypeError("Network unreachable"));
+    try {
+      for (let i = 0; i < 2; i++) {
+        await t.action(poll, {});
+        expect(await attempts()).toEqual([row]);
+        setSystemTime(Date.now() + minute);
+      }
+    } finally { offline.mockRestore(); }
+    expect(await t.run((db) => db.select().from(leaguePaymentLog))).toEqual([]);
+    ngonlenin.pay(id);
+    await t.action(poll, {});
+    expect(await attempts()).toMatchObject([{ status: "paid", confirmedVia: "poll" }]);
+  });
+
   it("marks a payment paid within a minute without any webhook", async () => {
     const { t, ngonlenin, id, attempts } = await pending();
     await t.action(poll, {});

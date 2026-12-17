@@ -135,6 +135,10 @@ channel `live` for #4. The judging code stays on the staff side.
 Staff use `/leagueStaff` for the team list, totals and export. Only `league.manage` can import registrations
 through `/league/importRegistrations`, which looks up the current captains again.
 
+Ngonlenin can take time to find a new payment. The minute poll and the check before issuing a new code
+ignore a 404 until ten minutes after expiry. From that instant a 404 expires the pending attempt and
+records the reason once. Other read failures remain retryable. A later confirmed payment still counts.
+
 For submitted works, the captain gets a signed PUT from `/leagueUploads/request` and calls
 `/leagueUploads/confirm` after the upload. The API protects a private snapshot and queues its
 verification in pg-boss. `checking: true` identifies a received file, not a verified download.
