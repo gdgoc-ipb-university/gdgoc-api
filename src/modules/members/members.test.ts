@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { serializeSignedCookie } from "better-call";
 import { eq } from "drizzle-orm";
 import { type ApiTest, apiTest } from "../../../test/api";
@@ -18,14 +18,12 @@ import { mine as supportRequests } from "../programs/tech-support";
 const values = { fullName: "Teman Pengujian", campus: "IPB University", studyProgram: "Ilmu Komputer", instagram: "teman.uji" };
 const steps = [1, 2, 3, 4, 5, 6] as const;
 let t: ApiTest;
-const tests: ApiTest[] = [];
 beforeEach(async () => {
   t = await apiTest({}, { queue: true });
-  tests.push(t);
   // These tests onboard during an open member oprec; oprec.test.ts covers the closed one (gdgoc-web#464).
   await t.run((tx) => tx.insert(memberOprec).values({ open: true, updatedBy: "test", updatedAt: 0 }));
 });
-afterAll(() => Promise.all(tests.map((each) => each.database.drop())));
+afterEach(() => t?.database.drop());
 
 async function member(email = "onboarding@example.com", verified = true) {
   const id = email.split("@")[0]!, at = new Date();

@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { eq, gt } from "drizzle-orm";
 import { divisions } from "../../../packages/shared/src/lib/onboarding";
 import { type ApiTest, apiTest } from "../../../test/api";
@@ -16,12 +16,10 @@ import { audienceCounts, countedStats, deleteProfile, insertProfile, type Member
 const env = { APPRECIATION_ADMIN_EMAILS: "owner@example.com" };
 const config = testConfig(env);
 let t: ApiTest;
-const tests: ApiTest[] = [];
 beforeEach(async () => {
   t = await apiTest(env);
-  tests.push(t);
 });
-afterAll(() => Promise.all(tests.map((each) => each.database.drop())));
+afterEach(() => t?.database.drop());
 
 /** A signed-in account; `onboarded` gives it a completed profile written straight to the table, as before #471. */
 async function account(email: string, { onboarded = true } = {}) {

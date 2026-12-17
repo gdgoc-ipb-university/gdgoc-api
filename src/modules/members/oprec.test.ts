@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, setSystemTime } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, setSystemTime } from "bun:test";
 import { type ApiTest, apiTest } from "../../../test/api";
 import { authUser } from "../../db/schema/auth";
 import { accessLog, memberOprec, memberProfiles } from "../../db/schema/members";
@@ -22,7 +22,7 @@ const at = (iso: string) => setSystemTime(new Date(iso));
 // Between the 2026/27 intake and Tech League's team registration.
 beforeEach(() => at("2026-12-01T10:00:00+07:00"));
 afterEach(() => setSystemTime());
-afterAll(() => Promise.all(tests.map((each) => each.database.drop())));
+afterEach(() => Promise.all(tests.splice(0).map((each) => each.database.drop())));
 
 /** A signed-in account; `onboarded` gives it a completed profile, as a member from before the oprec closed. */
 async function account(email: string, name: string, onboarded = false) {

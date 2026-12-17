@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cardTokenPattern } from "../../../packages/shared/src/lib/member-card";
 import { type ApiTest, apiTest } from "../../../test/api";
@@ -16,18 +16,14 @@ const photo = "https://lh3.googleusercontent.com/a/example=s96-c";
 const owners = { APPRECIATION_ADMIN_EMAILS: "owner@example.com" };
 let bucket: FakeBucket;
 let t: ApiTest;
-const tests: ApiTest[] = [];
 
 beforeAll(() => { bucket = fakeBucket(); });
 beforeEach(async () => {
   t = await apiTest({ ...owners, ...bucket.env });
-  tests.push(t);
   await t.mutation(seedRoles, {});
 });
-afterAll(async () => {
-  await Promise.all(tests.map((each) => each.database.drop()));
-  bucket.stop();
-});
+afterEach(() => t?.database.drop());
+afterAll(() => { bucket.stop(); });
 
 async function account(email: string, name: string, { onboarded = true } = {}) {
   const id = email.split("@")[0]!, at = new Date();

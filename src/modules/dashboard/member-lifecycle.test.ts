@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, setSystemTime } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, setSystemTime } from "bun:test";
 import { type Account, account } from "../../../test/accounts";
 import { type ApiTest, apiTest } from "../../../test/api";
 import { testConfig } from "../../../test/config";
@@ -17,18 +17,14 @@ const owners = { APPRECIATION_ADMIN_EMAILS: "owner@example.com" };
 let bucket: FakeBucket;
 let t: ApiTest;
 let owner: Account;
-const tests: ApiTest[] = [];
 beforeAll(() => { bucket = fakeBucket(); });
 beforeEach(async () => {
   t = await apiTest({ ...owners, ...bucket.env }, { queue: true });
-  tests.push(t);
   await t.mutation(seedRoles, {});
   owner = await account(t, "owner@example.com", { name: "Pemilik Satu" });
 });
-afterAll(async () => {
-  try { await Promise.all(tests.map((each) => each.database.drop())); }
-  finally { bucket.stop(); }
-});
+afterEach(() => t?.database.drop());
+afterAll(() => { bucket.stop(); });
 
 async function openCard(holder: Account) {
   await holder.mutation(ensure, {});

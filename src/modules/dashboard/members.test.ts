@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
 import { type Account, account, giveRole, systemRoleId, takeRole } from "../../../test/accounts";
 import { type ApiTest, apiTest } from "../../../test/api";
@@ -15,13 +15,11 @@ import { exportMembers, members, stats, viewer } from "./members";
 const page = { numItems: 20, cursor: null };
 const everyone = { search: "", filters: {}, page: 1, pageSize: 20 };
 let t: ApiTest;
-const tests: ApiTest[] = [];
 beforeEach(async () => {
   t = await apiTest({ APPRECIATION_ADMIN_EMAILS: "owner@example.com" });
-  tests.push(t);
   await t.mutation(seedRoles, {});
 });
-afterAll(() => Promise.all(tests.map((each) => each.database.drop())));
+afterEach(() => t?.database.drop());
 
 const patch = (who: Account, fields: Partial<typeof memberProfiles.$inferInsert>) =>
   t.run((tx) => tx.update(memberProfiles).set(fields).where(eq(memberProfiles.ownerId, who.id)));

@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
 import { account, giveRole, takeRole } from "../../../test/accounts";
 import { type ApiTest, apiTest } from "../../../test/api";
@@ -17,13 +17,11 @@ import { members, scanStats, stats } from "./members";
 const env = { APPRECIATION_ADMIN_EMAILS: "owner@example.com" };
 const config = testConfig(env);
 let t: ApiTest;
-const tests: ApiTest[] = [];
 beforeEach(async () => {
   t = await apiTest(env, { queue: true });
-  tests.push(t);
   await t.mutation(seedRoles, {});
 });
-afterAll(() => Promise.all(tests.map((each) => each.database.drop())));
+afterEach(() => t?.database.drop());
 
 function expectAgree() {
   return t.run(async (tx) => {
