@@ -2,8 +2,9 @@ import { and, asc, eq, gt, inArray, isNotNull, lt, notExists, sql } from "drizzl
 import { t } from "elysia";
 import { type DmAttachment, dmFailures, type DmFailure, DM_KEPT_MS, DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
 import { choice, list, type Parsed, parsing, record, snowflake, text, whole } from "../../../packages/shared/src/lib/gogo-sync";
-import { gogoDmConversations as conversations, gogoDmMessages as messages } from "../../db/schema/gogo";
+import { gogoDmAudit, gogoDmConversations as conversations, gogoDmMessages as messages } from "../../db/schema/gogo";
 import { mutation, type MutationCtx } from "../../functions";
+import { AUDIT_MS } from "../../../packages/shared/src/lib/gogo";
 import { nextVersion } from "./store";
 
 // Gogo's DMs as the bot sends them, and the staff replies it takes back (gdgoc-web#929, ADR 0028; the contract is
@@ -144,10 +145,11 @@ export async function forgetDms(ctx: MutationCtx, discordId: string) {
   if (gone.length) await nextVersion(ctx);
 }
 
-/** Deletes messages 30 days after they were sent, and conversations with none left. */
+/** Deletes messages 30 days after they were sent, conversations with none left, and audit rows after a year. */
 export async function purgeDms(ctx: MutationCtx, now: number) {
   const { db } = ctx, cutoff = now - DM_KEPT_MS;
   await db.delete(messages).where(lt(messages.sentAt, cutoff));
+  await db.delete(gogoDmAudit).where(lt(gogoDmAudit.at, now - AUDIT_MS));
   const emptied = await db.delete(conversations).where(and(
     lt(conversations.lastMessageAt, cutoff),
     notExists(db.select({ id: messages.id }).from(messages).where(eq(messages.conversationId, conversations.id))),

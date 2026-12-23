@@ -1,0 +1,224 @@
+import { and, asc, count, desc, eq, exists, gt, gte, inArray, sql } from "drizzle-orm";
+import { t } from "elysia";
+import { type DmAction, DM_REPLY_LIMIT, DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
+import { wibDay } from "../../../packages/shared/src/lib/gathering";
+import { pageSlice } from "../../../packages/shared/src/lib/member-table";
+import { startOfDay } from "../../../packages/shared/src/lib/schedule";
+import { after, cursorKey, pageLimit, paginationOpts, toPage } from "../../db/paginate";
+import { authAccount } from "../../db/schema/auth";
+import { discordLinks } from "../../db/schema/discord";
+import { gogoDmAudit as log, gogoDmConversations as conversations, gogoDmMessages as messages } from "../../db/schema/gogo";
+import { memberProfiles } from "../../db/schema/members";
+import { ApiError, mutation, type MutationCtx, query, type QueryCtx } from "../../functions";
+import { requirePermission } from "../access/permissions";
+import { matchesProvider } from "../discord/linking";
+import { dmChanges, forgetDms } from "./dms";
+import { accountNames } from "./names";
+import { gogoState } from "./store";
+
+// The staff side of Gogo's DMs (gdgoc-web#929, ADR 0028): the list, a conversation, replies, handing back and deleting.
+// The page polls with the version it last had; when nothing changed the answer is null after one indexed read.
+
+/** Messages a page of a conversation holds. */
+const THREAD_PAGE = 50;
+/** Changes one poll brings; past it, the page starts over from the latest messages. */
+const POLL_LIMIT = 200;
+
+type Conversation = typeof conversations.$inferSelect;
+
+/** DMs are read under one's own account only: viewing the site as someone must not borrow what they opened today. */
+async function requireDms(ctx: QueryCtx) {
+  const access = await requirePermission(ctx, "gogo.dms");
+  if (access.user.id !== ctx.identity?.subject) throw new ApiError("VIEW_AS_PRIVATE", "DM Gogo tidak bisa dibuka saat melihat situs sebagai orang lain.", 403);
+  return access;
+}
+
+/** The names of members who linked these Discord accounts. */
+async function memberNames({ db }: QueryCtx, discordIds: string[]) {
+  const rows = discordIds.length ? await db.select({ discordId: discordLinks.discordId, name: memberProfiles.fullName }).from(discordLinks)
+    .innerJoin(authAccount, matchesProvider).innerJoin(memberProfiles, eq(memberProfiles.ownerId, discordLinks.ownerId))
+    .where(inArray(discordLinks.discordId, discordIds)) : [];
+  return new Map(rows.map(({ discordId, name }) => [discordId, name]));
+}
+const person = (row: Conversation, member: string | undefined) => ({ name: member || row.name, username: row.username, member: member !== undefined });
+
+const missing = () => new ApiError("NOT_FOUND", "Percakapan ini sudah tidak ada. Mungkin sudah dihapus.", 404);
+async function requireConversation({ db }: QueryCtx, id: string) {
+  const [row] = id.includes("\0") ? [] : await db.select().from(conversations).where(eq(conversations.id, id));
+  if (!row) throw missing();
+  return row;
+}
+
+async function record({ db }: MutationCtx, actorId: string, action: DmAction, discordId: string) {
+  await db.insert(log).values({ at: Date.now(), actorId, action, discordId });
+}
+
+/** Whether the viewer's open of this conversation is on record for today, WIB. */
+function openedToday({ db }: QueryCtx, actorId: string) {
+  return exists(db.select({ id: log.id }).from(log).where(and(
+    eq(log.action, "opened"), eq(log.actorId, actorId), eq(log.discordId, conversations.discordId), gte(log.at, startOfDay(wibDay(Date.now()))),
+  )));
+}
+
+/**
+ * A page of conversations, the latest message first, each with that message; null while nothing changed since `since`.
+ * Gogo's counter moves with every DM change, a deleted conversation included.
+ */
+export const dms = query({
+  args: t.Object({ page: t.Number(), pageSize: t.Number(), since: t.Optional(t.Number()) }),
+  handler: async (ctx, { page, pageSize, since }) => {
+    await requireDms(ctx);
+    const { version } = await gogoState(ctx), { db } = ctx;
+    if (version === since) return null;
+    const [{ total }] = await db.select({ total: count() }).from(conversations) as [{ total: number }];
+    const slice = pageSlice(total, page, pageSize);
+    const rows = await db.select().from(conversations).orderBy(desc(conversations.lastMessageAt), desc(conversations.id)).limit(slice.pageSize).offset(slice.start);
+    const latest = rows.length ? await db.selectDistinctOn([messages.conversationId]).from(messages).where(inArray(messages.conversationId, rows.map(({ id }) => id)))
+      .orderBy(messages.conversationId, desc(messages.sentAt), desc(messages.id)) : [];
+    const lastOf = new Map(latest.map((message) => [message.conversationId, message]));
+    const members = await memberNames(ctx, rows.map(({ discordId }) => discordId));
+    return {
+      version, total, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount,
+      rows: rows.map((row) => {
+        const last = lastOf.get(row.id);
+        return {
+          id: row.id, ...person(row, members.get(row.discordId)), lastMessageAt: row.lastMessageAt, takenOverUntil: row.takenOverUntil,
+          last: last ? { author: last.author, text: last.text, attachments: last.attachments.length, deleted: last.deletedAt !== null, state: last.state } : null,
+        };
+      }),
+    };
+  },
+});
+
+/** A conversation as the page shows it, with these messages, oldest first. */
+async function thread(ctx: QueryCtx, row: Conversation, found: (typeof messages.$inferSelect)[]) {
+  const accountName = accountNames(ctx), members = await memberNames(ctx, [row.discordId]);
+  return {
+    id: row.id, version: row.version, ...person(row, members.get(row.discordId)),
+    takenOverUntil: row.takenOverUntil, takenOverBy: row.takenOverBy ? await accountName(row.takenOverBy) : null,
+    messages: await Promise.all(found.map(async (message) => ({
+      id: message.id, author: message.author, text: message.text, attachments: message.attachments, sentAt: message.sentAt,
+      editedAt: message.editedAt, deleted: message.deletedAt !== null, staff: message.staffId ? await accountName(message.staffId) : null,
+      state: message.state, failure: message.failure,
+    }))),
+  };
+}
+
+/** The latest messages, or those before a cursor, with the cursor of the page before them. */
+async function threadPage(ctx: QueryCtx, row: Conversation, cursor: string | null) {
+  const key = cursorKey(cursor);
+  if (key && (key.length !== 2 || typeof key[0] !== "number" || typeof key[1] !== "string")) throw new ApiError("INVALID_ARGUMENT", "Halaman ini tidak dikenali. Muat ulang halaman.", 400);
+  const rows = await ctx.db.select().from(messages).where(and(
+    eq(messages.conversationId, row.id), key ? after([messages.sentAt, messages.id], key, "desc") : undefined,
+  )).orderBy(desc(messages.sentAt), desc(messages.id)).limit(pageLimit(THREAD_PAGE));
+  const { page, isDone, continueCursor } = toPage(rows, THREAD_PAGE, (message) => [message.sentAt, message.id]);
+  return { ...await thread(ctx, row, page.reverse()), changesOnly: false, before: isDone ? null : continueCursor };
+}
+
+/** Opens a conversation: records who did, once per WIB day, and returns the latest messages. A write, so a view can't do it. */
+export const openDm = mutation({
+  args: t.Object({ id: t.String() }),
+  handler: async (ctx, { id }) => {
+    const { user } = await requireDms(ctx);
+    const row = await requireConversation(ctx, id);
+    const [opened] = await ctx.db.select({ id: conversations.id }).from(conversations).where(and(eq(conversations.id, id), openedToday(ctx, user.id)));
+    if (!opened) await record(ctx, user.id, "opened", row.discordId);
+    return threadPage(ctx, row, null);
+  },
+});
+
+/**
+ * An opened conversation: what changed since the version the page has, null when nothing did, or an older page. Refused
+ * without today's open on record, so reading never skips the audit; the page then opens it again, as after midnight.
+ */
+export const dmThread = query({
+  args: t.Object({ id: t.String(), since: t.Optional(t.Number()), before: t.Optional(t.String()) }),
+  handler: async (ctx, { id, since, before }) => {
+    const { user } = await requireDms(ctx);
+    const [found] = id.includes("\0") ? [] : await ctx.db.select({ row: conversations, opened: sql<boolean>`${openedToday(ctx, user.id)}` }).from(conversations).where(eq(conversations.id, id));
+    if (!found) throw missing();
+    const { row, opened } = found;
+    if (!opened) throw new ApiError("DM_NOT_OPENED", "Buka percakapannya lagi untuk melanjutkan.", 409);
+    if (since === undefined) return threadPage(ctx, row, before ?? null);
+    if (row.version === since) return null;
+    const changed = await ctx.db.select().from(messages).where(and(eq(messages.conversationId, id), gt(messages.version, since)))
+      .orderBy(asc(messages.sentAt), asc(messages.id)).limit(POLL_LIMIT + 1);
+    if (changed.length > POLL_LIMIT) return threadPage(ctx, row, null);
+    return { ...await thread(ctx, row, changed), changesOnly: true, before: null };
+  },
+});
+
+/** Queues a reply for Gogo to send, once per `clientId`, and holds the conversation for 12 hours from now. */
+export const replyDm = mutation({
+  args: t.Object({ id: t.String(), clientId: t.String({ minLength: 8, maxLength: 64 }), text: t.String() }),
+  handler: async (ctx, { id, clientId, ...args }) => {
+    const { user } = await requireDms(ctx);
+    const row = await requireConversation(ctx, id), { db } = ctx;
+    const [queued] = await db.select().from(messages).where(eq(messages.clientId, clientId));
+    if (queued) {
+      if (queued.conversationId === id && queued.staffId === user.id) return { id: queued.id };
+      throw new ApiError("CONFLICT", "Balasan ini sudah pernah dikirim. Muat ulang halaman.", 409);
+    }
+    const text = args.text.replaceAll("\0", "").trim();
+    if (!text) throw new ApiError("INVALID", "Tulis balasannya dulu.", 400);
+    if (text.length > DM_REPLY_LIMIT) throw new ApiError("INVALID", `Terlalu panjang: paling banyak ${DM_REPLY_LIMIT.toLocaleString("id-ID")} karakter.`, 400);
+    const now = Date.now(), changes = dmChanges(ctx);
+    const [reply] = await db.insert(messages).values({
+      conversationId: id, author: "staff", staffId: user.id, clientId, text, attachments: [], sentAt: now, createdAt: now, state: "waiting", version: await changes.next(),
+    }).returning({ id: messages.id });
+    if ((row.takenOverUntil ?? 0) <= now) await record(ctx, user.id, "takenOver", row.discordId);
+    await record(ctx, user.id, "replied", row.discordId);
+    await changes.touch(id, { lastMessageAt: Math.max(now, row.lastMessageAt), takenOverUntil: now + DM_TAKEOVER_MS, takenOverBy: user.id });
+    return { id: reply!.id };
+  },
+});
+
+/** Lets Gogo answer in a conversation again, before the 12 hours are over. */
+export const handBackDm = mutation({
+  args: t.Object({ id: t.String() }),
+  handler: async (ctx, { id }) => {
+    const { user } = await requireDms(ctx);
+    const row = await requireConversation(ctx, id);
+    if ((row.takenOverUntil ?? 0) <= Date.now()) return null;
+    await record(ctx, user.id, "handedBack", row.discordId);
+    await dmChanges(ctx).touch(id, { takenOverUntil: null, takenOverBy: null });
+    return null;
+  },
+});
+
+/** Deletes a conversation on the person's request (/privasi), for those who may also delete accounts. Discord keeps its own copy. */
+export const removeDm = mutation({
+  args: t.Object({ id: t.String() }),
+  handler: async (ctx, { id }) => {
+    const { user } = await requireDms(ctx);
+    await requirePermission(ctx, "members.delete");
+    const row = await requireConversation(ctx, id);
+    await record(ctx, user.id, "deleted", row.discordId);
+    await forgetDms(ctx, row.discordId);
+    return null;
+  },
+});
+
+/** Who opened, answered, held, handed back or deleted conversations, newest first. */
+export const dmAudit = query({
+  args: t.Object({ paginationOpts }),
+  handler: async (ctx, { paginationOpts: { cursor, numItems } }) => {
+    await requireDms(ctx);
+    const key = cursorKey(cursor);
+    if (key && (key.length !== 2 || typeof key[0] !== "number" || typeof key[1] !== "string")) throw new ApiError("INVALID_ARGUMENT", "Halaman ini tidak dikenali. Muat ulang halaman.", 400);
+    const rows = await ctx.db.select().from(log).where(key ? after([log.at, log.id], key, "desc") : undefined)
+      .orderBy(desc(log.at), desc(log.id)).limit(pageLimit(numItems));
+    const result = toPage(rows, numItems, (row) => [row.at, row.id]);
+    const ids = [...new Set(result.page.map(({ discordId }) => discordId))];
+    const members = await memberNames(ctx, ids), accountName = accountNames(ctx);
+    const known = ids.length ? await ctx.db.select({ discordId: conversations.discordId, name: conversations.name }).from(conversations).where(inArray(conversations.discordId, ids)) : [];
+    const names = new Map(known.map(({ discordId, name }) => [discordId, name]));
+    return {
+      ...result,
+      page: await Promise.all(result.page.map(async (row) => ({
+        id: row.id, at: row.at, action: row.action, actor: await accountName(row.actorId),
+        person: { discordId: row.discordId, name: members.get(row.discordId) || names.get(row.discordId) || null },
+      }))),
+    };
+  },
+});

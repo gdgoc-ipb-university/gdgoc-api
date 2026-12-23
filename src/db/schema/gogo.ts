@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { boolean, doublePrecision, index, pgTable, text, uniqueIndex, vector } from "drizzle-orm/pg-core";
-import { type DmAttachment, dmAuthors, dmFailures, dmStates } from "../../../packages/shared/gogo-dm";
+import { dmActions, type DmAttachment, dmAuthors, dmFailures, dmStates } from "../../../packages/shared/gogo-dm";
 import { newId } from "../id";
 import { convexIndex, jsonObject, oneOf, searchIndex, system } from "./convex";
 
@@ -198,4 +198,17 @@ export const gogoDmMessages = pgTable("gogo_dm_messages", {
   oneOf("gogo_dm_messages", t.author, dmAuthors),
   oneOf("gogo_dm_messages", t.state, dmStates),
   oneOf("gogo_dm_messages", t.failure, dmFailures),
+]);
+
+/** Who opened, answered, held, handed back or deleted a conversation: kept a year, by Discord id, never with text. */
+export const gogoDmAudit = pgTable("gogo_dm_audit", {
+  id: row.id,
+  at: doublePrecision().notNull(),
+  actorId: text().notNull(),
+  action: text({ enum: dmActions }).notNull(),
+  discordId: text().notNull(),
+}, (t) => [
+  index("gogo_dm_audit_by_at").on(t.at, t.id),
+  index("gogo_dm_audit_opened").on(t.actorId, t.discordId, t.at).where(sql`${t.action} = 'opened'`),
+  oneOf("gogo_dm_audit", t.action, dmActions),
 ]);
