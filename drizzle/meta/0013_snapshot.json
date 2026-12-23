@@ -1,5 +1,5 @@
 {
-  "id": "a2c9c5ce-30fe-4087-a16e-c44f643a65bd",
+  "id": "11dda88a-a5f6-423d-ac0e-1eb67cf63cf3",
   "prevId": "54cb7f82-43e7-42f7-8cf1-38f947cd8730",
   "version": "7",
   "dialect": "postgresql",
@@ -2267,6 +2267,59 @@
           "value": "\"gogo_dm_messages\".\"failure\" in ('closed', 'gone', 'refused', 'expired')"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.gogo_dm_reads": {
+      "name": "gogo_dm_reads",
+      "schema": "",
+      "columns": {
+        "conversation_id": {
+          "name": "conversation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "read_at": {
+          "name": "read_at",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "gogo_dm_reads_conversation_id_gogo_dm_conversations_id_fk": {
+          "name": "gogo_dm_reads_conversation_id_gogo_dm_conversations_id_fk",
+          "tableFrom": "gogo_dm_reads",
+          "tableTo": "gogo_dm_conversations",
+          "columnsFrom": [
+            "conversation_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "gogo_dm_reads_owner_id_conversation_id_pk": {
+          "name": "gogo_dm_reads_owner_id_conversation_id_pk",
+          "columns": [
+            "owner_id",
+            "conversation_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.gogo_fact_vectors": {

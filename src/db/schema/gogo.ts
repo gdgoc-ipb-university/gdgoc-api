@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, doublePrecision, index, pgTable, text, uniqueIndex, vector } from "drizzle-orm/pg-core";
+import { boolean, doublePrecision, index, pgTable, primaryKey, text, uniqueIndex, vector } from "drizzle-orm/pg-core";
 import { dmActions, type DmAttachment, dmAuthors, dmFailures, dmStates } from "../../../packages/shared/gogo-dm";
 import { newId } from "../id";
 import { convexIndex, jsonObject, oneOf, searchIndex, system } from "./convex";
@@ -199,6 +199,13 @@ export const gogoDmMessages = pgTable("gogo_dm_messages", {
   oneOf("gogo_dm_messages", t.state, dmStates),
   oneOf("gogo_dm_messages", t.failure, dmFailures),
 ]);
+
+/** Up to which message each staff member has read a conversation, for the list's unread mark. */
+export const gogoDmReads = pgTable("gogo_dm_reads", {
+  conversationId: text().notNull().references(() => gogoDmConversations.id, { onDelete: "cascade" }),
+  ownerId: text().notNull(),
+  readAt: doublePrecision().notNull(),
+}, (t) => [primaryKey({ columns: [t.ownerId, t.conversationId] })]);
 
 /** Who opened, answered, held, handed back or deleted a conversation: kept a year, by Discord id, never with text. */
 export const gogoDmAudit = pgTable("gogo_dm_audit", {

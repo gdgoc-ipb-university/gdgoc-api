@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, exists, gt, gte, inArray, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, gt, gte, inArray, isNull, sql } from "drizzle-orm";
 import { t } from "elysia";
 import { type DmAction, DM_REPLY_LIMIT, DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
 import { wibDay } from "../../../packages/shared/src/lib/gathering";
@@ -7,7 +7,7 @@ import { startOfDay } from "../../../packages/shared/src/lib/schedule";
 import { after, cursorKey, pageLimit, paginationOpts, toPage } from "../../db/paginate";
 import { authAccount } from "../../db/schema/auth";
 import { discordLinks } from "../../db/schema/discord";
-import { gogoDmAudit as log, gogoDmConversations as conversations, gogoDmMessages as messages } from "../../db/schema/gogo";
+import { gogoDmAudit as log, gogoDmConversations as conversations, gogoDmMessages as messages, gogoDmReads as reads, gogoRequests } from "../../db/schema/gogo";
 import { memberProfiles } from "../../db/schema/members";
 import { ApiError, mutation, type MutationCtx, query, type QueryCtx } from "../../functions";
 import { requirePermission } from "../access/permissions";
@@ -60,33 +60,46 @@ function openedToday({ db }: QueryCtx, actorId: string) {
   )));
 }
 
+/** Remembers that this account read up to a message; never backwards. */
+async function markRead({ db }: MutationCtx, conversationId: string, ownerId: string, readAt: number) {
+  await db.insert(reads).values({ conversationId, ownerId, readAt })
+    .onConflictDoUpdate({ target: [reads.ownerId, reads.conversationId], set: { readAt: sql`greatest(${reads.readAt}, excluded.read_at)` } });
+}
+
 /**
- * A page of conversations, the latest message first, each with that message; null while nothing changed since `since`.
- * Gogo's counter moves with every DM change, a deleted conversation included.
+ * A page of conversations, the latest message first, each with that message and whether the viewer has one from the person
+ * still to read. `list` is null while nothing changed since `since`: Gogo's counter moves with every DM change, a deleted
+ * conversation included. `lastSeenAt` comes every time, as Gogo being away is just when nothing changes.
  */
 export const dms = query({
   args: t.Object({ page: t.Number(), pageSize: t.Number(), since: t.Optional(t.Number()) }),
   handler: async (ctx, { page, pageSize, since }) => {
-    await requireDms(ctx);
+    const { user } = await requireDms(ctx);
     const { version } = await gogoState(ctx), { db } = ctx;
-    if (version === since) return null;
+    const [bot] = await db.select({ lastSeenAt: gogoRequests.lastSeenAt }).from(gogoRequests).orderBy(gogoRequests.creationTime, gogoRequests.id).limit(1);
+    const lastSeenAt = bot?.lastSeenAt ?? null;
+    if (version === since) return { version, lastSeenAt, list: null };
     const [{ total }] = await db.select({ total: count() }).from(conversations) as [{ total: number }];
     const slice = pageSlice(total, page, pageSize);
     const rows = await db.select().from(conversations).orderBy(desc(conversations.lastMessageAt), desc(conversations.id)).limit(slice.pageSize).offset(slice.start);
     const latest = rows.length ? await db.selectDistinctOn([messages.conversationId]).from(messages).where(inArray(messages.conversationId, rows.map(({ id }) => id)))
       .orderBy(messages.conversationId, desc(messages.sentAt), desc(messages.id)) : [];
     const lastOf = new Map(latest.map((message) => [message.conversationId, message]));
+    const waiting = rows.length ? await db.selectDistinct({ id: messages.conversationId }).from(messages)
+      .leftJoin(reads, and(eq(reads.conversationId, messages.conversationId), eq(reads.ownerId, user.id)))
+      .where(and(inArray(messages.conversationId, rows.map(({ id }) => id)), eq(messages.author, "person"), isNull(messages.deletedAt), gt(messages.sentAt, sql`coalesce(${reads.readAt}, 0)`))) : [];
+    const unread = new Set(waiting.map(({ id }) => id));
     const members = await memberNames(ctx, rows.map(({ discordId }) => discordId));
-    return {
-      version, total, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount,
+    return { version, lastSeenAt, list: {
+      total, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount,
       rows: rows.map((row) => {
         const last = lastOf.get(row.id);
         return {
-          id: row.id, ...person(row, members.get(row.discordId)), lastMessageAt: row.lastMessageAt, takenOverUntil: row.takenOverUntil,
+          id: row.id, ...person(row, members.get(row.discordId)), lastMessageAt: row.lastMessageAt, takenOverUntil: row.takenOverUntil, unread: unread.has(row.id),
           last: last ? { author: last.author, text: last.text, attachments: last.attachments.length, deleted: last.deletedAt !== null, state: last.state } : null,
         };
       }),
-    };
+    } };
   },
 });
 
@@ -123,7 +136,20 @@ export const openDm = mutation({
     const row = await requireConversation(ctx, id);
     const [opened] = await ctx.db.select({ id: conversations.id }).from(conversations).where(and(eq(conversations.id, id), openedToday(ctx, user.id)));
     if (!opened) await record(ctx, user.id, "opened", row.discordId);
-    return threadPage(ctx, row, null);
+    const page = await threadPage(ctx, row, null), last = page.messages.at(-1);
+    if (last) await markRead(ctx, id, user.id, last.sentAt);
+    return page;
+  },
+});
+
+/** The viewer has a newer message of an open conversation on screen: it's no longer unread to them. */
+export const readDm = mutation({
+  args: t.Object({ id: t.String(), readAt: t.Number() }),
+  handler: async (ctx, { id, readAt }) => {
+    const { user } = await requireDms(ctx);
+    const row = await requireConversation(ctx, id);
+    await markRead(ctx, id, user.id, Math.min(readAt, row.lastMessageAt));
+    return null;
   },
 });
 

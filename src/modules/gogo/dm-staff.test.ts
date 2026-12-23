@@ -2,9 +2,9 @@ import { afterEach, beforeAll, describe, expect, it, setSystemTime } from "bun:t
 import { eq, sql } from "drizzle-orm";
 import { DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
 import { type Account, account, giveRole } from "../../../test/accounts";
-import { gogoDmAudit, gogoDmConversations as conversations, gogoDmMessages as messages } from "../../db/schema/gogo";
+import { gogoDmAudit, gogoDmConversations as conversations, gogoDmMessages as messages, gogoRequests } from "../../db/schema/gogo";
 import { roles, viewAs } from "../../db/schema/members";
-import { dmAudit, dms, dmThread, handBackDm, openDm, removeDm, replyDm } from "./dm-staff";
+import { dmAudit, dms, dmThread, handBackDm, openDm, readDm, removeDm, replyDm } from "./dm-staff";
 import { type DmEvent, sync } from "./dms";
 import { linkMember, staffFixture } from "./staff-fixture";
 
@@ -29,20 +29,49 @@ const reply = (id: string, text: string, clientId: string = crypto.randomUUID(),
 const code = (value: string) => expect.objectContaining({ code: value }) as unknown as Error;
 
 describe("the list", () => {
-  it("puts the latest conversation first with its last message and the member's name, and answers null while nothing changed", async () => {
+  it("puts the latest conversation first with its last message and the member's name, and answers without it while nothing changed", async () => {
     setSystemTime(now);
     const { t, member } = world();
     await linkMember(t, member.id, rina.id, "rina.contoh");
     await ingest([said(now - 3_000, "Halo"), said(now - 2_000, "Hai Rina", rina, "gogo"), said(now - 1_000, "Tanya dong", budi)]);
-    const page = (await moderator.query(dms, { page: 1, pageSize: 25 }))!;
-    expect(page.rows).toMatchObject([
+    const page = await moderator.query(dms, { page: 1, pageSize: 25 });
+    expect(page.list!.rows).toMatchObject([
       { name: "Budi", username: "budi.contoh", member: false, last: { author: "person", text: "Tanya dong" } },
       { name: "Rania Member", member: true, last: { author: "gogo", text: "Hai Rina" }, takenOverUntil: null },
     ]);
-    expect(await moderator.query(dms, { page: 1, pageSize: 25, since: page.version })).toBeNull();
+    // Gogo's last call comes along all the same: when Gogo is away, nothing changes.
+    await t.run((tx) => tx.insert(gogoRequests).values({ tokens: 1, tokensAt: now, lastSeenAt: now - 500 }));
+    expect(await moderator.query(dms, { page: 1, pageSize: 25, since: page.version })).toEqual({ version: page.version, lastSeenAt: now - 500, list: null });
     await ingest([{ op: "delete", id: snowflake(now - 1_000) }]);
-    const next = (await moderator.query(dms, { page: 1, pageSize: 25, since: page.version }))!;
-    expect(next.rows[0]).toMatchObject({ name: "Budi", last: { text: "", deleted: true } });
+    const next = await moderator.query(dms, { page: 1, pageSize: 25, since: page.version });
+    expect(next.list!.rows[0]).toMatchObject({ name: "Budi", last: { text: "", deleted: true } });
+  });
+});
+
+describe("unread", () => {
+  it("is each viewer's own: a person's message until they have it on screen, never Gogo's, staff's or a deleted one", async () => {
+    setSystemTime(now);
+    const { owner } = world();
+    await ingest([said(now - 5_000, "Halo")]);
+    const id = await idOf();
+    const unread = async (who: Account) => (await who.query(dms, { page: 1, pageSize: 25 })).list!.rows[0]!.unread;
+    expect(await unread(moderator)).toBe(true);
+    await moderator.mutation(openDm, { id });
+    expect([await unread(moderator), await unread(owner)]).toEqual([false, true]);
+    await ingest([said(now - 4_000, "Hai!", rina, "gogo")]);
+    await reply(id, "Halo, ini pengurus", crypto.randomUUID(), owner);
+    expect(await unread(moderator)).toBe(false);
+    await ingest([said(now - 3_000, "Satu"), said(now - 2_000, "Dua")]);
+    expect(await unread(moderator)).toBe(true);
+    // Read up to the first only, then a late call about an older one.
+    await moderator.mutation(readDm, { id, readAt: now - 3_000 });
+    expect(await unread(moderator)).toBe(true);
+    await moderator.mutation(readDm, { id, readAt: now - 2_000 });
+    await moderator.mutation(readDm, { id, readAt: now - 5_000 });
+    expect(await unread(moderator)).toBe(false);
+    await ingest([said(now - 1_000, "Tiga")]);
+    await ingest([{ op: "delete", id: snowflake(now - 1_000) }]);
+    expect(await unread(moderator)).toBe(false);
   });
 });
 
@@ -178,11 +207,11 @@ it("lets only those who may delete accounts delete a conversation, with its mess
   setSystemTime(now);
   const { t, owner } = world();
   await ingest([said(now - 1_000, "Halo"), said(now - 900, "Lain", budi)]);
-  const id = await idOf(), { version } = (await owner.query(dms, { page: 1, pageSize: 25 }))!;
+  const id = await idOf(), { version } = await owner.query(dms, { page: 1, pageSize: 25 });
   await expect(moderator.mutation(removeDm, { id })).rejects.toEqual(code("FORBIDDEN"));
   await owner.mutation(removeDm, { id });
   expect(await t.run((tx) => tx.select({ text: messages.text }).from(messages))).toEqual([{ text: "Lain" }]);
-  expect((await owner.query(dms, { page: 1, pageSize: 25, since: version }))!.rows).toHaveLength(1);
+  expect((await owner.query(dms, { page: 1, pageSize: 25, since: version })).list!.rows).toHaveLength(1);
   await expect(owner.mutation(openDm, { id })).rejects.toEqual(code("NOT_FOUND"));
   expect(await trail()).toEqual([[owner.id, "deleted", rina.id]]);
 });

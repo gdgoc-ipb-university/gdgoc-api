@@ -3,7 +3,7 @@ import { type RouteDeps, serve } from "../../routes";
 import { channels, saveChannel, resetChannels, activity } from "./channels";
 import { auditLog } from "./audit";
 import { teachers, teacherCandidates, allowTeacher, removeTeacher } from "./teachers";
-import { dmAudit, dms, dmThread, handBackDm, openDm, removeDm, replyDm } from "./dm-staff";
+import { dmAudit, dms, dmThread, handBackDm, openDm, readDm, removeDm, replyDm } from "./dm-staff";
 import { overview, facts, addFact, editFact, pinFact, removeFact } from "./facts";
 
 export const gogoRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/gogo" })
@@ -24,6 +24,7 @@ export const gogoRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/gogo" })
   .post("/removeTeacher", serve(deps, removeTeacher), { body: removeTeacher.args, detail: { tags: ["Gogo"] } })
   .post("/dms", serve(deps, dms), { body: dms.args, detail: { tags: ["Gogo"] } })
   .post("/openDm", serve(deps, openDm), { body: openDm.args, detail: { tags: ["Gogo"] } })
+  .post("/readDm", serve(deps, readDm), { body: readDm.args, detail: { tags: ["Gogo"] } })
   .post("/dmThread", serve(deps, dmThread), { body: dmThread.args, detail: { tags: ["Gogo"] } })
   .post("/replyDm", serve(deps, replyDm), { body: replyDm.args, detail: { tags: ["Gogo"] } })
   .post("/handBackDm", serve(deps, handBackDm), { body: handBackDm.args, detail: { tags: ["Gogo"] } })
