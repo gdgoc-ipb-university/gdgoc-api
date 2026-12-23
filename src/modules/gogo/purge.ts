@@ -4,6 +4,7 @@ import { wibDay } from "../../../packages/shared/src/lib/gathering";
 import { ACTIVITY_MS, AUDIT_MS, TOMBSTONE_MS } from "../../../packages/shared/src/lib/gogo";
 import { gogoActivity, gogoAudit, gogoChannels, gogoDays, gogoFacts, gogoTeachers } from "../../db/schema/gogo";
 import { mutation } from "../../functions";
+import { purgeDms } from "./dms";
 import { gogoState, nextVersion, patchState } from "./store";
 
 // The next daily run takes the rest. Move the reset floor only past tombstones we actually deleted.
@@ -42,6 +43,7 @@ export const purge = mutation({
     const oldDays = db.select({ id: gogoDays.id }).from(gogoDays).where(lt(gogoDays.day, oldDay))
       .orderBy(gogoDays.day, gogoDays.creationTime, gogoDays.id).limit(500);
     await db.delete(gogoDays).where(inArray(gogoDays.id, oldDays));
+    await purgeDms(ctx, now);
     return null;
   },
 });
