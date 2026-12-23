@@ -58,8 +58,8 @@ export function parseDmPush(body: unknown): Parsed<DmPush> {
   });
 }
 
-/** When Discord made an id: a message's own send time. */
-export const snowflakeTime = (id: string) => Number((BigInt(id) >> 22n) + 1_420_070_400_000n);
+/** When Discord made an id: a message's own send time. No BigInt literals: gdgoc-web type-checks this file for ES2017. */
+export const snowflakeTime = (id: string) => Number(BigInt(id) >> BigInt(22)) + 1_420_070_400_000;
 
 /** Changes to conversations in one transaction, which all carry one version of Gogo's counter. */
 export function dmChanges(ctx: MutationCtx) {
