@@ -4,7 +4,7 @@ import { account, giveRole } from "../../../test/accounts";
 import { apiTest, type ApiTest } from "../../../test/api";
 import { authAccount } from "../../db/schema/auth";
 import { discordLinks } from "../../db/schema/discord";
-import { gogoActivity, gogoAudit, gogoChannels, gogoDays, gogoFacts, gogoRequests, gogoState, gogoTeachers } from "../../db/schema/gogo";
+import { gogoActivity, gogoAudit, gogoChannels, gogoDays, gogoDmAudit, gogoDmConversations, gogoFacts, gogoRequests, gogoState, gogoTeachers } from "../../db/schema/gogo";
 import { seedRoles } from "../access/seed";
 
 export const teacherId = "123456789012345678";
@@ -36,7 +36,7 @@ export function staffFixture() {
   afterAll(async () => { await current.t.database.drop(); });
   afterEach(async () => {
     await current.t.run(async (db) => {
-      for (const table of [discordLinks, authAccount, gogoFacts, gogoTeachers, gogoChannels, gogoDays, gogoActivity, gogoAudit, gogoRequests, gogoState]) {
+      for (const table of [discordLinks, authAccount, gogoFacts, gogoTeachers, gogoChannels, gogoDays, gogoActivity, gogoAudit, gogoRequests, gogoState, gogoDmConversations, gogoDmAudit]) {
         await db.delete(table);
       }
     });

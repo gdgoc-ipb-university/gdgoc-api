@@ -4,6 +4,7 @@ import { normalizeEmail } from "../../../packages/shared/src/lib/cohort";
 import { authAccount, authSession, authUser } from "../../db/schema/auth";
 import { gameBests, gamePlayers, gameRuns } from "../../db/schema/bogor-run";
 import { discordLinks, discordLinkTries } from "../../db/schema/discord";
+import { gogoDmReads } from "../../db/schema/gogo";
 import { leagueParticipants, leagueTeamMembers, leagueTeams } from "../../db/schema/league";
 import { type AccountDeletionCounts, accountDeletions, memberCards, roleAssignments } from "../../db/schema/members";
 import {
@@ -86,6 +87,7 @@ export const deleteAccount = mutation({
     // Their DMs with Gogo, by the Discord account they linked (gdgoc-web#929), so before the link goes.
     const [link] = await db.select({ discordId: discordLinks.discordId }).from(discordLinks).where(eq(discordLinks.ownerId, ownerId));
     if (link) await forgetDms(ctx, link.discordId);
+    await db.delete(gogoDmReads).where(eq(gogoDmReads.ownerId, ownerId));
     // The member stays in the Discord server without the roles the site manages; the site's link goes, and the Discord
     // account row with the others below.
     const unlinkedAccounts = await removeLink(ctx, ownerId);

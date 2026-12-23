@@ -119,6 +119,10 @@ export const permissionCatalog = {
     group: "discord", label: "Kelola pengajar Gogo", requires: ["gogo.manage"],
     description: "Menambah dan menghapus pengajar yang dipercaya Gogo.",
   },
+  "gogo.dms": {
+    group: "discord", label: "Baca dan balas DM Gogo", personalData: true, requires: ["gogo.manage"],
+    description: "Membaca isi DM orang dengan Gogo, termasuk dari anggota di bawah 18 tahun, dan membalasnya sebagai Gogo. Setiap percakapan yang dibuka dan setiap balasan tercatat.",
+  },
   "discord.resync": {
     group: "discord", label: "Sinkronkan ulang peran Discord", requires: ["members.view"],
     description: "Menjalankan ulang sinkronisasi peran Discord seorang anggota dari halamannya.",
@@ -162,7 +166,7 @@ export function permissionsIn(group: PermissionGroup): Permission[] {
   return permissions.filter((permission) => permissionCatalog[permission].group === group);
 }
 
-/** What admins held before roles (#696): every staff page, without the owner-only keys or Gogo's teachers. */
+/** What admins held before roles (#696): every staff page, without the owner-only keys, Gogo's teachers or its DMs (#929). */
 export const adminPermissions: readonly Permission[] = [
   "members.view", "members.manage", "assignments.manage", "assignments.review", "programs.view", "programs.manage",
   "gatherings.manage", "cards.manage", "appreciations.review", "techSupport.handle", "league.view", "league.manage",
@@ -198,8 +202,8 @@ export const systemRoles = [
     description: "Memeriksa dokumen pendaftaran Tech League.",
   },
   {
-    system: "gogoModerator", name: "Moderator Discord", permissions: ["gogo.manage", "gogo.teachers.manage"],
-    description: "Mengelola Gogo, termasuk pengajarnya.",
+    system: "gogoModerator", name: "Moderator Discord", permissions: ["gogo.manage", "gogo.teachers.manage", "gogo.dms"],
+    description: "Mengelola Gogo, termasuk pengajarnya, serta membaca dan membalas DM-nya.",
   },
   {
     system: "appreciationTag", name: "Core Team & BoD Media & Creative", permissions: ["appreciations.review"], tagDivision: "Media & Creative",

@@ -16,7 +16,7 @@ import { setActive, setMemberType } from "./modules/dashboard/manage";
 import { create as createTask } from "./modules/programs/assignments";
 import { claimMine, seedCatalyst } from "./modules/programs/cohorts";
 import { authSession, authUser } from "./db/schema/auth";
-import { gogoChannels, gogoFacts, gogoTeachers } from "./db/schema/gogo";
+import { gogoChannels, gogoDmAudit, gogoDmConversations, gogoFacts, gogoTeachers } from "./db/schema/gogo";
 import { gameBests } from "./db/schema/bogor-run";
 import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema/members";
 import { emptyAppreciation } from "../packages/shared/src/lib/appreciation";
@@ -31,6 +31,8 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["start", "targets", "target", "roles"].map((name) => [`viewAs.${name}`, ["impersonate.view"]])),
   ...Object.fromEntries(["overview", "facts", "addFact", "editFact", "pinFact", "removeFact", "channels", "saveChannel", "resetChannels", "activity", "teachers", "auditLog"].map((name) => [`gogo.${name}`, ["gogo.manage"]])),
   ...Object.fromEntries(["teacherCandidates", "allowTeacher", "removeTeacher"].map((name) => [`gogo.${name}`, ["gogo.teachers.manage"]])),
+  ...Object.fromEntries(["dms", "openDm", "readDm", "dmThread", "replyDm", "handBackDm", "dmAudit"].map((name) => [`gogo.${name}`, ["gogo.dms"]])),
+  "gogo.removeDm": ["members.delete", "gogo.dms"],
   "bogorRun.setHidden": ["games.moderate"],
   "league.importRegistrations": ["league.manage"],
   "leagueSubmissions.staffSubmissions": ["league.view"],
@@ -242,6 +244,15 @@ async function liveFact() {
   return row.id;
 }
 
+/** Someone's DM with Gogo; `opened` puts every account's open on record, which reading it further needs. */
+async function matrixDm(opened = false) {
+  const discordId = String(300000000000000000n + BigInt(Math.floor(Math.random() * 1e15)));
+  const [row] = await database.db.insert(gogoDmConversations).values({ discordId, name: "Orang Uji", username: "uji", lastMessageAt: 1, version: 1 }).returning();
+  const actors = opened ? await database.db.select({ id: authUser.id }).from(authUser) : [];
+  if (actors.length) await database.db.insert(gogoDmAudit).values(actors.map(({ id }) => ({ at: Date.now(), actorId: id, action: "opened" as const, discordId })));
+  return row.id;
+}
+
 /** Arguments the narrowest allowed call succeeds with; a mutation's fixture is seeded once per row. */
 const gatheringValues = { title: "Kumpul member", venue: "Javano Coffee", audience: ["member" as const],
   startsAt: toJakartaInput(Date.now() - 3600000), endsAt: toJakartaInput(Date.now() + 3 * 3600000) };
@@ -341,6 +352,14 @@ const ARGS: Arguments = {
     await database.db.insert(gogoTeachers).values({ discordId, allowedAt: 1, allowedBy: "staff", version: 1 });
     return { discordId };
   },
+  "gogo.dms": async () => ({ page: 1, pageSize: 25 }),
+  "gogo.openDm": async () => ({ id: await matrixDm() }),
+  "gogo.readDm": async () => ({ id: await matrixDm(), readAt: 1 }),
+  "gogo.dmThread": async () => ({ id: await matrixDm(true) }),
+  "gogo.replyDm": async () => ({ id: await matrixDm(), clientId: crypto.randomUUID(), text: "Halo" }),
+  "gogo.handBackDm": async () => ({ id: await matrixDm() }),
+  "gogo.removeDm": async () => ({ id: await matrixDm() }),
+  "gogo.dmAudit": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
   "gogo.overview": async () => ({}),
   "gogo.facts": async () => ({ search: "", filter: "all", page: 1, pageSize: 10 }),
   "gogo.addFact": async () => ({ ...fact, pinned: false }),
@@ -551,6 +570,8 @@ const APRESIASI: Role[] = ["apresiasi", "media", ...STAFF];
 const HANDLERS: Role[] = ["handler", "technical", ...STAFF];
 const GOGO: Role[] = ["moderator", ...STAFF];
 const TEACHERS: Role[] = ["moderator", "owner"];
+// Not the Admin role: DMs are private, and an owner adds the key to a role on purpose (gdgoc-web#929).
+const DMS: Role[] = ["moderator", "owner"];
 const LEAGUE: Role[] = ["entrant", "member"];
 
 function cases(allowed: readonly Role[], ...names: string[]): [string, readonly Role[]][] {
@@ -570,6 +591,7 @@ const queries = [
     "gatherings.exportCheckIns", "discordRoles.health"),
   ...cases(GOGO, "gogo.overview", "gogo.facts", "gogo.auditLog", "gogo.teachers", "gogo.channels", "gogo.activity"),
   ...cases(TEACHERS, "gogo.teacherCandidates"),
+  ...cases(DMS, "gogo.dms", "gogo.dmThread", "gogo.dmAudit"),
   ...cases(GRADERS, "assignments.submissions", "assignments.exportPage", "assignments.missing", "assignments.missingContacts"),
   ...cases(APRESIASI, "appreciations.queue", "appreciations.search", "appreciations.history"),
   ...cases(HANDLERS, "techSupport.queue"),
@@ -579,7 +601,7 @@ const queries = [
 ];
 
 const mutations = [
-  ...cases(OWNER, "dashboard.deleteAccount", "discordRoles.resync", "memberOprec.set", "roles.create", "roles.update",
+  ...cases(OWNER, "gogo.removeDm", "dashboard.deleteAccount", "discordRoles.resync", "memberOprec.set", "roles.create", "roles.update",
     "roles.remove", "roles.assign", "roles.unassign", "viewAs.start"),
   ...cases(STAFF, "dashboard.setActive", "dashboard.setMemberType", "dashboard.correctProfile", "assignments.create",
     "assignments.update", "assignments.setStatus", "assignments.remove", "assignments.setReviewer", "bogorRun.setHidden",
@@ -593,6 +615,7 @@ const mutations = [
   ...cases(APRESIASI, "appreciations.review"),
   ...cases(GOGO, "gogo.addFact", "gogo.editFact", "gogo.pinFact", "gogo.removeFact", "gogo.saveChannel", "gogo.resetChannels"),
   ...cases(TEACHERS, "gogo.allowTeacher", "gogo.removeTeacher"),
+  ...cases(DMS, "gogo.openDm", "gogo.readDm", "gogo.replyDm", "gogo.handBackDm"),
   ...cases(MEMBERS.filter((role) => !STAFF.includes(role)), "assignments.submitFlag"),
   ...cases(LEAGUE, "league.create"),
   ...cases(["fresh", "entrant", ...MEMBERS], "league.saveProfile"),
