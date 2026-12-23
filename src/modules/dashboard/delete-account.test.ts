@@ -8,7 +8,7 @@ import * as schema from "../../db/schema";
 import { authAccount, authUser } from "../../db/schema/auth";
 import { gameBests, gamePlayers, gameRuns } from "../../db/schema/bogor-run";
 import { discordLinks, discordLinkTries, discordRoleRemovals } from "../../db/schema/discord";
-import { gogoDmConversations, gogoDmMessages } from "../../db/schema/gogo";
+import { gogoDmConversations, gogoDmMessages, gogoDmReads } from "../../db/schema/gogo";
 import { leagueDocuments, leagueParticipants, leagueTeamMembers, leagueTeams, leagueWithdrawals } from "../../db/schema/league";
 import { accessLog as log, accountDeletions, memberCards, memberProfiles, roles } from "../../db/schema/members";
 import {
@@ -102,6 +102,7 @@ async function belongings(who: Account, email: string, teamId: string) {
     await tx.insert(discordLinks).values({ ownerId, discordId: email === "member@example.com" ? "100000000000000001" : "100000000000000002", linkedAt: now, joinStatus: "joined", attempts: 0 });
     const [dm] = await tx.insert(gogoDmConversations).values({ discordId: email === "member@example.com" ? "100000000000000001" : "100000000000000002", name: "Anggota", username: "anggota", lastMessageAt: now, version: 1 }).returning();
     await tx.insert(gogoDmMessages).values({ conversationId: dm!.id, author: "person", text: `Halo dari ${email}`, attachments: [], sentAt: now, version: 1 });
+    await tx.insert(gogoDmReads).values({ conversationId: dm!.id, ownerId, readAt: now });
     await tx.insert(discordLinkTries).values({ ownerId, tokens: 4, tokensAt: now });
     await tx.insert(leagueParticipants).values({ ownerId, season: leagueSeason, fullName: "Anggota", institutionKind: "campus", campus: "IPB", studyProgram: "Ilmu Komputer", completedAt: now, updatedAt: now });
     await tx.insert(leagueDocuments).values({ teamId, season: leagueSeason, ownerId, kind: "ktm", format: "pdf", key: `league/${ownerId}.pdf`, name: "ktm.pdf", type: "application/pdf", size: 10, status: "stored", review: "waiting", createdBy: ownerId, createdAt: now });

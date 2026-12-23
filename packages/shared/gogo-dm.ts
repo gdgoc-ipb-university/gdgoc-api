@@ -16,5 +16,8 @@ export type DmState = (typeof dmStates)[number];
 /** Why a reply failed: DMs closed or no server in common, the account is gone, Discord refused it, or Gogo was away too long. */
 export const dmFailures = ["closed", "gone", "refused", "expired"] as const;
 export type DmFailure = (typeof dmFailures)[number];
+/** What the DM audit trail records, never with any text. An open counts once per viewer, conversation and WIB day. */
+export const dmActions = ["opened", "replied", "takenOver", "handedBack", "deleted"] as const;
+export type DmAction = (typeof dmActions)[number];
 /** An attachment's name and type; the file stays on Discord. */
 export type DmAttachment = { name: string; type: string | null };
