@@ -8,6 +8,7 @@ import * as schema from "../../db/schema";
 import { authAccount, authUser } from "../../db/schema/auth";
 import { gameBests, gamePlayers, gameRuns } from "../../db/schema/bogor-run";
 import { discordLinks, discordLinkTries, discordRoleRemovals } from "../../db/schema/discord";
+import { gogoDmConversations, gogoDmMessages, gogoDmReads } from "../../db/schema/gogo";
 import { leagueDocuments, leagueParticipants, leagueTeamMembers, leagueTeams, leagueWithdrawals } from "../../db/schema/league";
 import { accessLog as log, accountDeletions, memberCards, memberProfiles, roles } from "../../db/schema/members";
 import {
@@ -99,6 +100,9 @@ async function belongings(who: Account, email: string, teamId: string) {
     await tx.insert(gameBests).values({ ownerId, period: "all", score: 10, name: "Anggota", achievedAt: now, hidden: false });
     await tx.insert(gamePlayers).values({ ownerId });
     await tx.insert(discordLinks).values({ ownerId, discordId: email === "member@example.com" ? "100000000000000001" : "100000000000000002", linkedAt: now, joinStatus: "joined", attempts: 0 });
+    const [dm] = await tx.insert(gogoDmConversations).values({ discordId: email === "member@example.com" ? "100000000000000001" : "100000000000000002", name: "Anggota", username: "anggota", lastMessageAt: now, version: 1 }).returning();
+    await tx.insert(gogoDmMessages).values({ conversationId: dm!.id, author: "person", text: `Halo dari ${email}`, attachments: [], sentAt: now, version: 1 });
+    await tx.insert(gogoDmReads).values({ conversationId: dm!.id, ownerId, readAt: now });
     await tx.insert(discordLinkTries).values({ ownerId, tokens: 4, tokensAt: now });
     await tx.insert(leagueParticipants).values({ ownerId, season: leagueSeason, fullName: "Anggota", institutionKind: "campus", campus: "IPB", studyProgram: "Ilmu Komputer", completedAt: now, updatedAt: now });
     await tx.insert(leagueDocuments).values({ teamId, season: leagueSeason, ownerId, kind: "ktm", format: "pdf", key: `league/${ownerId}.pdf`, name: "ktm.pdf", type: "application/pdf", size: 10, status: "stored", review: "waiting", createdBy: ownerId, createdAt: now });
@@ -159,6 +163,9 @@ describe("deleting an account", () => {
       sessions: 1, accounts: 1, enrolments: 2, mentorGrants: 1, cards: 1, checkIns: 1, helperGrants: 1, techSupportRequests: 1, photos: 1,
       leagueTeams: 3, flagSolves: 1, flagAttempts: 1, discordLinks: 1, leagueParticipants: 1, roleAssignments: 1,
     });
+    // The conversation goes with its messages; the keeper's stays.
+    expect(await t.run((tx) => tx.select({ discordId: gogoDmConversations.discordId }).from(gogoDmConversations))).toEqual([{ discordId: "100000000000000002" }]);
+    expect(await t.run((tx) => tx.select({ text: gogoDmMessages.text }).from(gogoDmMessages))).toEqual([{ text: "Halo dari keeper@example.com" }]);
 
     expect(await ownedRows(member.id)).toEqual(Object.fromEntries(Object.keys(before).map((name) => [name, name in kept ? before[name] : 0])));
     expect(await ownedRows(keeper.id)).toEqual(keeperBefore);

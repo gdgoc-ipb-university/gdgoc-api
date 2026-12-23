@@ -62,6 +62,8 @@ Use `POST /bot/v1/gogo/facts` and `POST /bot/v1/gogo/teachers` to send changes (
 
 The same sync key and size limit apply to `POST /bot/v1/gogo/channels` (public channel inventory), `activity` (daily counts) and `import` (one-time snapshot). A repeated import returns 409 with the known live references.
 
+`POST /bot/v1/gogo/dms` (gdgoc-web#929) takes the DMs people have with Gogo, as new messages, edits and deletes, and what became of the staff replies the bot sent. It answers with the replies still waiting and the conversations staff hold. The bot also calls it with both lists empty, about every 10 seconds, to pick up replies. A message is stored once per Discord id. A reply is handed out until its outcome arrives, so sending it once is the bot's job; after 12 hours it fails instead. The daily `gogo.purge` deletes messages 30 days after they were sent, and deleting an account deletes its conversation. No text goes to the logs.
+
 With `BOT_READ_KEY`, the bot can GET `programs`, `events`, `tasks`, `cohorts`, `member-oprec`, `league`, `league/categories/<slug>` and `changes?since=<epoch-ms>` under `/bot/v1/`. List views cache privately for 60 seconds, league guides for five minutes. Changes use the returned `next` cursor.
 
 `GET /bot/v1/discord/<id>/status` and `/member` use the read key with no caching. Only the linked member may receive task progress in a DM. The API omits scores, answers and feedback.
@@ -259,3 +261,5 @@ Staff with `gogo.manage` can inspect the sync status and manage facts and rules 
 The first `/gogo/saveChannel` makes the dashboard settings authoritative. `/gogo/resetChannels` returns control to the bot environment. `/gogo/activity` reports counts for the last 7, 14 or 30 WIB days.
 
 Listing teachers and reading the Gogo audit log require `gogo.manage`. Only `gogo.teachers.manage` grants candidate search, approval and removal.
+
+Reading and answering Gogo's DMs needs `gogo.dms` (gdgoc-web#929), which Admin doesn't have. `/gogo/openDm` records who opened a conversation, once per WIB day, and returns its latest messages. `/gogo/dmThread` refuses anyone without that day's record. `/gogo/dms` and `/gogo/dmThread` take the version the page last had and leave out what didn't change. `/gogo/dms` also says when Gogo last called and which conversations hold something the viewer hasn't read; `/gogo/readDm` moves that mark. `/gogo/replyDm` queues a reply once per client id and stops Gogo's own answers there for 12 hours; `/gogo/handBackDm` ends that early. `/gogo/removeDm` also needs `members.delete`. `/gogo/dmAudit` lists who did what, without text. None of them answers while viewing the site as another account.

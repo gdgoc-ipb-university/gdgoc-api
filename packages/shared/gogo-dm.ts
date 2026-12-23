@@ -1,0 +1,23 @@
+// What gdgoc-web's DM tab and this API agree on (gdgoc-web#929). gdgoc-web imports it from here, as it does live.ts.
+
+/** Discord's limit for one message. */
+export const DM_REPLY_LIMIT = 2_000;
+/** How long the text of a DM is kept, from when it was sent. */
+export const DM_KEPT_MS = 30 * 86_400_000;
+/** Gogo's own answers stay off this long after the last staff reply; a reply that waited as long fails instead of arriving late. */
+export const DM_TAKEOVER_MS = 12 * 3_600_000;
+
+/** Who wrote a message: the person, Gogo's language model, or staff writing as Gogo. */
+export const dmAuthors = ["person", "gogo", "staff"] as const;
+export type DmAuthor = (typeof dmAuthors)[number];
+/** Where a staff reply is. */
+export const dmStates = ["waiting", "sent", "failed"] as const;
+export type DmState = (typeof dmStates)[number];
+/** Why a reply failed: DMs closed or no server in common, the account is gone, Discord refused it, or Gogo was away too long. */
+export const dmFailures = ["closed", "gone", "refused", "expired"] as const;
+export type DmFailure = (typeof dmFailures)[number];
+/** What the DM audit trail records, never with any text. An open counts once per viewer, conversation and WIB day. */
+export const dmActions = ["opened", "replied", "takenOver", "handedBack", "deleted"] as const;
+export type DmAction = (typeof dmActions)[number];
+/** An attachment's name and type; the file stays on Discord. */
+export type DmAttachment = { name: string; type: string | null };

@@ -1,4 +1,7 @@
-import { boolean, doublePrecision, index, pgTable, text, vector } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, doublePrecision, index, pgTable, primaryKey, text, uniqueIndex, vector } from "drizzle-orm/pg-core";
+import { dmActions, type DmAttachment, dmAuthors, dmFailures, dmStates } from "../../../packages/shared/gogo-dm";
+import { newId } from "../id";
 import { convexIndex, jsonObject, oneOf, searchIndex, system } from "./convex";
 
 // Gogo's community memory, its vectors for search by meaning, teachers, channels, activity and audit. gdgoc-web
@@ -140,3 +143,79 @@ export const gogoRequests = pgTable("gogo_requests", {
   tokensAt: doublePrecision().notNull(),
   lastSeenAt: doublePrecision(),
 });
+
+// The DM inbox (gdgoc-web#929, ADR 0028). These tables never existed in Convex, so their ids carry no table number
+// (`system()` would refuse them while CONVEX_TABLE_NUMBERS is set), and without a `creationTime` the switch's tools leave
+// them out.
+const row = {
+  id: text().primaryKey().$defaultFn(newId),
+  createdAt: doublePrecision().notNull().$defaultFn(() => Date.now()),
+};
+
+/** One person's DM with Gogo. `version` is Gogo's counter at the last change to it or its messages, which the page polls by. */
+export const gogoDmConversations = pgTable("gogo_dm_conversations", {
+  ...row,
+  discordId: text().notNull(),
+  name: text().notNull(),
+  username: text().notNull(),
+  lastMessageAt: doublePrecision().notNull(),
+  /** Gogo's own answers are off until then: 12 hours after the last staff reply. */
+  takenOverUntil: doublePrecision(),
+  takenOverBy: text(),
+  version: doublePrecision().notNull(),
+}, (t) => [
+  uniqueIndex("gogo_dm_conversations_by_discord").on(t.discordId),
+  index("gogo_dm_conversations_by_last").on(t.lastMessageAt, t.id),
+  index("gogo_dm_conversations_by_taken_over").on(t.takenOverUntil),
+]);
+
+/** A message of either side. A staff reply is one from the moment it's queued: `state` says where it is. */
+export const gogoDmMessages = pgTable("gogo_dm_messages", {
+  ...row,
+  conversationId: text().notNull().references(() => gogoDmConversations.id, { onDelete: "cascade" }),
+  /** Unset while a staff reply waits. */
+  discordMessageId: text(),
+  author: text({ enum: dmAuthors }).notNull(),
+  text: text().notNull(),
+  attachments: jsonObject().notNull().$type<DmAttachment[]>(),
+  sentAt: doublePrecision().notNull(),
+  editedAt: doublePrecision(),
+  /** Deleted in Discord: the row stays, without text, until the purge, so a retried push can't bring it back. */
+  deletedAt: doublePrecision(),
+  staffId: text(),
+  /** The id the staff member's browser made, so a retried request queues one reply. */
+  clientId: text(),
+  state: text({ enum: dmStates }),
+  failure: text({ enum: dmFailures }),
+  version: doublePrecision().notNull(),
+}, (t) => [
+  uniqueIndex("gogo_dm_messages_by_discord").on(t.discordMessageId),
+  uniqueIndex("gogo_dm_messages_by_client").on(t.clientId),
+  index("gogo_dm_messages_by_conversation").on(t.conversationId, t.sentAt, t.id),
+  index("gogo_dm_messages_by_version").on(t.conversationId, t.version),
+  index("gogo_dm_messages_by_sent").on(t.sentAt),
+  index("gogo_dm_messages_waiting").on(t.createdAt).where(sql`${t.state} = 'waiting'`),
+  oneOf("gogo_dm_messages", t.author, dmAuthors),
+  oneOf("gogo_dm_messages", t.state, dmStates),
+  oneOf("gogo_dm_messages", t.failure, dmFailures),
+]);
+
+/** Up to which message each staff member has read a conversation, for the list's unread mark. */
+export const gogoDmReads = pgTable("gogo_dm_reads", {
+  conversationId: text().notNull().references(() => gogoDmConversations.id, { onDelete: "cascade" }),
+  ownerId: text().notNull(),
+  readAt: doublePrecision().notNull(),
+}, (t) => [primaryKey({ columns: [t.ownerId, t.conversationId] })]);
+
+/** Who opened, answered, held, handed back or deleted a conversation: kept a year, by Discord id, never with text. */
+export const gogoDmAudit = pgTable("gogo_dm_audit", {
+  id: row.id,
+  at: doublePrecision().notNull(),
+  actorId: text().notNull(),
+  action: text({ enum: dmActions }).notNull(),
+  discordId: text().notNull(),
+}, (t) => [
+  index("gogo_dm_audit_by_at").on(t.at, t.id),
+  index("gogo_dm_audit_opened").on(t.actorId, t.discordId, t.at).where(sql`${t.action} = 'opened'`),
+  oneOf("gogo_dm_audit", t.action, dmActions),
+]);
