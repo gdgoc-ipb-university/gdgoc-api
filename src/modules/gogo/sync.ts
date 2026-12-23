@@ -4,6 +4,7 @@ import { botRateLimit, parseSince, requestsAvailable } from "../../../packages/s
 import { gogoChannels, gogoFacts, gogoRequests, gogoTeachers } from "../../db/schema/gogo";
 import { type FunctionDeps, mutation, query, runMutation, runQuery } from "../../functions";
 import { parseActivityPush, parseChannelPush, parseImport, parseFactPush, parseTeacherPush, type Parsed } from "../../../packages/shared/src/lib/gogo-sync";
+import { parseDmPush, sync as syncDms } from "./dms";
 import * as gogoPush from "./push";
 import { rateLimited, reply, serveKey } from "../bot/access";
 import { factView, gogoState, liveFacts, patchState, type FactView } from "./store";
@@ -111,6 +112,7 @@ const pushes: Record<string, Push> = {
   teachers: push(parseTeacherPush, (ctx, changes) => runMutation(ctx, null, gogoPush.teachers, { changes })),
   channels: push(parseChannelPush, (ctx, channels) => runMutation(ctx, null, gogoPush.channels, { channels })),
   activity: push((body) => parseActivityPush(body, Date.now()), (ctx, { days, skipped }) => runMutation(ctx, null, gogoPush.activity, { days, skipped })),
+  dms: push(parseDmPush, (ctx, value) => runMutation(ctx, null, syncDms, { push: value })),
   import: async (ctx, body) => {
     const parsed = parseImport(body);
     if (!parsed.ok) return bad(parsed.message);

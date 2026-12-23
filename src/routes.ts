@@ -1,3 +1,4 @@
+import { DrizzleQueryError } from "drizzle-orm/errors";
 import {
   type Action, ApiError, ArgumentError, type FunctionDeps, type Identity, type Mutation, type Query, runAction, runMutation, runQuery,
 } from "./functions";
@@ -47,6 +48,16 @@ export function serve<Args extends Query["args"], Result>(deps: RouteDeps, fn: Q
 }
 
 /**
+ * A failed query as the log keeps it: the statement and Postgres's code, never the values. Drizzle writes the values into
+ * its message, and Postgres quotes the row in a constraint's detail; either could be the text of someone's DM.
+ */
+function withoutValues(error: unknown) {
+  if (!(error instanceof DrizzleQueryError)) return error;
+  const cause = error.cause as { errno?: unknown; code?: unknown; constraint?: unknown } | undefined;
+  return { query: error.query, code: cause?.errno ?? cause?.code, constraint: cause?.constraint };
+}
+
+/**
  * One shape for every error a route answers: `{ code, message }`, with the message in Indonesian when a member reads it,
  * and `fields` when a form's refusal names the fields at fault.
  */
@@ -58,6 +69,6 @@ export function errorAnswer(error: unknown, elysiaCode: string | number) {
     return { status: 400, body: { code: "INVALID_ARGUMENT", message: "Data yang dikirim tidak sesuai." } };
   }
   if (elysiaCode === "NOT_FOUND") return { status: 404, body: { code: "NOT_FOUND", message: "Tidak ditemukan." } };
-  console.error("Unhandled error in a route:", error);
+  console.error("Unhandled error in a route:", withoutValues(error));
   return { status: 500, body: { code: "INTERNAL", message: "Terjadi kesalahan. Coba lagi sebentar lagi." } };
 }
