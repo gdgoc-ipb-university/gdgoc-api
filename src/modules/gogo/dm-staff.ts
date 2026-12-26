@@ -1,6 +1,6 @@
 import { and, asc, count, desc, eq, exists, gt, gte, inArray, isNull, sql } from "drizzle-orm";
 import { t } from "elysia";
-import { type DmAction, DM_REPLY_LIMIT, DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
+import { type DmAction, type DmQuote, DM_QUOTE_LENGTH, DM_REPLY_LIMIT, DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
 import { wibDay } from "../../../packages/shared/src/lib/gathering";
 import { pageSlice } from "../../../packages/shared/src/lib/member-table";
 import { startOfDay } from "../../../packages/shared/src/lib/schedule";
@@ -112,9 +112,23 @@ export const dms = query({
   },
 });
 
+/** The messages these ones reply to, by Discord id, looked up at once and only in this conversation. */
+async function quotesOf({ db }: QueryCtx, conversationId: string, found: (typeof messages.$inferSelect)[], accountName: ReturnType<typeof accountNames>) {
+  const ids = [...new Set(found.flatMap(({ replyToDiscordId }) => replyToDiscordId ?? []))];
+  const rows = ids.length ? await db.select({
+    id: messages.id, discordId: messages.discordMessageId, author: messages.author, staffId: messages.staffId, deletedAt: messages.deletedAt,
+    text: sql<string>`left(${messages.text}, ${DM_QUOTE_LENGTH})`, attachments: messages.attachments,
+  }).from(messages).where(and(eq(messages.conversationId, conversationId), inArray(messages.discordMessageId, ids))) : [];
+  return new Map(await Promise.all(rows.map(async ({ id, discordId, author, staffId, deletedAt, text, attachments }): Promise<[string | null, DmQuote]> => {
+    const from = { id, author, staff: staffId ? await accountName(staffId) : null };
+    return [discordId, deletedAt === null ? { state: "kept", ...from, text, file: attachments[0] ?? null } : { state: "deleted", ...from }];
+  })));
+}
+
 /** A conversation as the page shows it, with these messages, oldest first. */
 async function thread(ctx: QueryCtx, row: Conversation, found: (typeof messages.$inferSelect)[]) {
   const accountName = accountNames(ctx), members = await memberNames(ctx, [row.discordId]);
+  const quotes = await quotesOf(ctx, row.id, found, accountName);
   return {
     id: row.id, version: row.version, ...person(row, members.get(row.discordId)),
     takenOverUntil: row.takenOverUntil, takenOverBy: row.takenOverBy ? await accountName(row.takenOverBy) : null,
@@ -122,6 +136,7 @@ async function thread(ctx: QueryCtx, row: Conversation, found: (typeof messages.
       id: message.id, author: message.author, text: message.text, attachments: message.attachments, sentAt: message.sentAt,
       editedAt: message.editedAt, deleted: message.deletedAt !== null, staff: message.staffId ? await accountName(message.staffId) : null,
       state: message.state, failure: message.failure,
+      replyTo: message.replyToDiscordId === null ? null : quotes.get(message.replyToDiscordId) ?? { state: "missing" } satisfies DmQuote,
     }))),
   };
 }
