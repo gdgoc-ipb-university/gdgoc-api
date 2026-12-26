@@ -225,7 +225,7 @@ function channelWith(userId: string, botToken: string) {
 }
 
 /**
- * The files of one message as Discord has them now, with addresses that work for about a day (gdgoc-web#938, ADR 0029).
+ * The files of one message as Discord has them now, with addresses that work for about a day (gdgoc-web#938, ADR 0030).
  * Nothing is stored or logged. An action, so the checks' transaction is over before Discord is asked, and a view can't
  * run it.
  */
