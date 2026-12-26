@@ -1,7 +1,7 @@
 /**
- * Every call the site makes to Discord's REST API: the server join (#242) and the role sync (#243), so tests mock one
- * module. Nothing throws: a call returns `ok` with the data, or the HTTP status (0 when the network failed) with
- * Discord's error code and, for a 429, how long Discord asked us to wait.
+ * Every call the site makes to Discord's REST API: the server join (#242), the role sync (#243) and the files in Gogo's
+ * DMs (gdgoc-web#938), so tests mock one module. Nothing throws: a call returns `ok` with the data, or the HTTP status
+ * (0 when the network failed) with Discord's error code and, for a 429, how long Discord asked us to wait.
  */
 
 const apiBase = "https://discord.com/api/v10";
@@ -33,12 +33,12 @@ export function retryAfter(failure: DiscordFailure, attempt: number) {
 /** Shown in the server's audit log beside each role change the site makes. */
 const roleReason = "Sinkronisasi peran dari website GDGoC IPB";
 
-async function call<T>(path: string, auth: string, init: { method: "GET" | "PUT" | "DELETE"; body?: unknown; reason?: string }): Promise<DiscordResult<T>> {
+async function call<T>(path: string, auth: string, init: { method: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; reason?: string; timeoutMs?: number }): Promise<DiscordResult<T>> {
   let response: Response;
   let text: string;
   try {
     response = await fetch(`${apiBase}${path}`, {
-      method: init.method, signal: AbortSignal.timeout(15_000),
+      method: init.method, signal: AbortSignal.timeout(init.timeoutMs ?? 15_000),
       headers: {
         authorization: auth, "user-agent": userAgent,
         ...(init.body === undefined ? {} : { "content-type": "application/json" }),
@@ -61,6 +61,41 @@ async function call<T>(path: string, auth: string, init: { method: "GET" | "PUT"
     ...(typeof json?.code === "number" ? { code: json.code } : {}),
     ...(response.status === 429 && Number.isFinite(seconds) ? { retryAfterMs: Math.ceil(seconds * 1000) } : {}),
   };
+}
+
+/** Someone waits for these two on a page, so they give up sooner than a job does. */
+const pageTimeoutMs = 8_000;
+
+/** The bot's DM channel with someone (`POST /users/@me/channels`), which Discord makes once and answers with ever after. */
+export async function dmChannel({ userId, botToken }: { userId: string; botToken: string }): Promise<DiscordResult<string>> {
+  if (!snowflake.test(userId)) return { ok: false, status: 400, message: "Invalid Discord ID" };
+  const result = await call<{ id?: unknown }>("/users/@me/channels", `Bot ${botToken}`, { method: "POST", body: { recipient_id: userId }, timeoutMs: pageTimeoutMs });
+  if (!result.ok) return result;
+  const id = result.data?.id;
+  if (typeof id !== "string") return { ok: false, status: result.status, message: "Discord returned no channel" };
+  return { ok: true, status: result.status, data: id };
+}
+
+export type DiscordAttachment = { id: string; name: string; type: string | null; size: number; width: number | null; height: number | null; url: string };
+/** Where Discord serves attachments; an address anywhere else is never passed on. */
+const fileOrigins = ["https://cdn.discordapp.com", "https://media.discordapp.net"];
+
+/**
+ * The attachments of one message (`GET /channels/{channel}/messages/{message}`), each with an address Discord signs anew
+ * for about a day. A deleted message is a 404, code 10008. Never log what this returns: names and addresses are private.
+ */
+export async function messageAttachments({ channelId, messageId, botToken }: { channelId: string; messageId: string; botToken: string }): Promise<DiscordResult<DiscordAttachment[]>> {
+  if (!snowflake.test(channelId) || !snowflake.test(messageId)) return { ok: false, status: 400, message: "Invalid Discord ID" };
+  const result = await call<{ attachments?: unknown }>(`/channels/${channelId}/messages/${messageId}`, `Bot ${botToken}`, { method: "GET", timeoutMs: pageTimeoutMs });
+  if (!result.ok) return result;
+  const found = result.data?.attachments;
+  if (!Array.isArray(found)) return { ok: false, status: result.status, message: "Discord returned no attachments" };
+  const whole = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : null);
+  const data = (found as Record<string, unknown>[]).flatMap(({ id, filename, content_type: type, size, width, height, url }) => {
+    if (typeof id !== "string" || typeof filename !== "string" || typeof url !== "string" || !URL.canParse(url) || !fileOrigins.includes(new URL(url).origin)) return [];
+    return [{ id, name: filename, type: typeof type === "string" ? type : null, size: whole(size) ?? 0, width: whole(width), height: whole(height), url }];
+  });
+  return { ok: true, status: result.status, data };
 }
 
 /** The Discord account behind a member's OAuth token (`identify`). */

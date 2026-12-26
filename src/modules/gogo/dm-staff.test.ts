@@ -1,10 +1,10 @@
-import { afterEach, beforeAll, describe, expect, it, setSystemTime } from "bun:test";
+import { afterEach, beforeAll, describe, expect, it, mock, setSystemTime, spyOn } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
 import { type Account, account, giveRole } from "../../../test/accounts";
 import { gogoDmAudit, gogoDmConversations as conversations, gogoDmMessages as messages, gogoRequests } from "../../db/schema/gogo";
 import { roles, viewAs } from "../../db/schema/members";
-import { dmAudit, dms, dmThread, handBackDm, openDm, readDm, removeDm, replyDm } from "./dm-staff";
+import { dmAttachments, dmAudit, dms, dmThread, handBackDm, openDm, readDm, removeDm, replyDm } from "./dm-staff";
 import { type DmEvent, sync } from "./dms";
 import { linkMember, staffFixture } from "./staff-fixture";
 
@@ -147,6 +147,96 @@ describe("a conversation", () => {
       await expect(owner.query(dms, { page: 1, pageSize: 25 })).rejects.toEqual(code("VIEW_AS_PRIVATE"));
       await expect(owner.mutation(openDm, { id })).rejects.toEqual(code("VIEW_AS_READ_ONLY"));
     } finally { await t.run((tx) => tx.delete(viewAs)); }
+  });
+});
+
+describe("a message's files (gdgoc-web#938)", () => {
+  afterEach(() => { mock.restore(); });
+  const url = "https://cdn.discordapp.com/attachments/1/2/rahasia.png?ex=1&hm=2";
+  const found = () => Response.json({ content: "Rahasia", attachments: [{ id: "1", filename: "rahasia.png", content_type: "image/png", size: 9, width: 80, height: 60, url }] });
+  /** Discord's answers to reading a message, in order; the DM itself always opens. */
+  function discord(...answers: (Response | Error)[]) {
+    const asked: string[] = [];
+    spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL) => {
+      const path = String(input).replace("https://discord.com/api/v10", "");
+      asked.push(path);
+      if (path === "/users/@me/channels") return Response.json({ id: "555" });
+      const next = answers.shift();
+      if (!next || next instanceof Error) throw next ?? new Error("Not expected");
+      return next;
+    }) as typeof fetch);
+    return asked;
+  }
+  /** A new person's message, opened by the moderator; new, as their DM channel is remembered. */
+  let people = 0;
+  async function sent(attachments = [{ name: "rahasia.png", type: "image/png" as string | null }]) {
+    setSystemTime(now);
+    const user = { id: String(423456789012345678n + BigInt(++people)), name: "Tono", username: "tono.contoh" }, at = now - 60_000 + people;
+    await ingest([{ op: "message", id: snowflake(at), author: "person", user, text: "Lihat ini", attachments }]);
+    const id = await idOf(user), page = await moderator.mutation(openDm, { id });
+    return { id, messageId: page.messages[0]!.id, discordMessageId: snowflake(at), user };
+  }
+  const files = ({ id, messageId }: { id: string; messageId: string }, who: Account = moderator) => who.action(dmAttachments, { id, messageId });
+
+  it("come from Discord as it has them now, opening the DM once", async () => {
+    const message = await sent(), asked = discord(found(), found());
+    const expected = [{ id: "1", name: "rahasia.png", type: "image/png", size: 9, width: 80, height: 60, url }];
+    expect(await files(message)).toEqual(expected);
+    expect(await files(message)).toEqual(expected);
+    expect(asked).toEqual(["/users/@me/channels", `/channels/555/messages/${message.discordMessageId}`, `/channels/555/messages/${message.discordMessageId}`]);
+    // Nothing of it stays here.
+    expect(JSON.stringify(await world().t.run((tx) => tx.select().from(messages)))).not.toContain("cdn.discordapp.com");
+  });
+
+  it("are refused without the permission, while viewing as someone, and without today's open, before Discord is asked", async () => {
+    const { t, owner, admin } = world(), message = await sent(), asked = discord();
+    await expect(files(message, admin)).rejects.toEqual(code("FORBIDDEN"));
+    await expect(files(message, owner)).rejects.toEqual(code("DM_NOT_OPENED"));
+    await t.run((tx) => tx.insert(viewAs).values({ sessionId: `s-${owner.id}`, actorId: owner.id, mode: "user", targetId: moderator.id, detail: "user", reason: "Uji", startedAt: now, expiresAt: now + hour }));
+    try { await expect(files(message, owner)).rejects.toEqual(code("VIEW_AS_READ_ONLY")); } finally { await t.run((tx) => tx.delete(viewAs)); }
+    setSystemTime(now + 24 * hour);
+    await expect(files(message)).rejects.toEqual(code("DM_NOT_OPENED"));
+    expect(asked).toEqual([]);
+  });
+
+  it("are refused for a message of another conversation, a deleted one, and a reply still waiting; one without files asks nobody", async () => {
+    const one = await sent(), other = await sent(), asked = discord();
+    await expect(files({ id: one.id, messageId: other.messageId })).rejects.toEqual(code("NOT_FOUND"));
+    const waiting = await reply(one.id, "Sebentar");
+    await expect(files({ id: one.id, messageId: waiting.id })).rejects.toEqual(code("NOT_FOUND"));
+    await ingest([{ op: "delete", id: one.discordMessageId }]);
+    await expect(files(one)).rejects.toEqual(code("NOT_FOUND"));
+    expect(await files(await sent([{ name: "Hore", type: "sticker" }]))).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
+  it.each([
+    ["the message is gone", () => Response.json({ message: "Unknown Message", code: 10008 }, { status: 404 }), "DM_FILES_GONE"],
+    ["a long rate limit", () => Response.json({ message: "Slow down", retry_after: 30 }, { status: 429 }), "DISCORD_BUSY"],
+    ["Discord is down", () => new Response("Bad gateway", { status: 502 }), "DISCORD_BUSY"],
+    ["the network fails", () => new TypeError(`could not fetch ${url}`), "DISCORD_BUSY"],
+    ["the token is refused", () => Response.json({ message: "401: Unauthorized" }, { status: 401 }), "DISCORD_REFUSED"],
+  ])("say why when %s, and log nothing private", async (_, answer, expected) => {
+    const message = await sent();
+    discord(answer());
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    await expect(files(message)).rejects.toEqual(code(expected));
+    expect(Bun.inspect(log.mock.calls)).not.toMatch(/rahasia|discordapp|Lihat ini/i);
+    expect(log).toHaveBeenCalledTimes(expected === "DISCORD_REFUSED" ? 1 : 0);
+  });
+
+  it("wait out a short rate limit once", async () => {
+    const message = await sent();
+    discord(Response.json({ retry_after: 0.01 }, { status: 429 }), found());
+    expect(await files(message)).toHaveLength(1);
+  });
+
+  it("say so when Discord isn't set up", async () => {
+    const message = await sent(), { t } = world(), { discord: settings } = t.config;
+    const asked = discord();
+    t.config.discord = null;
+    try { await expect(files(message)).rejects.toEqual(code("DISCORD_OFF")); } finally { t.config.discord = settings; }
+    expect(asked).toEqual([]);
   });
 });
 
