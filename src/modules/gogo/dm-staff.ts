@@ -28,14 +28,14 @@ const POLL_LIMIT = 200;
 type Conversation = typeof conversations.$inferSelect;
 
 /** DMs are read under one's own account only: viewing the site as someone must not borrow what they opened today. */
-async function requireDms(ctx: QueryCtx) {
+export async function requireDms(ctx: QueryCtx) {
   const access = await requirePermission(ctx, "gogo.dms");
   if (access.user.id !== ctx.identity?.subject) throw new ApiError("VIEW_AS_PRIVATE", "DM Gogo tidak bisa dibuka saat melihat situs sebagai orang lain.", 403);
   return access;
 }
 
 /** The names of members who linked these Discord accounts. */
-async function memberNames({ db }: QueryCtx, discordIds: string[]) {
+export async function memberNames({ db }: QueryCtx, discordIds: string[]) {
   const rows = discordIds.length ? await db.select({ discordId: discordLinks.discordId, name: memberProfiles.fullName }).from(discordLinks)
     .innerJoin(authAccount, matchesProvider).innerJoin(memberProfiles, eq(memberProfiles.ownerId, discordLinks.ownerId))
     .where(inArray(discordLinks.discordId, discordIds)) : [];
@@ -50,7 +50,7 @@ async function requireConversation({ db }: QueryCtx, id: string) {
   return row;
 }
 
-async function record({ db }: MutationCtx, actorId: string, action: DmAction, discordId: string) {
+export async function record({ db }: MutationCtx, actorId: string, action: DmAction, discordId: string) {
   await db.insert(log).values({ at: Date.now(), actorId, action, discordId });
 }
 
@@ -78,16 +78,17 @@ async function markRead({ db }: MutationCtx, conversationId: string, ownerId: st
 /**
  * A page of conversations, the latest message first, each with that message and whether the viewer has one from the person
  * still to read. `list` is null while nothing changed since `since`: Gogo's counter moves with every DM change, a deleted
- * conversation included. `lastSeenAt` comes every time, as Gogo being away is just when nothing changes.
+ * conversation included. `lastSeenAt` comes every time, as Gogo being away is just when nothing changes, and so does
+ * `canStart`: whether the bot running now can start a chat (dm-start.ts).
  */
 export const dms = query({
   args: t.Object({ page: t.Number(), pageSize: t.Number(), since: t.Optional(t.Number()) }),
   handler: async (ctx, { page, pageSize, since }) => {
     const { user } = await requireDms(ctx);
     const { version } = await gogoState(ctx), { db } = ctx;
-    const [bot] = await db.select({ lastSeenAt: gogoRequests.lastSeenAt }).from(gogoRequests).orderBy(gogoRequests.creationTime, gogoRequests.id).limit(1);
-    const lastSeenAt = bot?.lastSeenAt ?? null;
-    if (version === since) return { version, lastSeenAt, list: null };
+    const [bot] = await db.select({ lastSeenAt: gogoRequests.lastSeenAt, startsDms: gogoRequests.startsDms }).from(gogoRequests).orderBy(gogoRequests.creationTime, gogoRequests.id).limit(1);
+    const lastSeenAt = bot?.lastSeenAt ?? null, canStart = bot?.startsDms ?? false;
+    if (version === since) return { version, lastSeenAt, canStart, list: null };
     const [{ total }] = await db.select({ total: count() }).from(conversations) as [{ total: number }];
     const slice = pageSlice(total, page, pageSize);
     const rows = await db.select().from(conversations).orderBy(desc(conversations.lastMessageAt), desc(conversations.id)).limit(slice.pageSize).offset(slice.start);
@@ -99,7 +100,7 @@ export const dms = query({
       .where(and(inArray(messages.conversationId, rows.map(({ id }) => id)), eq(messages.author, "person"), isNull(messages.deletedAt), gt(messages.sentAt, sql`coalesce(${reads.readAt}, 0)`))) : [];
     const unread = new Set(waiting.map(({ id }) => id));
     const members = await memberNames(ctx, rows.map(({ discordId }) => discordId));
-    return { version, lastSeenAt, list: {
+    return { version, lastSeenAt, canStart, list: {
       total, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount,
       rows: rows.map((row) => {
         const last = lastOf.get(row.id);
@@ -209,20 +210,21 @@ const fileMessage = query({
 
 /** A rate limit this short is waited out once, as when several messages with files come into view together. */
 const SHORT_WAIT_MS = 2_000;
-async function patiently<T>(ask: () => Promise<DiscordResult<T>>) {
+export async function patiently<T>(ask: () => Promise<DiscordResult<T>>) {
   const answer = await ask();
   if (answer.ok || answer.status !== 429 || (answer.retryAfterMs ?? Infinity) > SHORT_WAIT_MS) return answer;
   await Bun.sleep(answer.retryAfterMs!);
   return ask();
 }
 
-/** Why Discord didn't give the files. Only its status and code reach the log. */
-function fileRefusal(failure: DiscordFailure) {
-  if (failure.status === 404) return new ApiError("DM_FILES_GONE", "Pesan ini sudah dihapus di Discord.", 410);
+/** Why Discord didn't answer with what was asked for, a 404 aside. Only its status and code reach the log. */
+export function discordRefusal(failure: DiscordFailure, asked: string, refused: string) {
   if (isRetryable(failure)) return new ApiError("DISCORD_BUSY", "Discord sedang sibuk atau tidak bisa dihubungi.", 503);
-  console.error("Discord refused a DM's attachments:", { status: failure.status, code: failure.code });
-  return new ApiError("DISCORD_REFUSED", "Discord menolak memberi lampiran ini.", 503);
+  console.error(`Discord refused ${asked}:`, { status: failure.status, code: failure.code });
+  return new ApiError("DISCORD_REFUSED", refused, 503);
 }
+const fileRefusal = (failure: DiscordFailure) => failure.status === 404 ? new ApiError("DM_FILES_GONE", "Pesan ini sudah dihapus di Discord.", 410)
+  : discordRefusal(failure, "a DM's attachments", "Discord menolak memberi lampiran ini.");
 
 /** The bot's DM channels by person, in memory only: Discord never changes one, and limits how fast a bot asks. */
 const channels = new Map<string, Promise<DiscordResult<string>>>();
@@ -259,21 +261,33 @@ export const dmAttachments = action({
   },
 });
 
+/** What staff write as Gogo, checked. */
+export function staffText(value: string) {
+  const text = value.replaceAll("\0", "").trim();
+  if (!text) throw new ApiError("INVALID", "Tulis pesannya dulu.", 400);
+  if (text.length > DM_REPLY_LIMIT) throw new ApiError("INVALID", `Terlalu panjang: paling banyak ${DM_REPLY_LIMIT.toLocaleString("id-ID")} karakter.`, 400);
+  return text;
+}
+
+/** The message a browser's request queued before, under `clientId`; refused when it isn't this staff member's. */
+export async function queuedBy({ db }: QueryCtx, clientId: string, ownerId: string) {
+  const [queued] = await db.select().from(messages).where(eq(messages.clientId, clientId));
+  if (queued && queued.staffId !== ownerId) throw new ApiError("CONFLICT", "Pesan ini sudah pernah dikirim. Muat ulang halaman.", 409);
+  return queued;
+}
+
 /** Queues a reply for Gogo to send, once per `clientId`, and holds the conversation for 12 hours from now. */
 export const replyDm = mutation({
   args: t.Object({ id: t.String(), clientId: t.String({ minLength: 8, maxLength: 64 }), text: t.String() }),
   handler: async (ctx, { id, clientId, ...args }) => {
     const { user } = await requireDms(ctx);
     const row = await requireConversation(ctx, id), { db } = ctx;
-    const [queued] = await db.select().from(messages).where(eq(messages.clientId, clientId));
+    const queued = await queuedBy(ctx, clientId, user.id);
     if (queued) {
-      if (queued.conversationId === id && queued.staffId === user.id) return { id: queued.id };
+      if (queued.conversationId === id) return { id: queued.id };
       throw new ApiError("CONFLICT", "Balasan ini sudah pernah dikirim. Muat ulang halaman.", 409);
     }
-    const text = args.text.replaceAll("\0", "").trim();
-    if (!text) throw new ApiError("INVALID", "Tulis balasannya dulu.", 400);
-    if (text.length > DM_REPLY_LIMIT) throw new ApiError("INVALID", `Terlalu panjang: paling banyak ${DM_REPLY_LIMIT.toLocaleString("id-ID")} karakter.`, 400);
-    const now = Date.now(), changes = dmChanges(ctx);
+    const text = staffText(args.text), now = Date.now(), changes = dmChanges(ctx);
     const [reply] = await db.insert(messages).values({
       conversationId: id, author: "staff", staffId: user.id, clientId, text, attachments: [], sentAt: now, createdAt: now, state: "waiting", version: await changes.next(),
     }).returning({ id: messages.id });
