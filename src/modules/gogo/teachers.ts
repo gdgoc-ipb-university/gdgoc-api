@@ -12,7 +12,8 @@ import { currentLinks } from "../discord/linking";
 import { accountNames, discordNames } from "./names";
 import { audit, nextVersion } from "./store";
 
-async function matches(ctx: QueryCtx, term: string, limit: number, username = false) {
+/** Members who linked Discord, found by name or by Discord username. */
+export async function linkedMatches(ctx: QueryCtx, term: string, limit: number, username = false) {
   const search = nameSearch(term);
   if (!search) return [];
   const profile = memberProfiles, link = currentLinks(ctx).as("link");
@@ -31,7 +32,7 @@ export const teachers = query({
     const all = await ctx.db.select().from(gogoTeachers).where(isNull(gogoTeachers.removedAt))
       .orderBy(desc(gogoTeachers.allowedAt), gogoTeachers.creationTime, gogoTeachers.id);
     const term = search.trim().slice(0, 80);
-    const linked = new Set(term.length >= 2 ? (await matches(ctx, term, 50)).map((row) => row.discordId) : []);
+    const linked = new Set(term.length >= 2 ? (await linkedMatches(ctx, term, 50)).map((row) => row.discordId) : []);
     const found = term ? all.filter((row) => linked.has(row.discordId) || matchesSearch(term, row.name, row.discordId)) : all;
     const slice = pageSlice(found.length, page, pageSize);
     const discordName = discordNames(ctx), accountName = accountNames(ctx);
@@ -58,7 +59,7 @@ export const teacherCandidates = query({
     await requirePermission(ctx, "gogo.teachers.manage");
     const term = search.trim();
     if (term.length < 2) return [];
-    const pairs = [...await matches(ctx, term, 25), ...await matches(ctx, term, 25, true)];
+    const pairs = [...await linkedMatches(ctx, term, 25), ...await linkedMatches(ctx, term, 25, true)];
     const ids = pairs.flatMap(({ discordId }) => discordId ? [discordId] : []);
     const existing = await ctx.db.select({ id: gogoTeachers.discordId }).from(gogoTeachers)
       .where(and(inArray(gogoTeachers.discordId, ids), isNull(gogoTeachers.removedAt)));

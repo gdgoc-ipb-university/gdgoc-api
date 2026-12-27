@@ -1,6 +1,6 @@
 // convex/access.test.ts over signed HTTP. Seeded accounts check the actual grants independently of the custom
 // roles below: a route can check the right key while the wrong people hold it.
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { serializeSignedCookie } from "better-call";
 import { eq } from "drizzle-orm";
 import { leagueSeason } from "../packages/shared/src/lib/league-team";
@@ -31,7 +31,7 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["start", "targets", "target", "roles"].map((name) => [`viewAs.${name}`, ["impersonate.view"]])),
   ...Object.fromEntries(["overview", "facts", "addFact", "editFact", "pinFact", "removeFact", "channels", "saveChannel", "resetChannels", "activity", "teachers", "auditLog"].map((name) => [`gogo.${name}`, ["gogo.manage"]])),
   ...Object.fromEntries(["teacherCandidates", "allowTeacher", "removeTeacher"].map((name) => [`gogo.${name}`, ["gogo.teachers.manage"]])),
-  ...Object.fromEntries(["dms", "openDm", "readDm", "dmThread", "dmAttachments", "replyDm", "handBackDm", "dmAudit"].map((name) => [`gogo.${name}`, ["gogo.dms"]])),
+  ...Object.fromEntries(["dms", "openDm", "readDm", "dmThread", "dmAttachments", "replyDm", "handBackDm", "dmRecipients", "dmRecipient", "startDm", "dmAudit"].map((name) => [`gogo.${name}`, ["gogo.dms"]])),
   "gogo.removeDm": ["members.delete", "gogo.dms"],
   "bogorRun.setHidden": ["games.moderate"],
   "league.importRegistrations": ["league.manage"],
@@ -362,6 +362,13 @@ const ARGS: Arguments = {
     return { id, messageId: row.id };
   },
   "gogo.replyDm": async () => ({ id: await matrixDm(), clientId: crypto.randomUUID(), text: "Halo" }),
+  "gogo.dmRecipients": async () => ({ search: "uji" }),
+  "gogo.dmRecipient": async () => ({ username: "uji.contoh" }),
+  // Someone with a conversation, which it opens.
+  "gogo.startDm": async () => {
+    const [{ discordId }] = await database.db.select().from(gogoDmConversations).where(eq(gogoDmConversations.id, await matrixDm()));
+    return { discordId, clientId: crypto.randomUUID(), text: "Halo" };
+  },
   "gogo.handBackDm": async () => ({ id: await matrixDm() }),
   "gogo.removeDm": async () => ({ id: await matrixDm() }),
   "gogo.dmAudit": async () => ({ paginationOpts: { numItems: 10, cursor: null } }),
@@ -521,8 +528,13 @@ function post(route: string, body: object, cookie?: string) {
 }
 
 // Each matrix gets its own database so a successful mutation never consumes the other matrix's fixture.
+// `gogo.dmRecipient` looks for someone in the server.
+const discord = { DISCORD_CLIENT_ID: "client", DISCORD_CLIENT_SECRET: "secret", DISCORD_BOT_TOKEN: "bot-token", DISCORD_GUILD_ID: "900000000000000000" };
+const asked = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => Response.json([{ user: { id: "123456789012345678", username: "uji.contoh" } }]), { preconnect: fetch.preconnect }));
+afterAll(() => asked.mockRestore());
+
 async function setup(env: Record<string, string> = {}) {
-  const t = await apiTest(env, { queue: true });
+  const t = await apiTest({ ...discord, ...env }, { queue: true });
   ({ database, config } = t);
   app = createApp(t.deps);
   await app.modules;
@@ -596,7 +608,7 @@ const queries = [
     "gatherings.exportCheckIns", "discordRoles.health"),
   ...cases(GOGO, "gogo.overview", "gogo.facts", "gogo.auditLog", "gogo.teachers", "gogo.channels", "gogo.activity"),
   ...cases(TEACHERS, "gogo.teacherCandidates"),
-  ...cases(DMS, "gogo.dms", "gogo.dmThread", "gogo.dmAudit"),
+  ...cases(DMS, "gogo.dms", "gogo.dmThread", "gogo.dmRecipients", "gogo.dmAudit"),
   ...cases(GRADERS, "assignments.submissions", "assignments.exportPage", "assignments.missing", "assignments.missingContacts"),
   ...cases(APRESIASI, "appreciations.queue", "appreciations.search", "appreciations.history"),
   ...cases(HANDLERS, "techSupport.queue"),
@@ -620,7 +632,7 @@ const mutations = [
   ...cases(APRESIASI, "appreciations.review"),
   ...cases(GOGO, "gogo.addFact", "gogo.editFact", "gogo.pinFact", "gogo.removeFact", "gogo.saveChannel", "gogo.resetChannels"),
   ...cases(TEACHERS, "gogo.allowTeacher", "gogo.removeTeacher"),
-  ...cases(DMS, "gogo.openDm", "gogo.readDm", "gogo.dmAttachments", "gogo.replyDm", "gogo.handBackDm"),
+  ...cases(DMS, "gogo.openDm", "gogo.readDm", "gogo.dmAttachments", "gogo.replyDm", "gogo.dmRecipient", "gogo.startDm", "gogo.handBackDm"),
   ...cases(MEMBERS.filter((role) => !STAFF.includes(role)), "assignments.submitFlag"),
   ...cases(LEAGUE, "league.create"),
   ...cases(["fresh", "entrant", ...MEMBERS], "league.saveProfile"),
