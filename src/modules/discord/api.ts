@@ -76,26 +76,38 @@ export async function dmChannel({ userId, botToken }: { userId: string; botToken
   return { ok: true, status: result.status, data: id };
 }
 
-export type DiscordAttachment = { id: string; name: string; type: string | null; size: number; width: number | null; height: number | null; url: string };
+export type DiscordAttachment = { kind: "file"; id: string; name: string; type: string | null; size: number; width: number | null; height: number | null; url: string };
+/** `url` is null for a Lottie sticker, an animation in JSON of which Discord serves no picture; `still` doesn't move. */
+export type DiscordSticker = { kind: "sticker"; id: string; name: string; url: string | null; still: string | null };
 /** Where Discord serves attachments; an address anywhere else is never passed on. */
 const fileOrigins = ["https://cdn.discordapp.com", "https://media.discordapp.net"];
 
+/** Discord's sticker formats: PNG, APNG, Lottie and GIF. GIF ones are only on the media host. */
+function sticker({ id, name, format_type: format }: Record<string, unknown>): DiscordSticker[] {
+  if (typeof id !== "string" || !snowflake.test(id) || typeof name !== "string") return [];
+  const url = format === 1 || format === 2 ? `https://cdn.discordapp.com/stickers/${id}.png` : format === 4 ? `https://media.discordapp.net/stickers/${id}.gif` : null;
+  return [{ kind: "sticker", id, name, url, still: url && `https://media.discordapp.net/stickers/${id}.webp?size=320` }];
+}
+
 /**
  * The attachments of one message (`GET /channels/{channel}/messages/{message}`), each with an address Discord signs anew
- * for about a day. A deleted message is a 404, code 10008. Never log what this returns: names and addresses are private.
+ * for about a day, then its stickers, whose addresses are public and last. A deleted message is a 404, code 10008. Never
+ * log what this returns: names and addresses are private.
  */
-export async function messageAttachments({ channelId, messageId, botToken }: { channelId: string; messageId: string; botToken: string }): Promise<DiscordResult<DiscordAttachment[]>> {
+export async function messageFiles({ channelId, messageId, botToken }: { channelId: string; messageId: string; botToken: string }): Promise<DiscordResult<(DiscordAttachment | DiscordSticker)[]>> {
   if (!snowflake.test(channelId) || !snowflake.test(messageId)) return { ok: false, status: 400, message: "Invalid Discord ID" };
-  const result = await call<{ attachments?: unknown }>(`/channels/${channelId}/messages/${messageId}`, `Bot ${botToken}`, { method: "GET", timeoutMs: pageTimeoutMs });
+  const result = await call<{ attachments?: unknown; sticker_items?: unknown }>(`/channels/${channelId}/messages/${messageId}`, `Bot ${botToken}`, { method: "GET", timeoutMs: pageTimeoutMs });
   if (!result.ok) return result;
   const found = result.data?.attachments;
   if (!Array.isArray(found)) return { ok: false, status: result.status, message: "Discord returned no attachments" };
   const whole = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : null);
-  const data = (found as Record<string, unknown>[]).flatMap(({ id, filename, content_type: type, size, width, height, url }) => {
+  const files = (found as Record<string, unknown>[]).flatMap(({ id, filename, content_type: type, size, width, height, url }): DiscordAttachment[] => {
     if (typeof id !== "string" || typeof filename !== "string" || typeof url !== "string" || !URL.canParse(url) || !fileOrigins.includes(new URL(url).origin)) return [];
-    return [{ id, name: filename, type: typeof type === "string" ? type : null, size: whole(size) ?? 0, width: whole(width), height: whole(height), url }];
+    return [{ kind: "file", id, name: filename, type: typeof type === "string" ? type : null, size: whole(size) ?? 0, width: whole(width), height: whole(height), url }];
   });
-  return { ok: true, status: result.status, data };
+  // Left out by Discord when a message has none.
+  const stickers = Array.isArray(result.data?.sticker_items) ? result.data.sticker_items as Record<string, unknown>[] : [];
+  return { ok: true, status: result.status, data: [...files, ...stickers.flatMap(sticker)] };
 }
 
 /** The Discord account behind a member's OAuth token (`identify`). */

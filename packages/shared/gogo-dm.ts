@@ -21,6 +21,13 @@ export const dmActions = ["opened", "replied", "takenOver", "handedBack", "delet
 export type DmAction = (typeof dmActions)[number];
 /** An attachment's name and type; the file stays on Discord. */
 export type DmAttachment = { name: string; type: string | null };
+/** Who reacts in a DM. A staff reply's reactions from the bot's side are Gogo's. */
+export const dmReactors = ["person", "gogo"] as const;
+export type DmReactor = (typeof dmReactors)[number];
+/** An emoji: `name` is the character itself, or a custom emoji's name, which may be empty, beside its Discord `id`. */
+export type DmEmoji = { id: string | null; name: string; animated: boolean };
+/** One emoji on a message, and who reacted with it (gdgoc-web#945). */
+export type DmReaction = DmEmoji & { by: DmReactor[] };
 /** Characters of a quoted message's text that come with the reply to it. */
 export const DM_QUOTE_LENGTH = 200;
 /**

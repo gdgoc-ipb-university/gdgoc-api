@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { DM_KEPT_MS, DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
-import { gogoDmConversations as conversations, gogoDmMessages as messages, gogoState } from "../../db/schema/gogo";
+import { gogoDmConversations as conversations, gogoDmEarlyReactions as early, gogoDmMessages as messages, gogoState } from "../../db/schema/gogo";
 import { jobHandlers } from "../../jobs/handlers";
-import { type DmEvent, type DmResult, snowflakeTime } from "./dms";
+import { type DmEvent, type DmReactionEvent, type DmResult, snowflakeTime } from "./dms";
 import { call, cleanSyncTests, pull, setup, type T } from "./sync-fixture";
 
 cleanSyncTests();
@@ -20,6 +20,12 @@ const push = async (t: T, events: DmEvent[], results: DmResult[] = []) => {
   expect(response.status).toBe(200);
   return response.json() as Promise<{ replies: { id: string; userId: string; text: string }[]; takeovers: { userId: string; until: number }[] }>;
 };
+const like = { id: null, name: "👍", animated: false }, party = { id: "523456789012345678", name: "pesta", animated: true };
+/** The person's or Gogo's reaction, seen by the bot at `at`, on the message sent at `on`. */
+const thumb = (on: number, at: number, extra: Partial<Extract<DmReactionEvent, { by: unknown }>> = {}): DmReactionEvent =>
+  ({ op: "reaction", id: snowflake(on), userId: rina.id, at, change: "add", by: "person", emoji: like, ...extra });
+const cleared = (on: number, at: number, emoji: typeof like | typeof party | null): DmReactionEvent => ({ op: "reaction", id: snowflake(on), userId: rina.id, at, change: "clear", emoji });
+const reactions = async (t: T) => (await t.db.select().from(messages).orderBy(messages.sentAt)).map((row) => row.reactions);
 const texts = async (t: T) => (await t.db.select().from(messages).orderBy(messages.sentAt)).map(({ author, text }) => [author, text]);
 
 /** A conversation with one staff reply waiting. */
@@ -99,6 +105,10 @@ describe("POST dms (gdgoc-web#929)", () => {
     [{ events: [{ ...message(now, "x"), author: "staff" }], results: [] }, "events[0].author"],
     [{ events: [message(now, "x".repeat(4_001))], results: [] }, "events[0].text"],
     [{ events: [message(now, "x", { replyTo: "Pesan rahasia" })], results: [] }, "events[0].replyTo"],
+    [{ events: [{ op: "tarian", id: snowflake(now) }], results: [] }, "events[0].op"],
+    [{ events: [{ ...thumb(now, 1), by: "staff" }], results: [] }, "events[0].by"],
+    [{ events: [{ ...thumb(now, 1), at: undefined }], results: [] }, "events[0].at"],
+    [{ events: [{ ...thumb(now, 1), emoji: { id: "rahasia", name: "x", animated: false } }], results: [] }, "events[0].emoji.id"],
     [{ events: [], results: [{ id: "a", state: "failed", reason: "Pesan rahasia" }] }, "results[0].reason"],
   ])("refuses a wrong shape naming the field, never its value", async (body, field) => {
     const t = await setup();
@@ -125,6 +135,102 @@ it("logs a failed write without the text", async () => {
     expect(logged).toContain("23514");
     expect(logged).not.toContain("rahasia");
   } finally { log.mockRestore(); }
+});
+
+describe("reactions (gdgoc-web#945)", () => {
+  const sent = now - 9_000;
+  async function one() {
+    setSystemTime(now);
+    const t = await setup();
+    await push(t, [message(sent, "Oke?")]);
+    return t;
+  }
+
+  it("keeps both sides' on one emoji, and takes each away on its own", async () => {
+    const t = await one();
+    await push(t, [thumb(sent, 1, { by: "gogo" }), thumb(sent, 2), thumb(sent, 3, { emoji: party })]);
+    expect(await reactions(t)).toEqual([[{ ...like, by: ["person", "gogo"] }, { ...party, by: ["person"] }]]);
+    // A custom emoji deleted since comes without its name.
+    await push(t, [thumb(sent, 4, { change: "remove" }), thumb(sent, 5, { change: "remove", emoji: { ...party, name: "" } })]);
+    expect(await reactions(t)).toEqual([[{ ...like, by: ["gogo"] }]]);
+  });
+
+  it("clears one emoji or all of them", async () => {
+    const t = await one();
+    await push(t, [thumb(sent, 1), thumb(sent, 2, { by: "gogo" }), thumb(sent, 3, { emoji: party }), cleared(sent, 4, like)]);
+    expect(await reactions(t)).toEqual([[{ ...party, by: ["person"] }]]);
+    await push(t, [cleared(sent, 5, null)]);
+    expect(await reactions(t)).toEqual([[]]);
+  });
+
+  it("ends the same however a push is retried, late ones included, and moves the version only for a change", async () => {
+    const t = await one(), add = thumb(sent, 1), remove = thumb(sent, 2, { change: "remove" });
+    const version = async () => (await t.db.select().from(gogoState))[0]!.version;
+    await push(t, [add]);
+    const added = await version();
+    await push(t, [add]);
+    expect(await version()).toBe(added);
+    await push(t, [add, remove]);
+    expect(await reactions(t)).toEqual([[]]);
+    const removed = await version();
+    // The first request again, held up on its way.
+    await push(t, [add]);
+    await push(t, [add, remove]);
+    expect(await reactions(t)).toEqual([[]]);
+    expect(await version()).toBe(removed);
+    await push(t, [thumb(sent, 3)]);
+    expect(await reactions(t)).toEqual([[{ ...like, by: ["person"] }]]);
+  });
+
+  it("leaves the conversation's place and takeover alone, and marks only it as changed", async () => {
+    const t = await one(), [before] = await t.db.select().from(conversations);
+    await push(t, [thumb(sent, 1)]);
+    const [after] = await t.db.select().from(conversations);
+    expect(after).toEqual({ ...before!, version: before!.version + 1 });
+    expect((await t.db.select().from(messages))[0]!.version).toBe(after!.version);
+  });
+
+  it("waits for a message that comes later, in the same push or the next", async () => {
+    setSystemTime(now);
+    const t = await setup();
+    await push(t, [thumb(sent, 2, { by: "gogo" }), message(sent, "Satu"), thumb(now - 10, 3), thumb(now - 10, 4, { change: "remove" }), thumb(now - 10, 5, { emoji: party })]);
+    expect(await reactions(t)).toEqual([[{ ...like, by: ["gogo"] }]]);
+    // Retried before the message came.
+    await push(t, [thumb(now - 10, 3)]);
+    await push(t, [message(now - 10, "Dua")]);
+    expect(await reactions(t)).toEqual([[{ ...like, by: ["gogo"] }], [{ ...party, by: ["person"] }]]);
+    expect(await t.db.select().from(early)).toEqual([]);
+  });
+
+  it.each([true, false])("waits for a staff reply's Discord id; the outcome in the same push: %p", async (together) => {
+    setSystemTime(now);
+    const t = await setup(), { reply } = await waiting(t), result: DmResult = { id: reply.id, state: "sent", messageId: snowflake(now + 1) };
+    await push(t, [thumb(now + 1, 1)], together ? [result] : []);
+    if (!together) await push(t, [], [result]);
+    expect(await t.db.select().from(messages).where(eq(messages.id, reply.id))).toMatchObject([{ state: "sent", reactions: [{ ...like, by: ["person"] }] }]);
+  });
+
+  it("goes when the message is deleted in Discord, and doesn't come back", async () => {
+    const t = await one();
+    await push(t, [thumb(sent, 1), { op: "delete", id: snowflake(sent) }]);
+    await push(t, [thumb(sent, 1), thumb(sent, 2, { by: "gogo" })]);
+    // One that waits for a message goes with it too.
+    await push(t, [thumb(now, 3), { op: "delete", id: snowflake(now) }]);
+    expect(await reactions(t)).toEqual([[]]);
+    expect(await t.db.select().from(early)).toEqual([]);
+  });
+
+  it("on a message the inbox never gets is dropped by the daily purge after a day, and holds nothing up", async () => {
+    const t = await one();
+    const purge = () => jobHandlers["gogo.purge"]!({ db: t.db, config: t.config, signal: new AbortController().signal }, {});
+    await push(t, [thumb(now - 5, 1), thumb(now - DM_KEPT_MS - 1, 2), message(now - 1, "Lanjut")]);
+    expect(await texts(t)).toEqual([["person", "Oke?"], ["person", "Lanjut"]]);
+    await purge();
+    expect(await t.db.select().from(early)).toHaveLength(1);
+    setSystemTime(now + 86_400_001);
+    await purge();
+    expect(await t.db.select().from(early)).toEqual([]);
+  });
 });
 
 describe("staff replies", () => {
