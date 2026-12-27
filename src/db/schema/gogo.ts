@@ -1,8 +1,9 @@
 import { sql } from "drizzle-orm";
 import { boolean, doublePrecision, index, pgTable, primaryKey, text, uniqueIndex, vector } from "drizzle-orm/pg-core";
-import { dmActions, type DmAttachment, dmAuthors, dmFailures, dmStates } from "../../../packages/shared/gogo-dm";
+import { dmActions, type DmAttachment, dmAuthors, dmFailures, type DmReaction, dmStates } from "../../../packages/shared/gogo-dm";
 import { newId } from "../id";
 import { convexIndex, jsonObject, oneOf, searchIndex, system } from "./convex";
+import type { DmReactionEvent } from "../../modules/gogo/dms";
 
 // Gogo's community memory, its vectors for search by meaning, teachers, channels, activity and audit. gdgoc-web
 // convex/schema.ts as of 10 December 2026; the comments there explain each field.
@@ -180,6 +181,10 @@ export const gogoDmMessages = pgTable("gogo_dm_messages", {
   attachments: jsonObject().notNull().$type<DmAttachment[]>(),
   /** The Discord id of the message this one replies to, which may not be here (gdgoc-web#939). */
   replyToDiscordId: text(),
+  /** The reactions on it now (gdgoc-web#945). */
+  reactions: jsonObject().notNull().default(sql`'[]'::jsonb`).$type<DmReaction[]>(),
+  /** When the bot saw the last reaction event applied here, so one that comes again changes nothing. */
+  reactionsAt: doublePrecision(),
   sentAt: doublePrecision().notNull(),
   editedAt: doublePrecision(),
   /** Deleted in Discord: the row stays, without text, until the purge, so a retried push can't bring it back. */
@@ -201,6 +206,22 @@ export const gogoDmMessages = pgTable("gogo_dm_messages", {
   oneOf("gogo_dm_messages", t.author, dmAuthors),
   oneOf("gogo_dm_messages", t.state, dmStates),
   oneOf("gogo_dm_messages", t.failure, dmFailures),
+]);
+
+/**
+ * Reaction events on a message that isn't here yet, applied when it comes: the message itself, or the Discord id of a
+ * staff reply. One the inbox never gets is dropped by the daily purge, or with the person's conversation.
+ */
+export const gogoDmEarlyReactions = pgTable("gogo_dm_early_reactions", {
+  discordMessageId: text().notNull(),
+  at: doublePrecision().notNull(),
+  /** The person whose DM it is. */
+  userId: text().notNull(),
+  event: jsonObject().notNull().$type<DmReactionEvent>(),
+  heldAt: doublePrecision().notNull(),
+}, (t) => [
+  primaryKey({ columns: [t.discordMessageId, t.at] }),
+  index("gogo_dm_early_reactions_by_user").on(t.userId),
 ]);
 
 /** Up to which message each staff member has read a conversation, for the list's unread mark. */

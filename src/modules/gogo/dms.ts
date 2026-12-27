@@ -1,8 +1,8 @@
 import { and, asc, eq, gt, inArray, isNotNull, lt, notExists, sql } from "drizzle-orm";
 import { t } from "elysia";
-import { type DmAttachment, dmFailures, type DmFailure, DM_KEPT_MS, DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
-import { choice, list, type Parsed, parsing, record, snowflake, text, whole } from "../../../packages/shared/src/lib/gogo-sync";
-import { gogoDmAudit, gogoDmConversations as conversations, gogoDmMessages as messages } from "../../db/schema/gogo";
+import { type DmAttachment, type DmEmoji, dmFailures, type DmFailure, DM_KEPT_MS, dmReactors, type DmReaction, type DmReactor, DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
+import { choice, flag, list, type Parsed, parsing, record, snowflake, snowflakeOrNull, text, whole } from "../../../packages/shared/src/lib/gogo-sync";
+import { gogoDmAudit, gogoDmConversations as conversations, gogoDmEarlyReactions as early, gogoDmMessages as messages } from "../../db/schema/gogo";
 import { mutation, type MutationCtx } from "../../functions";
 import { AUDIT_MS } from "../../../packages/shared/src/lib/gogo";
 import { nextVersion } from "./store";
@@ -14,13 +14,22 @@ import { nextVersion } from "./store";
 export type DmEvent =
   | { op: "message"; id: string; author: "person" | "gogo"; user: { id: string; name: string; username: string }; text: string; attachments: DmAttachment[]; replyTo?: string }
   | { op: "edit"; id: string; text: string; attachments: DmAttachment[]; editedAt: number }
-  | { op: "delete"; id: string };
+  | { op: "delete"; id: string }
+  | DmReactionEvent;
+/**
+ * A reaction on the message `id`, in the DM with `userId` (gdgoc-web#945). `at` is when the bot saw it, later with every
+ * event it sends. `clear` takes away everyone's: of one emoji, or all of them when `emoji` is null.
+ */
+export type DmReactionEvent = { op: "reaction"; id: string; userId: string; at: number }
+  & ({ change: "add" | "remove"; by: DmReactor; emoji: DmEmoji } | { change: "clear"; emoji: DmEmoji | null });
 /** What became of a staff reply. */
 export type DmResult = { id: string; state: "sent"; messageId: string } | { id: string; state: "failed"; reason: DmFailure };
 export type DmPush = { events: DmEvent[]; results: DmResult[] };
 
 /** Replies handed to the bot at once. */
 const REPLIES_PER_PULL = 20;
+/** How long a reaction waits for its message. The bot sends that within minutes, however long the site was away. */
+const EARLY_KEPT_MS = 86_400_000;
 
 // Discord strips NUL and PostgreSQL text can't hold it.
 const clean = (value: unknown, path: string, max: number) => text(value, path, max).replaceAll("\0", "");
@@ -32,6 +41,18 @@ function attachments(value: unknown, path: string): DmAttachment[] {
   });
 }
 
+function emoji(value: unknown, path: string): DmEmoji {
+  const body = record(value, path), id = snowflakeOrNull(body.id, `${path}.id`);
+  return { id, name: clean(body.name, `${path}.name`, 100), animated: flag(body.animated, `${path}.animated`) };
+}
+
+function reactionEvent(event: Record<string, unknown>, id: string, path: string): DmReactionEvent {
+  const base = { op: "reaction" as const, id, userId: snowflake(event.userId, `${path}.userId`), at: whole(event.at, `${path}.at`) };
+  const change = choice(event.change, `${path}.change`, ["add", "remove", "clear"] as const);
+  if (change === "clear") return { ...base, change, emoji: event.emoji === null ? null : emoji(event.emoji, `${path}.emoji`) };
+  return { ...base, change, by: choice(event.by, `${path}.by`, dmReactors), emoji: emoji(event.emoji, `${path}.emoji`) };
+}
+
 /** `POST dms`: at most 50 events and 50 results. Both may be empty: that is how the bot asks for waiting replies. */
 export function parseDmPush(body: unknown): Parsed<DmPush> {
   return parsing(() => {
@@ -39,8 +60,9 @@ export function parseDmPush(body: unknown): Parsed<DmPush> {
     return {
       events: list(push.events, "events", 50).map((value, index): DmEvent => {
         const path = `events[${index}]`, event = record(value, path);
-        const op = choice(event.op, `${path}.op`, ["message", "edit", "delete"] as const), id = snowflake(event.id, `${path}.id`);
+        const op = choice(event.op, `${path}.op`, ["message", "edit", "delete", "reaction"] as const), id = snowflake(event.id, `${path}.id`);
         if (op === "delete") return { op, id };
+        if (op === "reaction") return reactionEvent(event, id, path);
         const body = { text: clean(event.text, `${path}.text`, 4_000), attachments: attachments(event.attachments, `${path}.attachments`) };
         if (op === "edit") return { op, id, ...body, editedAt: whole(event.editedAt, `${path}.editedAt`) };
         const user = record(event.user, `${path}.user`);
@@ -82,6 +104,49 @@ async function requote(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, 
     .where(and(eq(messages.conversationId, conversationId), eq(messages.replyToDiscordId, discordMessageId)));
 }
 
+/** The reactions after an event; the same array when it changes nothing. */
+function reacted(reactions: DmReaction[], event: DmReactionEvent): DmReaction[] {
+  if (event.change === "clear" && event.emoji === null) return reactions.length ? [] : reactions;
+  const { id, name, animated } = event.emoji!;
+  // A custom emoji can be renamed, and a deleted one comes without its name.
+  const at = reactions.findIndex((each) => each.id === id && (id !== null || each.name === name)), known = reactions[at];
+  if (event.change === "clear") return known ? reactions.toSpliced(at, 1) : reactions;
+  if (event.change === "add") {
+    if (!known) return [...reactions, { id, name, animated, by: [event.by] }];
+    return known.by.includes(event.by) ? reactions : reactions.with(at, { ...known, by: dmReactors.filter((each) => each === event.by || known.by.includes(each)) });
+  }
+  if (!known?.by.includes(event.by)) return reactions;
+  const by = known.by.filter((each) => each !== event.by);
+  return by.length ? reactions.with(at, { ...known, by }) : reactions.toSpliced(at, 1);
+}
+
+/**
+ * Applies reaction events, oldest first, to a message. Those up to the last one applied came again, from a retried push
+ * or a late one, and are skipped. The conversation changes for the poll only: its place in the list, its unread mark and
+ * a takeover stay.
+ */
+async function react(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, row: Pick<typeof messages.$inferSelect, "id" | "conversationId" | "deletedAt" | "reactions" | "reactionsAt">, events: DmReactionEvent[]) {
+  const fresh = events.filter(({ at }) => at > (row.reactionsAt ?? 0)), last = fresh.at(-1);
+  if (!last || row.deletedAt !== null) return;
+  const reactions = fresh.reduce(reacted, row.reactions), changed = reactions !== row.reactions;
+  await ctx.db.update(messages).set({ reactions, reactionsAt: last.at, ...(changed ? { version: await changes.next() } : {}) }).where(eq(messages.id, row.id));
+  if (changed) await changes.touch(row.conversationId);
+}
+
+/** A reaction, kept aside while its message isn't here. */
+async function reaction(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, event: DmReactionEvent, now: number) {
+  if (snowflakeTime(event.id) < now - DM_KEPT_MS) return;
+  const [row] = await ctx.db.select().from(messages).where(eq(messages.discordMessageId, event.id));
+  if (row) return react(ctx, changes, row, [event]);
+  await ctx.db.insert(early).values({ discordMessageId: event.id, at: event.at, userId: event.userId, event, heldAt: now }).onConflictDoNothing();
+}
+
+/** Applies the reactions that came before this message, or before its Discord id. */
+async function reactEarly(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, row: typeof messages.$inferSelect, discordMessageId: string) {
+  const held = await ctx.db.delete(early).where(eq(early.discordMessageId, discordMessageId)).returning({ event: early.event });
+  await react(ctx, changes, row, held.map(({ event }) => event).sort((a, b) => a.at - b.at));
+}
+
 /** Stores one message once per Discord id; a retry finds the row, deleted or not, and changes nothing. */
 async function store(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, event: Extract<DmEvent, { op: "message" }>, now: number) {
   const { db } = ctx, sentAt = snowflakeTime(event.id);
@@ -92,18 +157,20 @@ async function store(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, ev
   const [conversation] = await db.insert(conversations).values({ discordId, name, username, lastMessageAt: sentAt, version })
     .onConflictDoUpdate({ target: conversations.discordId, set: { name, username, version, lastMessageAt: sql`greatest(${conversations.lastMessageAt}, excluded.last_message_at)` } })
     .returning({ id: conversations.id });
-  await db.insert(messages).values({
+  const [row] = await db.insert(messages).values({
     conversationId: conversation!.id, discordMessageId: event.id, author: event.author, text: event.text, attachments: event.attachments,
     replyToDiscordId: event.replyTo, sentAt, version,
-  });
+  }).returning();
   await requote(ctx, changes, conversation!.id, event.id);
+  await reactEarly(ctx, changes, row!, event.id);
 }
 
 /** An edit or a delete of a message the site has. One it never had, from before the notice, changes nothing. */
 async function change(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, event: Extract<DmEvent, { op: "edit" | "delete" }>, now: number) {
   const [row] = await ctx.db.select().from(messages).where(eq(messages.discordMessageId, event.id));
+  if (!row && event.op === "delete") await ctx.db.delete(early).where(eq(early.discordMessageId, event.id));
   if (!row || row.deletedAt !== null || (event.op === "edit" && event.editedAt <= (row.editedAt ?? 0))) return;
-  const set = event.op === "edit" ? { text: event.text, attachments: event.attachments, editedAt: event.editedAt } : { text: "", attachments: [], replyToDiscordId: null, deletedAt: now };
+  const set = event.op === "edit" ? { text: event.text, attachments: event.attachments, editedAt: event.editedAt } : { text: "", attachments: [], reactions: [], replyToDiscordId: null, deletedAt: now };
   await ctx.db.update(messages).set({ ...set, version: await changes.next() }).where(eq(messages.id, row.id));
   await requote(ctx, changes, row.conversationId, event.id);
   await changes.touch(row.conversationId);
@@ -117,7 +184,10 @@ async function settle(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, r
     ? { state: result.state, discordMessageId: result.messageId, sentAt: snowflakeTime(result.messageId), failure: null }
     : { state: result.state, failure: result.reason };
   await ctx.db.update(messages).set({ ...set, version: await changes.next() }).where(eq(messages.id, row.id));
-  if (result.state === "sent") await requote(ctx, changes, row.conversationId, result.messageId);
+  if (result.state === "sent") {
+    await requote(ctx, changes, row.conversationId, result.messageId);
+    await reactEarly(ctx, changes, row, result.messageId);
+  }
   await changes.touch(row.conversationId);
 }
 
@@ -130,6 +200,7 @@ export const sync = mutation({
     const changes = dmChanges(ctx);
     for (const event of events) {
       if (event.op === "message") await store(ctx, changes, event, now);
+      else if (event.op === "reaction") await reaction(ctx, changes, event, now);
       else await change(ctx, changes, event, now);
     }
     for (const result of results) await settle(ctx, changes, result);
@@ -149,17 +220,19 @@ export const sync = mutation({
   },
 });
 
-/** Deletes a person's conversation, and by its foreign key every message in it. */
+/** Deletes a person's conversation, by its foreign key every message in it, and reactions still waiting for theirs. */
 export async function forgetDms(ctx: MutationCtx, discordId: string) {
+  await ctx.db.delete(early).where(eq(early.userId, discordId));
   const gone = await ctx.db.delete(conversations).where(eq(conversations.discordId, discordId)).returning({ id: conversations.id });
   // The list polls by the counter, so a conversation that went must move it too.
   if (gone.length) await nextVersion(ctx);
 }
 
-/** Deletes messages 30 days after they were sent, conversations with none left, and audit rows after a year. */
+/** Deletes messages 30 days after they were sent, conversations with none left, audit rows after a year, and reactions whose message never came. */
 export async function purgeDms(ctx: MutationCtx, now: number) {
   const { db } = ctx, cutoff = now - DM_KEPT_MS;
   await db.delete(messages).where(lt(messages.sentAt, cutoff));
+  await db.delete(early).where(lt(early.heldAt, now - EARLY_KEPT_MS));
   await db.delete(gogoDmAudit).where(lt(gogoDmAudit.at, now - AUDIT_MS));
   const emptied = await db.delete(conversations).where(and(
     lt(conversations.lastMessageAt, cutoff),

@@ -11,7 +11,7 @@ import { gogoDmAudit as log, gogoDmConversations as conversations, gogoDmMessage
 import { memberProfiles } from "../../db/schema/members";
 import { action, ApiError, mutation, type MutationCtx, query, type QueryCtx } from "../../functions";
 import { requirePermission } from "../access/permissions";
-import { type DiscordFailure, type DiscordResult, dmChannel, isRetryable, messageAttachments } from "../discord/api";
+import { type DiscordFailure, type DiscordResult, dmChannel, isRetryable, messageFiles } from "../discord/api";
 import { matchesProvider } from "../discord/linking";
 import { dmChanges, forgetDms } from "./dms";
 import { accountNames } from "./names";
@@ -135,7 +135,7 @@ async function thread(ctx: QueryCtx, row: Conversation, found: (typeof messages.
     messages: await Promise.all(found.map(async (message) => ({
       id: message.id, author: message.author, text: message.text, attachments: message.attachments, sentAt: message.sentAt,
       editedAt: message.editedAt, deleted: message.deletedAt !== null, staff: message.staffId ? await accountName(message.staffId) : null,
-      state: message.state, failure: message.failure,
+      state: message.state, failure: message.failure, reactions: message.reactions,
       replyTo: message.replyToDiscordId === null ? null : quotes.get(message.replyToDiscordId) ?? { state: "missing" } satisfies DmQuote,
     }))),
   };
@@ -203,7 +203,7 @@ const fileMessage = query({
     const row = await requireOpened(ctx, user.id, id);
     const [message] = messageId.includes("\0") ? [] : await ctx.db.select().from(messages).where(and(eq(messages.id, messageId), eq(messages.conversationId, id)));
     if (!message || message.deletedAt !== null || message.discordMessageId === null) throw new ApiError("NOT_FOUND", "Pesan ini sudah tidak ada.", 404);
-    return message.attachments.some(({ type }) => type !== "sticker") ? { userId: row.discordId, messageId: message.discordMessageId } : null;
+    return message.attachments.length ? { userId: row.discordId, messageId: message.discordMessageId } : null;
   },
 });
 
@@ -240,9 +240,9 @@ function channelWith(userId: string, botToken: string) {
 }
 
 /**
- * The files of one message as Discord has them now, with addresses that work for about a day (gdgoc-web#938, ADR 0030).
- * Nothing is stored or logged. An action, so the checks' transaction is over before Discord is asked, and a view can't
- * run it.
+ * The files of one message as Discord has them now, with addresses that work for about a day (gdgoc-web#938, ADR 0030),
+ * then its stickers (gdgoc-web#944). Nothing is stored or logged. An action, so the checks' transaction is over before
+ * Discord is asked, and a view can't run it.
  */
 export const dmAttachments = action({
   args: t.Object({ id: t.String(), messageId: t.String() }),
@@ -253,7 +253,7 @@ export const dmAttachments = action({
     if (!botToken) throw new ApiError("DISCORD_OFF", "Discord belum disiapkan di server ini.", 503);
     const channel = await channelWith(message.userId, botToken);
     if (!channel.ok) throw fileRefusal(channel);
-    const files = await patiently(() => messageAttachments({ channelId: channel.data, messageId: message.messageId, botToken }));
+    const files = await patiently(() => messageFiles({ channelId: channel.data, messageId: message.messageId, botToken }));
     if (!files.ok) throw fileRefusal(files);
     return files.data;
   },

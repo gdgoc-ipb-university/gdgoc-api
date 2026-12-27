@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, mock, setSystemTime, spyOn 
 import { eq, sql } from "drizzle-orm";
 import { DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
 import { type Account, account, giveRole } from "../../../test/accounts";
-import { gogoDmAudit, gogoDmConversations as conversations, gogoDmMessages as messages, gogoRequests } from "../../db/schema/gogo";
+import { gogoDmAudit, gogoDmConversations as conversations, gogoDmEarlyReactions as early, gogoDmMessages as messages, gogoRequests } from "../../db/schema/gogo";
 import { roles, viewAs } from "../../db/schema/members";
 import { dmAttachments, dmAudit, dms, dmThread, handBackDm, openDm, readDm, removeDm, replyDm } from "./dm-staff";
 import { type DmEvent, sync } from "./dms";
@@ -206,6 +206,20 @@ describe("the message a reply answers (gdgoc-web#939)", () => {
   });
 });
 
+describe("reactions (gdgoc-web#945)", () => {
+  it("come with the open conversation's next poll, and leave its place, the unread mark and who answers alone", async () => {
+    setSystemTime(now);
+    await ingest([said(now - 9_000, "Halo"), said(now - 1_000, "Lain", budi)]);
+    const id = await idOf(), { version, messages: [first] } = await moderator.mutation(openDm, { id });
+    expect(first!.reactions).toEqual([]);
+    const list = async () => (await moderator.query(dms, { page: 1, pageSize: 25 })).list!.rows, before = await list();
+    await ingest([{ op: "reaction", id: snowflake(now - 9_000), userId: rina.id, at: now, change: "add", by: "person", emoji: { id: null, name: "👍", animated: false } }]);
+    const next = (await moderator.query(dmThread, { id, since: version }))!;
+    expect(next).toMatchObject({ changesOnly: true, takenOverUntil: null, messages: [{ id: first!.id, reactions: [{ id: null, name: "👍", animated: false, by: ["person"] }] }] });
+    expect(await list()).toEqual(before);
+  });
+});
+
 describe("a message's files (gdgoc-web#938)", () => {
   afterEach(() => { mock.restore(); });
   const url = "https://cdn.discordapp.com/attachments/1/2/rahasia.png?ex=1&hm=2";
@@ -236,7 +250,7 @@ describe("a message's files (gdgoc-web#938)", () => {
 
   it("come from Discord as it has them now, opening the DM once", async () => {
     const message = await sent(), asked = discord(found(), found());
-    const expected = [{ id: "1", name: "rahasia.png", type: "image/png", size: 9, width: 80, height: 60, url }];
+    const expected = [{ kind: "file" as const, id: "1", name: "rahasia.png", type: "image/png", size: 9, width: 80, height: 60, url }];
     expect(await files(message)).toEqual(expected);
     expect(await files(message)).toEqual(expected);
     expect(asked).toEqual(["/users/@me/channels", `/channels/555/messages/${message.discordMessageId}`, `/channels/555/messages/${message.discordMessageId}`]);
@@ -244,8 +258,14 @@ describe("a message's files (gdgoc-web#938)", () => {
     expect(JSON.stringify(await world().t.run((tx) => tx.select().from(messages)))).not.toContain("cdn.discordapp.com");
   });
 
-  it("are refused without the permission, while viewing as someone, and without today's open, before Discord is asked", async () => {
-    const { t, owner, admin } = world(), message = await sent(), asked = discord();
+  it("include the stickers of a message that has nothing else (gdgoc-web#944)", async () => {
+    const message = await sent([{ name: "Hore", type: "sticker" }]);
+    discord(Response.json({ attachments: [], sticker_items: [{ id: "77", name: "Hore", format_type: 1 }] }));
+    expect(await files(message)).toMatchObject([{ kind: "sticker", name: "Hore", url: "https://cdn.discordapp.com/stickers/77.png" }]);
+  });
+
+  it.each([[[{ name: "rahasia.png", type: "image/png" }]], [[{ name: "Hore", type: "sticker" }]]])("are refused without the permission, while viewing as someone, and without today's open, before Discord is asked: %j", async (attachments) => {
+    const { t, owner, admin } = world(), message = await sent(attachments), asked = discord();
     await expect(files(message, admin)).rejects.toEqual(code("FORBIDDEN"));
     await expect(files(message, owner)).rejects.toEqual(code("DM_NOT_OPENED"));
     await t.run((tx) => tx.insert(viewAs).values({ sessionId: `s-${owner.id}`, actorId: owner.id, mode: "user", targetId: moderator.id, detail: "user", reason: "Uji", startedAt: now, expiresAt: now + hour }));
@@ -262,7 +282,7 @@ describe("a message's files (gdgoc-web#938)", () => {
     await expect(files({ id: one.id, messageId: waiting.id })).rejects.toEqual(code("NOT_FOUND"));
     await ingest([{ op: "delete", id: one.discordMessageId }]);
     await expect(files(one)).rejects.toEqual(code("NOT_FOUND"));
-    expect(await files(await sent([{ name: "Hore", type: "sticker" }]))).toEqual([]);
+    expect(await files(await sent([]))).toEqual([]);
     expect(asked).toEqual([]);
   });
 
@@ -355,8 +375,11 @@ it("lets only those who may delete accounts delete a conversation, with its mess
   await ingest([said(now - 1_000, "Halo"), said(now - 900, "Lain", budi)]);
   const id = await idOf(), { version } = await owner.query(dms, { page: 1, pageSize: 25 });
   await expect(moderator.mutation(removeDm, { id })).rejects.toEqual(code("FORBIDDEN"));
+  // Reactions on something that never came here go too, only this person's.
+  await ingest([rina, budi].map((user, n) => ({ op: "reaction", id: snowflake(now, n), userId: user.id, at: 1, change: "add", by: "person", emoji: { id: null, name: "👍", animated: false } })));
   await owner.mutation(removeDm, { id });
   expect(await t.run((tx) => tx.select({ text: messages.text }).from(messages))).toEqual([{ text: "Lain" }]);
+  expect(await t.run((tx) => tx.delete(early).returning({ userId: early.userId }))).toEqual([{ userId: budi.id }]);
   expect((await owner.query(dms, { page: 1, pageSize: 25, since: version })).list!.rows).toHaveLength(1);
   await expect(owner.mutation(openDm, { id })).rejects.toEqual(code("NOT_FOUND"));
   expect(await trail()).toEqual([[owner.id, "deleted", rina.id]]);
