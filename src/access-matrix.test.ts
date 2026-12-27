@@ -16,7 +16,7 @@ import { setActive, setMemberType } from "./modules/dashboard/manage";
 import { create as createTask } from "./modules/programs/assignments";
 import { claimMine, seedCatalyst } from "./modules/programs/cohorts";
 import { authSession, authUser } from "./db/schema/auth";
-import { gogoChannels, gogoDmAudit, gogoDmConversations, gogoFacts, gogoTeachers } from "./db/schema/gogo";
+import { gogoChannels, gogoDmAudit, gogoDmConversations, gogoDmMessages, gogoFacts, gogoTeachers } from "./db/schema/gogo";
 import { gameBests } from "./db/schema/bogor-run";
 import { memberCards, memberProfiles, roleAssignments, roles } from "./db/schema/members";
 import { emptyAppreciation } from "../packages/shared/src/lib/appreciation";
@@ -31,7 +31,7 @@ const KEYS: Record<string, [Permission, ...Permission[]]> = {
   ...Object.fromEntries(["start", "targets", "target", "roles"].map((name) => [`viewAs.${name}`, ["impersonate.view"]])),
   ...Object.fromEntries(["overview", "facts", "addFact", "editFact", "pinFact", "removeFact", "channels", "saveChannel", "resetChannels", "activity", "teachers", "auditLog"].map((name) => [`gogo.${name}`, ["gogo.manage"]])),
   ...Object.fromEntries(["teacherCandidates", "allowTeacher", "removeTeacher"].map((name) => [`gogo.${name}`, ["gogo.teachers.manage"]])),
-  ...Object.fromEntries(["dms", "openDm", "readDm", "dmThread", "replyDm", "handBackDm", "dmAudit"].map((name) => [`gogo.${name}`, ["gogo.dms"]])),
+  ...Object.fromEntries(["dms", "openDm", "readDm", "dmThread", "dmAttachments", "replyDm", "handBackDm", "dmAudit"].map((name) => [`gogo.${name}`, ["gogo.dms"]])),
   "gogo.removeDm": ["members.delete", "gogo.dms"],
   "bogorRun.setHidden": ["games.moderate"],
   "league.importRegistrations": ["league.manage"],
@@ -356,6 +356,11 @@ const ARGS: Arguments = {
   "gogo.openDm": async () => ({ id: await matrixDm() }),
   "gogo.readDm": async () => ({ id: await matrixDm(), readAt: 1 }),
   "gogo.dmThread": async () => ({ id: await matrixDm(true) }),
+  "gogo.dmAttachments": async () => {
+    const id = await matrixDm(true);
+    const [row] = await database.db.insert(gogoDmMessages).values({ conversationId: id, discordMessageId: id, author: "person", text: "Halo", attachments: [], sentAt: 1, version: 1 }).returning();
+    return { id, messageId: row.id };
+  },
   "gogo.replyDm": async () => ({ id: await matrixDm(), clientId: crypto.randomUUID(), text: "Halo" }),
   "gogo.handBackDm": async () => ({ id: await matrixDm() }),
   "gogo.removeDm": async () => ({ id: await matrixDm() }),
@@ -615,7 +620,7 @@ const mutations = [
   ...cases(APRESIASI, "appreciations.review"),
   ...cases(GOGO, "gogo.addFact", "gogo.editFact", "gogo.pinFact", "gogo.removeFact", "gogo.saveChannel", "gogo.resetChannels"),
   ...cases(TEACHERS, "gogo.allowTeacher", "gogo.removeTeacher"),
-  ...cases(DMS, "gogo.openDm", "gogo.readDm", "gogo.replyDm", "gogo.handBackDm"),
+  ...cases(DMS, "gogo.openDm", "gogo.readDm", "gogo.dmAttachments", "gogo.replyDm", "gogo.handBackDm"),
   ...cases(MEMBERS.filter((role) => !STAFF.includes(role)), "assignments.submitFlag"),
   ...cases(LEAGUE, "league.create"),
   ...cases(["fresh", "entrant", ...MEMBERS], "league.saveProfile"),
