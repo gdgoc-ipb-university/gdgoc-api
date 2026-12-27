@@ -95,6 +95,7 @@ describe("who it goes to", () => {
     ["the start of a username", { username: "rina.con" }, "DM_NOT_IN_SERVER"],
     ["someone not in the server", { discordId: "999999999999999999" }, "DM_NOT_IN_SERVER"],
     ["nothing", { username: " @ " }, "INVALID"],
+    ["something that is no ID", { discordId: "rina" }, "INVALID"],
     ["a bot", { username: "gogo" }, "DM_IS_BOT"],
   ])("is refused for %s", async (_, who, expected) => {
     server.push({ id: "523456789012345678", username: "Gogo", global_name: null, bot: true });
@@ -171,6 +172,7 @@ describe("starting", () => {
     server.push({ id: "523456789012345678", username: "gogo", global_name: null, bot: true });
     await expect(start({ discordId: "999999999999999999" })).rejects.toEqual(code("DM_NOT_IN_SERVER"));
     await expect(start({ discordId: "523456789012345678" })).rejects.toEqual(code("DM_IS_BOT"));
+    await expect(start({ discordId: "bukan\0angka" })).rejects.toEqual(code("INVALID"));
     await expect(start({ text: " \n " })).rejects.toEqual(code("INVALID"));
     await expect(start({ text: "x".repeat(2_001) })).rejects.toEqual(code("INVALID"));
     expect((await rows()).conversations).toEqual([]);

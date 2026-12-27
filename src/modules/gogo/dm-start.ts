@@ -2,6 +2,7 @@ import { and, count, eq, gte } from "drizzle-orm";
 import { t } from "elysia";
 import { DM_SEARCH_LIMIT, DM_SEARCH_MIN, DM_STARTS_PER_DAY, DM_STARTS_PER_STAFF, DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
 import { wibDay } from "../../../packages/shared/src/lib/gathering";
+import { isSnowflake } from "../../../packages/shared/src/lib/gogo";
 import { startOfDay } from "../../../packages/shared/src/lib/schedule";
 import { gogoDmAudit as log, gogoDmConversations as conversations, gogoDmMessages as messages, gogoRequests } from "../../db/schema/gogo";
 import { action, type ActionCtx, ApiError, mutation, query, type QueryCtx } from "../../functions";
@@ -32,7 +33,10 @@ export const dmRecipients = query({
   },
 });
 
-const discordId = t.String({ pattern: "^\\d{17,20}$" });
+/** A Discord ID a browser sent, before anything looks it up. */
+function requireDiscordId(id: string) {
+  if (!isSnowflake(id)) throw new ApiError("INVALID", "Itu bukan ID Discord: 17 sampai 20 angka.", 400);
+}
 
 /** Who a message would go to, as the server has them now: never a guess from a display name or a near match. */
 async function personInServer({ config }: ActionCtx, who: { discordId: string } | { username: string }): Promise<GuildPerson> {
@@ -71,10 +75,11 @@ const recipientInfo = query({
 
 /** Who a new chat would go to, to check before sending, and the conversation with them if there is one already. */
 export const dmRecipient = action({
-  args: t.Union([t.Object({ discordId }, { additionalProperties: false }), t.Object({ username: t.String() }, { additionalProperties: false })]),
+  args: t.Union([t.Object({ discordId: t.String() }, { additionalProperties: false }), t.Object({ username: t.String() }, { additionalProperties: false })]),
   handler: async (ctx, who) => {
     // Before Discord is asked anything.
     await ctx.runQuery(allowed, {});
+    if ("discordId" in who) requireDiscordId(who.discordId);
     const { id, name, username, avatar } = await personInServer(ctx, who);
     return { discordId: id, name, username, avatar, ...await ctx.runQuery(recipientInfo, { discordId: id }) };
   },
@@ -101,10 +106,14 @@ async function startable(ctx: QueryCtx, ownerId: string, clientId: string, disco
   return null;
 }
 
-const startArgs = { discordId, clientId: t.String({ minLength: 8, maxLength: 64 }) };
+const startArgs = { discordId: t.String(), clientId: t.String({ minLength: 8, maxLength: 64 }) };
 const startCheck = query({
   internal: true, args: t.Object(startArgs),
-  handler: async (ctx, { discordId, clientId }) => startable(ctx, (await requireDms(ctx)).user.id, clientId, discordId),
+  handler: async (ctx, { discordId, clientId }) => {
+    const { user } = await requireDms(ctx);
+    requireDiscordId(discordId);
+    return startable(ctx, user.id, clientId, discordId);
+  },
 });
 const createChat = mutation({
   internal: true, args: t.Object({ ...startArgs, name: t.String(), username: t.String(), text: t.String() }),
