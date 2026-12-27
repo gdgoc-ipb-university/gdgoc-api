@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, spyOn, mock } from "bun:test";
-import { addGuildMember, currentUser, dmChannel, isRetryable, memberRoles, messageAttachments, retryAfter, retryDelays, setMemberRole } from "./api";
+import { addGuildMember, currentUser, dmChannel, isRetryable, memberRoles, messageFiles, retryAfter, retryDelays, setMemberRole } from "./api";
 
 const member = { guildId: "900000000000000001", userId: "111", accessToken: "user-token", botToken: "bot-token" };
 function answer(response: Response | Error) {
@@ -27,12 +27,28 @@ describe("the files of a DM (gdgoc-web#938)", () => {
       file, { ...file, id: "2", filename: "tugas.pdf", content_type: undefined, width: null, height: undefined, url: "https://media.discordapp.net/attachments/1/3/tugas.pdf" },
       ...elsewhere.map((url) => ({ ...file, url })),
     ] }));
-    const read = await messageAttachments({ channelId: "555", messageId: "9", botToken: "bot-token" });
+    const read = await messageFiles({ channelId: "555", messageId: "9", botToken: "bot-token" });
     expect(read).toEqual({ ok: true, status: 200, data: [
-      { id: "1", name: "layar.png", type: "image/png", size: 1200, width: 800, height: 600, url: file.url },
-      { id: "2", name: "tugas.pdf", type: null, size: 1200, width: null, height: null, url: "https://media.discordapp.net/attachments/1/3/tugas.pdf" },
+      { kind: "file", id: "1", name: "layar.png", type: "image/png", size: 1200, width: 800, height: 600, url: file.url },
+      { kind: "file", id: "2", name: "tugas.pdf", type: null, size: 1200, width: null, height: null, url: "https://media.discordapp.net/attachments/1/3/tugas.pdf" },
     ] });
     expect(fetch).toHaveBeenCalledWith("https://discord.com/api/v10/channels/555/messages/9", expect.objectContaining({ method: "GET" }));
+  });
+
+  it("gives each sticker format its address, after the files, and none for Lottie (gdgoc-web#944)", async () => {
+    const still = (id: string) => `https://media.discordapp.net/stickers/${id}.webp?size=320`;
+    answer(Response.json({ id: "9", attachments: [file], sticker_items: [
+      { id: "11", name: "Diam", format_type: 1 }, { id: "12", name: "Gerak", format_type: 2 }, { id: "13", name: "Wumpus", format_type: 3 }, { id: "14", name: "Hore", format_type: 4 },
+      { id: "15", name: "Baru", format_type: 9 }, { id: "../16", name: "Aneh", format_type: 1 },
+    ] }));
+    const read = await messageFiles({ channelId: "555", messageId: "9", botToken: "bot-token" });
+    expect(read.ok && read.data.slice(1)).toEqual([
+      { kind: "sticker", id: "11", name: "Diam", url: "https://cdn.discordapp.com/stickers/11.png", still: still("11") },
+      { kind: "sticker", id: "12", name: "Gerak", url: "https://cdn.discordapp.com/stickers/12.png", still: still("12") },
+      { kind: "sticker", id: "13", name: "Wumpus", url: null, still: null },
+      { kind: "sticker", id: "14", name: "Hore", url: "https://media.discordapp.net/stickers/14.gif", still: still("14") },
+      { kind: "sticker", id: "15", name: "Baru", url: null, still: null },
+    ]);
   });
 });
 
