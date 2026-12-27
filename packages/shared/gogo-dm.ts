@@ -7,6 +7,13 @@ export const DM_KEPT_MS = 30 * 86_400_000;
 /** Gogo's own answers stay off this long after the last staff reply; a reply that waited as long fails instead of arriving late. */
 export const DM_TAKEOVER_MS = 12 * 3_600_000;
 
+/** Characters staff type before members are searched for a new chat, and how many it finds: enough to pick someone, not to browse. */
+export const DM_SEARCH_MIN = 3;
+export const DM_SEARCH_LIMIT = 5;
+/** New chats a WIB day, by one staff member and by all. Discord limits, and flags, bots that open many DMs. */
+export const DM_STARTS_PER_STAFF = 5;
+export const DM_STARTS_PER_DAY = 20;
+
 /** Who wrote a message: the person, Gogo's language model, or staff writing as Gogo. */
 export const dmAuthors = ["person", "gogo", "staff"] as const;
 export type DmAuthor = (typeof dmAuthors)[number];
@@ -17,7 +24,7 @@ export type DmState = (typeof dmStates)[number];
 export const dmFailures = ["closed", "gone", "refused", "expired"] as const;
 export type DmFailure = (typeof dmFailures)[number];
 /** What the DM audit trail records, never with any text. An open counts once per viewer, conversation and WIB day. */
-export const dmActions = ["opened", "replied", "takenOver", "handedBack", "deleted"] as const;
+export const dmActions = ["opened", "started", "replied", "takenOver", "handedBack", "deleted"] as const;
 export type DmAction = (typeof dmActions)[number];
 /** An attachment's name and type; the file stays on Discord. */
 export type DmAttachment = { name: string; type: string | null };

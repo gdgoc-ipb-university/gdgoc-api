@@ -143,6 +143,8 @@ export const gogoRequests = pgTable("gogo_requests", {
   tokens: doublePrecision().notNull(),
   tokensAt: doublePrecision().notNull(),
   lastSeenAt: doublePrecision(),
+  /** Whether the bot, on its last DM call, said it sends the notice before a chat staff start (gdgoc-web#947). */
+  startsDms: boolean(),
 });
 
 // The DM inbox (gdgoc-web#929, ADR 0028). These tables never existed in Convex, so their ids carry no table number
@@ -163,6 +165,8 @@ export const gogoDmConversations = pgTable("gogo_dm_conversations", {
   /** Gogo's own answers are off until then: 12 hours after the last staff reply. */
   takenOverUntil: doublePrecision(),
   takenOverBy: text(),
+  /** Staff started it, and nothing says yet that the person had the notice: only a bot that sends it first gets its replies. */
+  needsNotice: boolean().notNull().default(false),
   version: doublePrecision().notNull(),
 }, (t) => [
   uniqueIndex("gogo_dm_conversations_by_discord").on(t.discordId),
@@ -231,7 +235,7 @@ export const gogoDmReads = pgTable("gogo_dm_reads", {
   readAt: doublePrecision().notNull(),
 }, (t) => [primaryKey({ columns: [t.ownerId, t.conversationId] })]);
 
-/** Who opened, answered, held, handed back or deleted a conversation: kept a year, by Discord id, never with text. */
+/** Who opened, started, answered, held, handed back or deleted a conversation: kept a year, by Discord id, never with text. */
 export const gogoDmAudit = pgTable("gogo_dm_audit", {
   id: row.id,
   at: doublePrecision().notNull(),

@@ -2,7 +2,7 @@ import { and, asc, eq, gt, inArray, isNotNull, lt, notExists, sql } from "drizzl
 import { t } from "elysia";
 import { type DmAttachment, type DmEmoji, dmFailures, type DmFailure, DM_KEPT_MS, dmReactors, type DmReaction, type DmReactor, DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
 import { choice, flag, list, type Parsed, parsing, record, snowflake, snowflakeOrNull, text, whole } from "../../../packages/shared/src/lib/gogo-sync";
-import { gogoDmAudit, gogoDmConversations as conversations, gogoDmEarlyReactions as early, gogoDmMessages as messages } from "../../db/schema/gogo";
+import { gogoDmAudit, gogoDmConversations as conversations, gogoDmEarlyReactions as early, gogoDmMessages as messages, gogoRequests } from "../../db/schema/gogo";
 import { mutation, type MutationCtx } from "../../functions";
 import { AUDIT_MS } from "../../../packages/shared/src/lib/gogo";
 import { nextVersion } from "./store";
@@ -24,7 +24,8 @@ export type DmReactionEvent = { op: "reaction"; id: string; userId: string; at: 
   & ({ change: "add" | "remove"; by: DmReactor; emoji: DmEmoji } | { change: "clear"; emoji: DmEmoji | null });
 /** What became of a staff reply. */
 export type DmResult = { id: string; state: "sent"; messageId: string } | { id: string; state: "failed"; reason: DmFailure };
-export type DmPush = { events: DmEvent[]; results: DmResult[] };
+/** `startsDms`: this bot sends the notice before the first message of a chat staff start (gdgoc-web#947). */
+export type DmPush = { events: DmEvent[]; results: DmResult[]; startsDms?: boolean };
 
 /** Replies handed to the bot at once. */
 const REPLIES_PER_PULL = 20;
@@ -78,6 +79,7 @@ export function parseDmPush(body: unknown): Parsed<DmPush> {
         if (state === "sent") return { id, state, messageId: snowflake(result.messageId, `${path}.messageId`) };
         return { id, state, reason: choice(result.reason, `${path}.reason`, dmFailures) };
       }),
+      startsDms: push.startsDms === undefined ? false : flag(push.startsDms, "startsDms"),
     };
   });
 }
@@ -155,7 +157,7 @@ async function store(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, ev
   if (seen) return;
   const version = await changes.next(), { id: discordId, name, username } = event.user;
   const [conversation] = await db.insert(conversations).values({ discordId, name, username, lastMessageAt: sentAt, version })
-    .onConflictDoUpdate({ target: conversations.discordId, set: { name, username, version, lastMessageAt: sql`greatest(${conversations.lastMessageAt}, excluded.last_message_at)` } })
+    .onConflictDoUpdate({ target: conversations.discordId, set: { name, username, version, needsNotice: false, lastMessageAt: sql`greatest(${conversations.lastMessageAt}, excluded.last_message_at)` } })
     .returning({ id: conversations.id });
   const [row] = await db.insert(messages).values({
     conversationId: conversation!.id, discordMessageId: event.id, author: event.author, text: event.text, attachments: event.attachments,
@@ -188,7 +190,8 @@ async function settle(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, r
     await requote(ctx, changes, row.conversationId, result.messageId);
     await reactEarly(ctx, changes, row, result.messageId);
   }
-  await changes.touch(row.conversationId);
+  // The bot sends the notice before the message, so one that went out says the person had it.
+  await changes.touch(row.conversationId, result.state === "sent" ? { needsNotice: false } : {});
 }
 
 /** Applies what the bot sends, and answers with the replies waiting for it and the conversations staff hold. */
@@ -196,7 +199,8 @@ export const sync = mutation({
   internal: true,
   args: t.Object({ push: t.Unknown() }),
   handler: async (ctx, args) => {
-    const { events, results } = args.push as DmPush, { db } = ctx, now = Date.now();
+    const { events, results, startsDms = false } = args.push as DmPush, { db } = ctx, now = Date.now();
+    await db.update(gogoRequests).set({ startsDms }).where(sql`${gogoRequests.startsDms} is distinct from ${startsDms}`);
     const changes = dmChanges(ctx);
     for (const event of events) {
       if (event.op === "message") await store(ctx, changes, event, now);
@@ -213,7 +217,7 @@ export const sync = mutation({
     }
     const replies = await db.select({ id: messages.id, userId: conversations.discordId, text: messages.text }).from(messages)
       .innerJoin(conversations, eq(conversations.id, messages.conversationId))
-      .where(eq(messages.state, "waiting")).orderBy(asc(messages.createdAt), asc(messages.id)).limit(REPLIES_PER_PULL);
+      .where(and(eq(messages.state, "waiting"), startsDms ? undefined : eq(conversations.needsNotice, false))).orderBy(asc(messages.createdAt), asc(messages.id)).limit(REPLIES_PER_PULL);
     const takeovers = await db.select({ userId: conversations.discordId, until: conversations.takenOverUntil }).from(conversations)
       .where(and(isNotNull(conversations.takenOverUntil), gt(conversations.takenOverUntil, now)));
     return { replies, takeovers };
