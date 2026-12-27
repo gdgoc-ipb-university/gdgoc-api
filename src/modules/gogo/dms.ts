@@ -10,9 +10,9 @@ import { nextVersion } from "./store";
 // Gogo's DMs as the bot sends them, and the staff replies it takes back (gdgoc-web#929, ADR 0028; the contract is
 // gdgoc-web docs/GOGO.md). Message text is never logged, here or in an error.
 
-/** What happened in a DM, in the order it happened. */
+/** What happened in a DM, in the order it happened. `replyTo` is the Discord id of the message it replies to; a bot from before gdgoc-web#939 sends none. */
 export type DmEvent =
-  | { op: "message"; id: string; author: "person" | "gogo"; user: { id: string; name: string; username: string }; text: string; attachments: DmAttachment[] }
+  | { op: "message"; id: string; author: "person" | "gogo"; user: { id: string; name: string; username: string }; text: string; attachments: DmAttachment[]; replyTo?: string }
   | { op: "edit"; id: string; text: string; attachments: DmAttachment[]; editedAt: number }
   | { op: "delete"; id: string };
 /** What became of a staff reply. */
@@ -46,6 +46,7 @@ export function parseDmPush(body: unknown): Parsed<DmPush> {
         const user = record(event.user, `${path}.user`);
         return {
           op, id, ...body, author: choice(event.author, `${path}.author`, ["person", "gogo"] as const),
+          replyTo: event.replyTo === undefined ? undefined : snowflake(event.replyTo, `${path}.replyTo`),
           user: { id: snowflake(user.id, `${path}.user.id`), name: clean(user.name, `${path}.user.name`, 100), username: clean(user.username, `${path}.user.username`, 100) },
         };
       }),
@@ -75,6 +76,12 @@ export function dmChanges(ctx: MutationCtx) {
   };
 }
 
+/** Gives the replies to a message that changed, or only now has its Discord id here, this version too: a poll then brings them with a fresh quote. */
+async function requote(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, conversationId: string, discordMessageId: string) {
+  await ctx.db.update(messages).set({ version: await changes.next() })
+    .where(and(eq(messages.conversationId, conversationId), eq(messages.replyToDiscordId, discordMessageId)));
+}
+
 /** Stores one message once per Discord id; a retry finds the row, deleted or not, and changes nothing. */
 async function store(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, event: Extract<DmEvent, { op: "message" }>, now: number) {
   const { db } = ctx, sentAt = snowflakeTime(event.id);
@@ -86,16 +93,19 @@ async function store(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, ev
     .onConflictDoUpdate({ target: conversations.discordId, set: { name, username, version, lastMessageAt: sql`greatest(${conversations.lastMessageAt}, excluded.last_message_at)` } })
     .returning({ id: conversations.id });
   await db.insert(messages).values({
-    conversationId: conversation!.id, discordMessageId: event.id, author: event.author, text: event.text, attachments: event.attachments, sentAt, version,
+    conversationId: conversation!.id, discordMessageId: event.id, author: event.author, text: event.text, attachments: event.attachments,
+    replyToDiscordId: event.replyTo, sentAt, version,
   });
+  await requote(ctx, changes, conversation!.id, event.id);
 }
 
 /** An edit or a delete of a message the site has. One it never had, from before the notice, changes nothing. */
 async function change(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, event: Extract<DmEvent, { op: "edit" | "delete" }>, now: number) {
   const [row] = await ctx.db.select().from(messages).where(eq(messages.discordMessageId, event.id));
   if (!row || row.deletedAt !== null || (event.op === "edit" && event.editedAt <= (row.editedAt ?? 0))) return;
-  const set = event.op === "edit" ? { text: event.text, attachments: event.attachments, editedAt: event.editedAt } : { text: "", attachments: [], deletedAt: now };
+  const set = event.op === "edit" ? { text: event.text, attachments: event.attachments, editedAt: event.editedAt } : { text: "", attachments: [], replyToDiscordId: null, deletedAt: now };
   await ctx.db.update(messages).set({ ...set, version: await changes.next() }).where(eq(messages.id, row.id));
+  await requote(ctx, changes, row.conversationId, event.id);
   await changes.touch(row.conversationId);
 }
 
@@ -107,6 +117,7 @@ async function settle(ctx: MutationCtx, changes: ReturnType<typeof dmChanges>, r
     ? { state: result.state, discordMessageId: result.messageId, sentAt: snowflakeTime(result.messageId), failure: null }
     : { state: result.state, failure: result.reason };
   await ctx.db.update(messages).set({ ...set, version: await changes.next() }).where(eq(messages.id, row.id));
+  if (result.state === "sent") await requote(ctx, changes, row.conversationId, result.messageId);
   await changes.touch(row.conversationId);
 }
 
