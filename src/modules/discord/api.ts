@@ -63,7 +63,7 @@ async function call<T>(path: string, auth: string, init: { method: "GET" | "POST
   };
 }
 
-/** Someone waits for these two on a page, so they give up sooner than a job does. */
+/** Someone waits for the calls with this on a page, so they give up sooner than a job does. */
 const pageTimeoutMs = 8_000;
 
 /** The bot's DM channel with someone (`POST /users/@me/channels`), which Discord makes once and answers with ever after. */
@@ -137,6 +137,37 @@ export async function memberRoles({ guildId, userId, botToken }: { guildId: stri
   const roles = result.data?.roles;
   if (!Array.isArray(roles) || !roles.every((role) => typeof role === "string")) return { ok: false, status: result.status, message: "Discord returned no roles" };
   return { ok: true, status: result.status, data: roles };
+}
+
+/** Someone in the server, with the picture they have everywhere, not a server one. */
+export type GuildPerson = { id: string; username: string; name: string; avatar: string; bot: boolean };
+function guildPerson(member: unknown): GuildPerson[] {
+  const { user } = (member ?? {}) as { user?: Record<string, unknown> };
+  if (typeof user?.id !== "string" || !snowflake.test(user.id) || typeof user.username !== "string") return [];
+  const { id, username, global_name: name, avatar } = user;
+  const picture = typeof avatar === "string" && /^\w+$/.test(avatar) ? `avatars/${id}/${avatar}.png?size=64` : `embed/avatars/${(BigInt(id) >> 22n) % 6n}.png`;
+  return [{ id, username, name: typeof name === "string" && name ? name : username, avatar: `https://cdn.discordapp.com/${picture}`, bot: user.bot === true }];
+}
+
+/** Someone in the server by ID. Not in the server is a 404. */
+export async function guildMember({ guildId, userId, botToken }: { guildId: string; userId: string; botToken: string }): Promise<DiscordResult<GuildPerson>> {
+  if (!snowflake.test(guildId) || !snowflake.test(userId)) return { ok: false, status: 400, message: "Invalid Discord ID" };
+  const result = await call<unknown>(`/guilds/${guildId}/members/${userId}`, `Bot ${botToken}`, { method: "GET", timeoutMs: pageTimeoutMs });
+  if (!result.ok) return result;
+  const [data] = guildPerson(result.data);
+  return data ? { ok: true, status: result.status, data } : { ok: false, status: result.status, message: "Discord returned no member" };
+}
+
+/**
+ * Those in the server whose username starts with `query` (`GET /guilds/{guild}/members/search`), or whose nickname does.
+ * Unlike the member list, Discord gives this without the privileged Server Members intent.
+ */
+export async function searchGuild({ guildId, query, botToken }: { guildId: string; query: string; botToken: string }): Promise<DiscordResult<GuildPerson[]>> {
+  if (!snowflake.test(guildId)) return { ok: false, status: 400, message: "Invalid Discord ID" };
+  const result = await call<unknown>(`/guilds/${guildId}/members/search?${new URLSearchParams({ query, limit: "1000" })}`, `Bot ${botToken}`, { method: "GET", timeoutMs: pageTimeoutMs });
+  if (!result.ok) return result;
+  if (!Array.isArray(result.data)) return { ok: false, status: result.status, message: "Discord returned no members" };
+  return { ok: true, status: result.status, data: result.data.flatMap(guildPerson) };
 }
 
 /**

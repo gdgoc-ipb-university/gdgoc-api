@@ -41,7 +41,7 @@ describe("the list", () => {
     ]);
     // Gogo's last call comes along all the same: when Gogo is away, nothing changes.
     await t.run((tx) => tx.insert(gogoRequests).values({ tokens: 1, tokensAt: now, lastSeenAt: now - 500 }));
-    expect(await moderator.query(dms, { page: 1, pageSize: 25, since: page.version })).toEqual({ version: page.version, lastSeenAt: now - 500, list: null });
+    expect(await moderator.query(dms, { page: 1, pageSize: 25, since: page.version })).toEqual({ version: page.version, lastSeenAt: now - 500, canStart: false, list: null });
     await ingest([{ op: "delete", id: snowflake(now - 1_000) }]);
     const next = await moderator.query(dms, { page: 1, pageSize: 25, since: page.version });
     expect(next.list!.rows[0]).toMatchObject({ name: "Budi", last: { text: "", deleted: true } });
@@ -333,7 +333,7 @@ describe("a reply", () => {
     setSystemTime(now);
     await ingest([said(now - 1_000, "Halo")]);
     const id = await idOf();
-    await expect(reply(id, " \n ")).rejects.toThrow("Tulis balasannya dulu.");
+    await expect(reply(id, " \n ")).rejects.toThrow("Tulis pesannya dulu.");
     await expect(reply(id, "x".repeat(2_001))).rejects.toThrow("2.000 karakter");
     expect((await ingest([])).takeovers).toEqual([]);
     await reply(id, "x".repeat(2_000));
