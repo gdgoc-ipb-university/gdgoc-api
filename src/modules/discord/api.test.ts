@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, spyOn, mock } from "bun:test";
-import { addGuildMember, currentUser, isRetryable, memberRoles, retryAfter, retryDelays, setMemberRole } from "./api";
+import { addGuildMember, currentUser, dmChannel, isRetryable, memberRoles, messageAttachments, retryAfter, retryDelays, setMemberRole } from "./api";
 
 const member = { guildId: "900000000000000001", userId: "111", accessToken: "user-token", botToken: "bot-token" };
 function answer(response: Response | Error) {
@@ -11,6 +11,30 @@ function answer(response: Response | Error) {
 }
 
 afterEach(() => mock.restore());
+
+describe("the files of a DM (gdgoc-web#938)", () => {
+  const file = { id: "1", filename: "layar.png", content_type: "image/png", size: 1200, width: 800, height: 600, url: "https://cdn.discordapp.com/attachments/1/2/layar.png?ex=1&is=2&hm=3" };
+
+  it("opens the bot's DM with someone", async () => {
+    answer(Response.json({ id: "555", type: 1 }));
+    expect(await dmChannel({ userId: "111", botToken: "bot-token" })).toEqual({ ok: true, status: 200, data: "555" });
+    expect(fetch).toHaveBeenCalledWith("https://discord.com/api/v10/users/@me/channels", expect.objectContaining({ method: "POST", body: JSON.stringify({ recipient_id: "111" }) }));
+  });
+
+  it("passes on what each file is, and no address off Discord's own hosts", async () => {
+    const elsewhere = ["https://evil.example.com/layar.png", "http://cdn.discordapp.com/layar.png", "https://cdn.discordapp.com.example.com/x", "https://cdn.discordapp.com:8443/x", "javascript:alert(1)", "bukan alamat"];
+    answer(Response.json({ id: "9", content: "Rahasia", attachments: [
+      file, { ...file, id: "2", filename: "tugas.pdf", content_type: undefined, width: null, height: undefined, url: "https://media.discordapp.net/attachments/1/3/tugas.pdf" },
+      ...elsewhere.map((url) => ({ ...file, url })),
+    ] }));
+    const read = await messageAttachments({ channelId: "555", messageId: "9", botToken: "bot-token" });
+    expect(read).toEqual({ ok: true, status: 200, data: [
+      { id: "1", name: "layar.png", type: "image/png", size: 1200, width: 800, height: 600, url: file.url },
+      { id: "2", name: "tugas.pdf", type: null, size: 1200, width: null, height: null, url: "https://media.discordapp.net/attachments/1/3/tugas.pdf" },
+    ] });
+    expect(fetch).toHaveBeenCalledWith("https://discord.com/api/v10/channels/555/messages/9", expect.objectContaining({ method: "GET" }));
+  });
+});
 
 describe("Discord REST calls", () => {
   it("reads the account behind a member's token", async () => {
