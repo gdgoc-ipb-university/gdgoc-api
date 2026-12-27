@@ -98,6 +98,7 @@ describe("POST dms (gdgoc-web#929)", () => {
     [{ events: [{ op: "message", id: "1" }], results: [] }, "events[0].id"],
     [{ events: [{ ...message(now, "x"), author: "staff" }], results: [] }, "events[0].author"],
     [{ events: [message(now, "x".repeat(4_001))], results: [] }, "events[0].text"],
+    [{ events: [message(now, "x", { replyTo: "Pesan rahasia" })], results: [] }, "events[0].replyTo"],
     [{ events: [], results: [{ id: "a", state: "failed", reason: "Pesan rahasia" }] }, "results[0].reason"],
   ])("refuses a wrong shape naming the field, never its value", async (body, field) => {
     const t = await setup();

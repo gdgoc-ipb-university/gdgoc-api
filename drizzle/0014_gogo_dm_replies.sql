@@ -1,0 +1,2 @@
+ALTER TABLE "gogo_dm_messages" ADD COLUMN "reply_to_discord_id" text;--> statement-breakpoint
+CREATE INDEX "gogo_dm_messages_by_reply" ON "gogo_dm_messages" USING btree ("conversation_id","reply_to_discord_id") WHERE "gogo_dm_messages"."reply_to_discord_id" is not null;

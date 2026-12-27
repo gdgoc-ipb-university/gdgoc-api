@@ -150,6 +150,62 @@ describe("a conversation", () => {
   });
 });
 
+describe("the message a reply answers (gdgoc-web#939)", () => {
+  const answering = (at: number, text: string, to: number, user = rina, author: "person" | "gogo" = "person"): DmEvent => ({ ...said(at, text, user, author), replyTo: snowflake(to) } as DmEvent);
+  /** What each message on the page quotes, by its text. */
+  const quotes = ({ messages }: { messages: { text: string; replyTo: unknown }[] }) => Object.fromEntries(messages.map(({ text, replyTo }) => [text, replyTo]));
+
+  it("comes with who wrote it and its start, for the person's, Gogo's and staff's messages, and is null for the rest", async () => {
+    setSystemTime(now);
+    const long = "é😀".repeat(200);
+    await ingest([{ ...said(now - 9_000, "Ini fotonya"), attachments: [{ name: "layar.png", type: "image/png" }] } as DmEvent, said(now - 8_000, long, rina, "gogo")]);
+    const id = await idOf(), { id: replyId } = await reply(id, "Dari pengurus"), sentAt = now - 7_000;
+    await world().t.mutation(sync, { push: { events: [], results: [{ id: replyId, state: "sent", messageId: snowflake(sentAt) }] } });
+    await ingest([answering(now - 6_000, "Fotonya jelas", now - 9_000, rina, "gogo"), answering(now - 5_000, "Yang ini?", now - 8_000), answering(now - 4_000, "Makasih kak", sentAt)]);
+    const page = await moderator.mutation(openDm, { id }), idIn = (text: string) => page.messages.find((message) => message.text === text)!.id;
+    expect(quotes(page)).toEqual({
+      "Ini fotonya": null, [long]: null, "Dari pengurus": null,
+      "Fotonya jelas": { state: "kept", id: idIn("Ini fotonya"), author: "person", staff: null, text: "Ini fotonya", file: { name: "layar.png", type: "image/png" } },
+      "Yang ini?": { state: "kept", id: idIn(long), author: "gogo", staff: null, text: "é😀".repeat(100), file: null },
+      "Makasih kak": { state: "kept", id: replyId, author: "staff", staff: "Moderator Satu", text: "Dari pengurus", file: null },
+    });
+  });
+
+  it("is only missing when it isn't here, in another conversation included", async () => {
+    setSystemTime(now);
+    await ingest([said(now - 9_000, "Rahasia Budi", budi), answering(now - 8_000, "Punya siapa?", now - 9_000), answering(now - 7_000, "Dari sebelum pemberitahuan", now - 99_000)]);
+    const page = await moderator.mutation(openDm, { id: await idOf() });
+    expect(quotes(page)).toEqual({ "Punya siapa?": { state: "missing" }, "Dari sebelum pemberitahuan": { state: "missing" } });
+  });
+
+  it("comes again with a poll when the original is edited, deleted, or arrives late", async () => {
+    setSystemTime(now);
+    await ingest([said(now - 9_000, "Asli"), answering(now - 8_000, "Balasan", now - 9_000), answering(now - 7_000, "Balasan awal", now - 7_500), said(now - 6_000, "Lain")]);
+    const id = await idOf();
+    let { version } = await moderator.mutation(openDm, { id });
+    const poll = async () => {
+      const next = (await moderator.query(dmThread, { id, since: version }))!;
+      ({ version } = next);
+      return quotes(next);
+    };
+    await ingest([{ op: "edit", id: snowflake(now - 9_000), text: "Asli, diubah", attachments: [], editedAt: now }]);
+    expect(await poll()).toEqual({ "Asli, diubah": null, Balasan: expect.objectContaining({ state: "kept", text: "Asli, diubah" }) });
+    await ingest([said(now - 7_500, "Datang telat")]);
+    expect(await poll()).toEqual({ "Datang telat": null, "Balasan awal": expect.objectContaining({ state: "kept", text: "Datang telat" }) });
+    await ingest([{ op: "delete", id: snowflake(now - 9_000) }]);
+    const gone = await poll();
+    expect(gone).toEqual({ "": null, Balasan: { state: "deleted", id: expect.any(String), author: "person", staff: null } });
+    expect(JSON.stringify(gone)).not.toContain("Asli");
+    // The person answers staff before the bot reports having sent that reply.
+    const { id: replyId } = await reply(id, "Dari pengurus");
+    await ingest([answering(now - 1_000, "Siap kak", now - 2_000)]);
+    expect((await poll())["Siap kak"]).toEqual({ state: "missing" });
+    await world().t.mutation(sync, { push: { events: [], results: [{ id: replyId, state: "sent", messageId: snowflake(now - 2_000) }] } });
+    expect((await poll())["Siap kak"]).toMatchObject({ state: "kept", author: "staff", text: "Dari pengurus" });
+    expect(await moderator.query(dmThread, { id, since: version })).toBeNull();
+  });
+});
+
 describe("a message's files (gdgoc-web#938)", () => {
   afterEach(() => { mock.restore(); });
   const url = "https://cdn.discordapp.com/attachments/1/2/rahasia.png?ex=1&hm=2";
