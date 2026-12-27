@@ -1,6 +1,6 @@
 import { and, asc, count, desc, eq, exists, gt, gte, inArray, isNull, sql } from "drizzle-orm";
 import { t } from "elysia";
-import { type DmAction, DM_REPLY_LIMIT, DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
+import { type DmAction, type DmQuote, DM_QUOTE_LENGTH, DM_REPLY_LIMIT, DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
 import { wibDay } from "../../../packages/shared/src/lib/gathering";
 import { pageSlice } from "../../../packages/shared/src/lib/member-table";
 import { startOfDay } from "../../../packages/shared/src/lib/schedule";
@@ -9,8 +9,9 @@ import { authAccount } from "../../db/schema/auth";
 import { discordLinks } from "../../db/schema/discord";
 import { gogoDmAudit as log, gogoDmConversations as conversations, gogoDmMessages as messages, gogoDmReads as reads, gogoRequests } from "../../db/schema/gogo";
 import { memberProfiles } from "../../db/schema/members";
-import { ApiError, mutation, type MutationCtx, query, type QueryCtx } from "../../functions";
+import { action, ApiError, mutation, type MutationCtx, query, type QueryCtx } from "../../functions";
 import { requirePermission } from "../access/permissions";
+import { type DiscordFailure, type DiscordResult, dmChannel, isRetryable, messageAttachments } from "../discord/api";
 import { matchesProvider } from "../discord/linking";
 import { dmChanges, forgetDms } from "./dms";
 import { accountNames } from "./names";
@@ -60,6 +61,14 @@ function openedToday({ db }: QueryCtx, actorId: string) {
   )));
 }
 
+/** The conversation, refused without today's open on record, so nothing of it is read past the audit. */
+async function requireOpened(ctx: QueryCtx, actorId: string, id: string) {
+  const [found] = id.includes("\0") ? [] : await ctx.db.select({ row: conversations, opened: sql<boolean>`${openedToday(ctx, actorId)}` }).from(conversations).where(eq(conversations.id, id));
+  if (!found) throw missing();
+  if (!found.opened) throw new ApiError("DM_NOT_OPENED", "Buka percakapannya lagi untuk melanjutkan.", 409);
+  return found.row;
+}
+
 /** Remembers that this account read up to a message; never backwards. */
 async function markRead({ db }: MutationCtx, conversationId: string, ownerId: string, readAt: number) {
   await db.insert(reads).values({ conversationId, ownerId, readAt })
@@ -103,9 +112,23 @@ export const dms = query({
   },
 });
 
+/** The messages these ones reply to, by Discord id, looked up at once and only in this conversation. */
+async function quotesOf({ db }: QueryCtx, conversationId: string, found: (typeof messages.$inferSelect)[], accountName: ReturnType<typeof accountNames>) {
+  const ids = [...new Set(found.flatMap(({ replyToDiscordId }) => replyToDiscordId ?? []))];
+  const rows = ids.length ? await db.select({
+    id: messages.id, discordId: messages.discordMessageId, author: messages.author, staffId: messages.staffId, deletedAt: messages.deletedAt,
+    text: sql<string>`left(${messages.text}, ${DM_QUOTE_LENGTH})`, attachments: messages.attachments,
+  }).from(messages).where(and(eq(messages.conversationId, conversationId), inArray(messages.discordMessageId, ids))) : [];
+  return new Map(await Promise.all(rows.map(async ({ id, discordId, author, staffId, deletedAt, text, attachments }): Promise<[string | null, DmQuote]> => {
+    const from = { id, author, staff: staffId ? await accountName(staffId) : null };
+    return [discordId, deletedAt === null ? { state: "kept", ...from, text, file: attachments[0] ?? null } : { state: "deleted", ...from }];
+  })));
+}
+
 /** A conversation as the page shows it, with these messages, oldest first. */
 async function thread(ctx: QueryCtx, row: Conversation, found: (typeof messages.$inferSelect)[]) {
   const accountName = accountNames(ctx), members = await memberNames(ctx, [row.discordId]);
+  const quotes = await quotesOf(ctx, row.id, found, accountName);
   return {
     id: row.id, version: row.version, ...person(row, members.get(row.discordId)),
     takenOverUntil: row.takenOverUntil, takenOverBy: row.takenOverBy ? await accountName(row.takenOverBy) : null,
@@ -113,6 +136,7 @@ async function thread(ctx: QueryCtx, row: Conversation, found: (typeof messages.
       id: message.id, author: message.author, text: message.text, attachments: message.attachments, sentAt: message.sentAt,
       editedAt: message.editedAt, deleted: message.deletedAt !== null, staff: message.staffId ? await accountName(message.staffId) : null,
       state: message.state, failure: message.failure,
+      replyTo: message.replyToDiscordId === null ? null : quotes.get(message.replyToDiscordId) ?? { state: "missing" } satisfies DmQuote,
     }))),
   };
 }
@@ -161,16 +185,77 @@ export const dmThread = query({
   args: t.Object({ id: t.String(), since: t.Optional(t.Number()), before: t.Optional(t.String()) }),
   handler: async (ctx, { id, since, before }) => {
     const { user } = await requireDms(ctx);
-    const [found] = id.includes("\0") ? [] : await ctx.db.select({ row: conversations, opened: sql<boolean>`${openedToday(ctx, user.id)}` }).from(conversations).where(eq(conversations.id, id));
-    if (!found) throw missing();
-    const { row, opened } = found;
-    if (!opened) throw new ApiError("DM_NOT_OPENED", "Buka percakapannya lagi untuk melanjutkan.", 409);
+    const row = await requireOpened(ctx, user.id, id);
     if (since === undefined) return threadPage(ctx, row, before ?? null);
     if (row.version === since) return null;
     const changed = await ctx.db.select().from(messages).where(and(eq(messages.conversationId, id), gt(messages.version, since)))
       .orderBy(asc(messages.sentAt), asc(messages.id)).limit(POLL_LIMIT + 1);
     if (changed.length > POLL_LIMIT) return threadPage(ctx, row, null);
     return { ...await thread(ctx, row, changed), changesOnly: true, before: null };
+  },
+});
+
+/** Where a message with files is on Discord, for someone who may read it here; null when it came without any. */
+const fileMessage = query({
+  internal: true, args: t.Object({ id: t.String(), messageId: t.String() }),
+  handler: async (ctx, { id, messageId }) => {
+    const { user } = await requireDms(ctx);
+    const row = await requireOpened(ctx, user.id, id);
+    const [message] = messageId.includes("\0") ? [] : await ctx.db.select().from(messages).where(and(eq(messages.id, messageId), eq(messages.conversationId, id)));
+    if (!message || message.deletedAt !== null || message.discordMessageId === null) throw new ApiError("NOT_FOUND", "Pesan ini sudah tidak ada.", 404);
+    return message.attachments.some(({ type }) => type !== "sticker") ? { userId: row.discordId, messageId: message.discordMessageId } : null;
+  },
+});
+
+/** A rate limit this short is waited out once, as when several messages with files come into view together. */
+const SHORT_WAIT_MS = 2_000;
+async function patiently<T>(ask: () => Promise<DiscordResult<T>>) {
+  const answer = await ask();
+  if (answer.ok || answer.status !== 429 || (answer.retryAfterMs ?? Infinity) > SHORT_WAIT_MS) return answer;
+  await Bun.sleep(answer.retryAfterMs!);
+  return ask();
+}
+
+/** Why Discord didn't give the files. Only its status and code reach the log. */
+function fileRefusal(failure: DiscordFailure) {
+  if (failure.status === 404) return new ApiError("DM_FILES_GONE", "Pesan ini sudah dihapus di Discord.", 410);
+  if (isRetryable(failure)) return new ApiError("DISCORD_BUSY", "Discord sedang sibuk atau tidak bisa dihubungi.", 503);
+  console.error("Discord refused a DM's attachments:", { status: failure.status, code: failure.code });
+  return new ApiError("DISCORD_REFUSED", "Discord menolak memberi lampiran ini.", 503);
+}
+
+/** The bot's DM channels by person, in memory only: Discord never changes one, and limits how fast a bot asks. */
+const channels = new Map<string, Promise<DiscordResult<string>>>();
+const CHANNELS_KEPT = 1_000;
+function channelWith(userId: string, botToken: string) {
+  const known = channels.get(userId);
+  if (known) return known;
+  const asked = patiently(() => dmChannel({ userId, botToken })).then((channel) => {
+    if (!channel.ok) channels.delete(userId);
+    return channel;
+  });
+  if (channels.size >= CHANNELS_KEPT) channels.clear();
+  channels.set(userId, asked);
+  return asked;
+}
+
+/**
+ * The files of one message as Discord has them now, with addresses that work for about a day (gdgoc-web#938, ADR 0030).
+ * Nothing is stored or logged. An action, so the checks' transaction is over before Discord is asked, and a view can't
+ * run it.
+ */
+export const dmAttachments = action({
+  args: t.Object({ id: t.String(), messageId: t.String() }),
+  handler: async (ctx, args) => {
+    const message = await ctx.runQuery(fileMessage, args);
+    if (!message) return [];
+    const botToken = ctx.config.discord?.botToken;
+    if (!botToken) throw new ApiError("DISCORD_OFF", "Discord belum disiapkan di server ini.", 503);
+    const channel = await channelWith(message.userId, botToken);
+    if (!channel.ok) throw fileRefusal(channel);
+    const files = await patiently(() => messageAttachments({ channelId: channel.data, messageId: message.messageId, botToken }));
+    if (!files.ok) throw fileRefusal(files);
+    return files.data;
   },
 });
 

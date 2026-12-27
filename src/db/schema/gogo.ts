@@ -178,6 +178,8 @@ export const gogoDmMessages = pgTable("gogo_dm_messages", {
   author: text({ enum: dmAuthors }).notNull(),
   text: text().notNull(),
   attachments: jsonObject().notNull().$type<DmAttachment[]>(),
+  /** The Discord id of the message this one replies to, which may not be here (gdgoc-web#939). */
+  replyToDiscordId: text(),
   sentAt: doublePrecision().notNull(),
   editedAt: doublePrecision(),
   /** Deleted in Discord: the row stays, without text, until the purge, so a retried push can't bring it back. */
@@ -194,6 +196,7 @@ export const gogoDmMessages = pgTable("gogo_dm_messages", {
   index("gogo_dm_messages_by_conversation").on(t.conversationId, t.sentAt, t.id),
   index("gogo_dm_messages_by_version").on(t.conversationId, t.version),
   index("gogo_dm_messages_by_sent").on(t.sentAt),
+  index("gogo_dm_messages_by_reply").on(t.conversationId, t.replyToDiscordId).where(sql`${t.replyToDiscordId} is not null`),
   index("gogo_dm_messages_waiting").on(t.createdAt).where(sql`${t.state} = 'waiting'`),
   oneOf("gogo_dm_messages", t.author, dmAuthors),
   oneOf("gogo_dm_messages", t.state, dmStates),

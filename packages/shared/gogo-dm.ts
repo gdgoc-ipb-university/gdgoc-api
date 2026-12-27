@@ -21,3 +21,13 @@ export const dmActions = ["opened", "replied", "takenOver", "handedBack", "delet
 export type DmAction = (typeof dmActions)[number];
 /** An attachment's name and type; the file stays on Discord. */
 export type DmAttachment = { name: string; type: string | null };
+/** Characters of a quoted message's text that come with the reply to it. */
+export const DM_QUOTE_LENGTH = 200;
+/**
+ * The message a Discord reply answers. `missing`: the inbox doesn't have it, as it is from before the notice, purged or
+ * not here yet. `file` is its first attachment.
+ */
+export type DmQuote =
+  | { state: "missing" }
+  | { state: "deleted"; id: string; author: DmAuthor; staff: string | null }
+  | { state: "kept"; id: string; author: DmAuthor; staff: string | null; text: string; file: DmAttachment | null };

@@ -21,7 +21,10 @@ export function linkMember(t: ApiTest, ownerId: string, discordId: string, usern
 }
 
 async function world() {
-  const t = await apiTest({ APPRECIATION_ADMIN_EMAILS: "owner@example.com" }, { queue: true });
+  const t = await apiTest({
+    APPRECIATION_ADMIN_EMAILS: "owner@example.com",
+    DISCORD_CLIENT_ID: "client", DISCORD_CLIENT_SECRET: "secret", DISCORD_BOT_TOKEN: "bot-token", DISCORD_GUILD_ID: "900000000000000000",
+  }, { queue: true });
   await t.mutation(seedRoles, {});
   const owner = await account(t, "owner@example.com", { name: "Pemilik" });
   const admin = await account(t, "admin@example.com", { name: "Admin Satu" });

@@ -1,10 +1,10 @@
-import { afterEach, beforeAll, describe, expect, it, setSystemTime } from "bun:test";
+import { afterEach, beforeAll, describe, expect, it, mock, setSystemTime, spyOn } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { DM_TAKEOVER_MS } from "../../../packages/shared/gogo-dm";
 import { type Account, account, giveRole } from "../../../test/accounts";
 import { gogoDmAudit, gogoDmConversations as conversations, gogoDmMessages as messages, gogoRequests } from "../../db/schema/gogo";
 import { roles, viewAs } from "../../db/schema/members";
-import { dmAudit, dms, dmThread, handBackDm, openDm, readDm, removeDm, replyDm } from "./dm-staff";
+import { dmAttachments, dmAudit, dms, dmThread, handBackDm, openDm, readDm, removeDm, replyDm } from "./dm-staff";
 import { type DmEvent, sync } from "./dms";
 import { linkMember, staffFixture } from "./staff-fixture";
 
@@ -147,6 +147,152 @@ describe("a conversation", () => {
       await expect(owner.query(dms, { page: 1, pageSize: 25 })).rejects.toEqual(code("VIEW_AS_PRIVATE"));
       await expect(owner.mutation(openDm, { id })).rejects.toEqual(code("VIEW_AS_READ_ONLY"));
     } finally { await t.run((tx) => tx.delete(viewAs)); }
+  });
+});
+
+describe("the message a reply answers (gdgoc-web#939)", () => {
+  const answering = (at: number, text: string, to: number, user = rina, author: "person" | "gogo" = "person"): DmEvent => ({ ...said(at, text, user, author), replyTo: snowflake(to) } as DmEvent);
+  /** What each message on the page quotes, by its text. */
+  const quotes = ({ messages }: { messages: { text: string; replyTo: unknown }[] }) => Object.fromEntries(messages.map(({ text, replyTo }) => [text, replyTo]));
+
+  it("comes with who wrote it and its start, for the person's, Gogo's and staff's messages, and is null for the rest", async () => {
+    setSystemTime(now);
+    const long = "é😀".repeat(200);
+    await ingest([{ ...said(now - 9_000, "Ini fotonya"), attachments: [{ name: "layar.png", type: "image/png" }] } as DmEvent, said(now - 8_000, long, rina, "gogo")]);
+    const id = await idOf(), { id: replyId } = await reply(id, "Dari pengurus"), sentAt = now - 7_000;
+    await world().t.mutation(sync, { push: { events: [], results: [{ id: replyId, state: "sent", messageId: snowflake(sentAt) }] } });
+    await ingest([answering(now - 6_000, "Fotonya jelas", now - 9_000, rina, "gogo"), answering(now - 5_000, "Yang ini?", now - 8_000), answering(now - 4_000, "Makasih kak", sentAt)]);
+    const page = await moderator.mutation(openDm, { id }), idIn = (text: string) => page.messages.find((message) => message.text === text)!.id;
+    expect(quotes(page)).toEqual({
+      "Ini fotonya": null, [long]: null, "Dari pengurus": null,
+      "Fotonya jelas": { state: "kept", id: idIn("Ini fotonya"), author: "person", staff: null, text: "Ini fotonya", file: { name: "layar.png", type: "image/png" } },
+      "Yang ini?": { state: "kept", id: idIn(long), author: "gogo", staff: null, text: "é😀".repeat(100), file: null },
+      "Makasih kak": { state: "kept", id: replyId, author: "staff", staff: "Moderator Satu", text: "Dari pengurus", file: null },
+    });
+  });
+
+  it("is only missing when it isn't here, in another conversation included", async () => {
+    setSystemTime(now);
+    await ingest([said(now - 9_000, "Rahasia Budi", budi), answering(now - 8_000, "Punya siapa?", now - 9_000), answering(now - 7_000, "Dari sebelum pemberitahuan", now - 99_000)]);
+    const page = await moderator.mutation(openDm, { id: await idOf() });
+    expect(quotes(page)).toEqual({ "Punya siapa?": { state: "missing" }, "Dari sebelum pemberitahuan": { state: "missing" } });
+  });
+
+  it("comes again with a poll when the original is edited, deleted, or arrives late", async () => {
+    setSystemTime(now);
+    await ingest([said(now - 9_000, "Asli"), answering(now - 8_000, "Balasan", now - 9_000), answering(now - 7_000, "Balasan awal", now - 7_500), said(now - 6_000, "Lain")]);
+    const id = await idOf();
+    let { version } = await moderator.mutation(openDm, { id });
+    const poll = async () => {
+      const next = (await moderator.query(dmThread, { id, since: version }))!;
+      ({ version } = next);
+      return quotes(next);
+    };
+    await ingest([{ op: "edit", id: snowflake(now - 9_000), text: "Asli, diubah", attachments: [], editedAt: now }]);
+    expect(await poll()).toEqual({ "Asli, diubah": null, Balasan: expect.objectContaining({ state: "kept", text: "Asli, diubah" }) });
+    await ingest([said(now - 7_500, "Datang telat")]);
+    expect(await poll()).toEqual({ "Datang telat": null, "Balasan awal": expect.objectContaining({ state: "kept", text: "Datang telat" }) });
+    await ingest([{ op: "delete", id: snowflake(now - 9_000) }]);
+    const gone = await poll();
+    expect(gone).toEqual({ "": null, Balasan: { state: "deleted", id: expect.any(String), author: "person", staff: null } });
+    expect(JSON.stringify(gone)).not.toContain("Asli");
+    // The person answers staff before the bot reports having sent that reply.
+    const { id: replyId } = await reply(id, "Dari pengurus");
+    await ingest([answering(now - 1_000, "Siap kak", now - 2_000)]);
+    expect((await poll())["Siap kak"]).toEqual({ state: "missing" });
+    await world().t.mutation(sync, { push: { events: [], results: [{ id: replyId, state: "sent", messageId: snowflake(now - 2_000) }] } });
+    expect((await poll())["Siap kak"]).toMatchObject({ state: "kept", author: "staff", text: "Dari pengurus" });
+    expect(await moderator.query(dmThread, { id, since: version })).toBeNull();
+  });
+});
+
+describe("a message's files (gdgoc-web#938)", () => {
+  afterEach(() => { mock.restore(); });
+  const url = "https://cdn.discordapp.com/attachments/1/2/rahasia.png?ex=1&hm=2";
+  const found = () => Response.json({ content: "Rahasia", attachments: [{ id: "1", filename: "rahasia.png", content_type: "image/png", size: 9, width: 80, height: 60, url }] });
+  /** Discord's answers to reading a message, in order; the DM itself always opens. */
+  function discord(...answers: (Response | Error)[]) {
+    const asked: string[] = [];
+    spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL) => {
+      const path = String(input).replace("https://discord.com/api/v10", "");
+      asked.push(path);
+      if (path === "/users/@me/channels") return Response.json({ id: "555" });
+      const next = answers.shift();
+      if (!next || next instanceof Error) throw next ?? new Error("Not expected");
+      return next;
+    }) as typeof fetch);
+    return asked;
+  }
+  /** A new person's message, opened by the moderator; new, as their DM channel is remembered. */
+  let people = 0;
+  async function sent(attachments = [{ name: "rahasia.png", type: "image/png" as string | null }]) {
+    setSystemTime(now);
+    const user = { id: String(423456789012345678n + BigInt(++people)), name: "Tono", username: "tono.contoh" }, at = now - 60_000 + people;
+    await ingest([{ op: "message", id: snowflake(at), author: "person", user, text: "Lihat ini", attachments }]);
+    const id = await idOf(user), page = await moderator.mutation(openDm, { id });
+    return { id, messageId: page.messages[0]!.id, discordMessageId: snowflake(at), user };
+  }
+  const files = ({ id, messageId }: { id: string; messageId: string }, who: Account = moderator) => who.action(dmAttachments, { id, messageId });
+
+  it("come from Discord as it has them now, opening the DM once", async () => {
+    const message = await sent(), asked = discord(found(), found());
+    const expected = [{ id: "1", name: "rahasia.png", type: "image/png", size: 9, width: 80, height: 60, url }];
+    expect(await files(message)).toEqual(expected);
+    expect(await files(message)).toEqual(expected);
+    expect(asked).toEqual(["/users/@me/channels", `/channels/555/messages/${message.discordMessageId}`, `/channels/555/messages/${message.discordMessageId}`]);
+    // Nothing of it stays here.
+    expect(JSON.stringify(await world().t.run((tx) => tx.select().from(messages)))).not.toContain("cdn.discordapp.com");
+  });
+
+  it("are refused without the permission, while viewing as someone, and without today's open, before Discord is asked", async () => {
+    const { t, owner, admin } = world(), message = await sent(), asked = discord();
+    await expect(files(message, admin)).rejects.toEqual(code("FORBIDDEN"));
+    await expect(files(message, owner)).rejects.toEqual(code("DM_NOT_OPENED"));
+    await t.run((tx) => tx.insert(viewAs).values({ sessionId: `s-${owner.id}`, actorId: owner.id, mode: "user", targetId: moderator.id, detail: "user", reason: "Uji", startedAt: now, expiresAt: now + hour }));
+    try { await expect(files(message, owner)).rejects.toEqual(code("VIEW_AS_READ_ONLY")); } finally { await t.run((tx) => tx.delete(viewAs)); }
+    setSystemTime(now + 24 * hour);
+    await expect(files(message)).rejects.toEqual(code("DM_NOT_OPENED"));
+    expect(asked).toEqual([]);
+  });
+
+  it("are refused for a message of another conversation, a deleted one, and a reply still waiting; one without files asks nobody", async () => {
+    const one = await sent(), other = await sent(), asked = discord();
+    await expect(files({ id: one.id, messageId: other.messageId })).rejects.toEqual(code("NOT_FOUND"));
+    const waiting = await reply(one.id, "Sebentar");
+    await expect(files({ id: one.id, messageId: waiting.id })).rejects.toEqual(code("NOT_FOUND"));
+    await ingest([{ op: "delete", id: one.discordMessageId }]);
+    await expect(files(one)).rejects.toEqual(code("NOT_FOUND"));
+    expect(await files(await sent([{ name: "Hore", type: "sticker" }]))).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
+  it.each([
+    ["the message is gone", () => Response.json({ message: "Unknown Message", code: 10008 }, { status: 404 }), "DM_FILES_GONE"],
+    ["a long rate limit", () => Response.json({ message: "Slow down", retry_after: 30 }, { status: 429 }), "DISCORD_BUSY"],
+    ["Discord is down", () => new Response("Bad gateway", { status: 502 }), "DISCORD_BUSY"],
+    ["the network fails", () => new TypeError(`could not fetch ${url}`), "DISCORD_BUSY"],
+    ["the token is refused", () => Response.json({ message: "401: Unauthorized" }, { status: 401 }), "DISCORD_REFUSED"],
+  ])("say why when %s, and log nothing private", async (_, answer, expected) => {
+    const message = await sent();
+    discord(answer());
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    await expect(files(message)).rejects.toEqual(code(expected));
+    expect(Bun.inspect(log.mock.calls)).not.toMatch(/rahasia|discordapp|Lihat ini/i);
+    expect(log).toHaveBeenCalledTimes(expected === "DISCORD_REFUSED" ? 1 : 0);
+  });
+
+  it("wait out a short rate limit once", async () => {
+    const message = await sent();
+    discord(Response.json({ retry_after: 0.01 }, { status: 429 }), found());
+    expect(await files(message)).toHaveLength(1);
+  });
+
+  it("say so when Discord isn't set up", async () => {
+    const message = await sent(), { t } = world(), { discord: settings } = t.config;
+    const asked = discord();
+    t.config.discord = null;
+    try { await expect(files(message)).rejects.toEqual(code("DISCORD_OFF")); } finally { t.config.discord = settings; }
+    expect(asked).toEqual([]);
   });
 });
 
