@@ -139,13 +139,13 @@ export async function memberRoles({ guildId, userId, botToken }: { guildId: stri
   return { ok: true, status: result.status, data: roles };
 }
 
-/** Someone in the server, with the picture they have everywhere, not a server one. */
+/** Someone in the server, with the picture they have everywhere, not a server one. No BigInt literals: gdgoc-web type-checks this file for ES2017. */
 export type GuildPerson = { id: string; username: string; name: string; avatar: string; bot: boolean };
 function guildPerson(member: unknown): GuildPerson[] {
   const { user } = (member ?? {}) as { user?: Record<string, unknown> };
   if (typeof user?.id !== "string" || !snowflake.test(user.id) || typeof user.username !== "string") return [];
   const { id, username, global_name: name, avatar } = user;
-  const picture = typeof avatar === "string" && /^\w+$/.test(avatar) ? `avatars/${id}/${avatar}.png?size=64` : `embed/avatars/${(BigInt(id) >> 22n) % 6n}.png`;
+  const picture = typeof avatar === "string" && /^\w+$/.test(avatar) ? `avatars/${id}/${avatar}.png?size=64` : `embed/avatars/${(BigInt(id) >> BigInt(22)) % BigInt(6)}.png`;
   return [{ id, username, name: typeof name === "string" && name ? name : username, avatar: `https://cdn.discordapp.com/${picture}`, bot: user.bot === true }];
 }
 
