@@ -56,14 +56,14 @@ export const techLeague = {
     { phase: "Final", label: "Batas pitch deck", start: "2027-01-16", note: "Pukul 23.59 WIB." },
     { phase: "Final", label: "Final daring", start: "2027-01-17", note: "Minggu, tiga cabang bersamaan." },
     { phase: "Final", label: "Pengumuman hasil akhir", start: "2027-01-20" },
-    { phase: "Final", label: "Awarding luring", start: "2027-01-30", note: "Sabtu. Tempat diumumkan kemudian." },
+    { phase: "Final", label: "Awarding luring", start: "2027-01-31", note: "Minggu. Tempat diumumkan kemudian." },
   ],
   milestones: [
     { label: "Registrasi", start: "2026-12-07", end: "2027-01-04" },
     { label: "Pengumpulan karya", start: "2027-01-06" },
     { label: "Seleksi karya", start: "2027-01-07", end: "2027-01-10" },
     { label: "Final (daring)", start: "2027-01-17" },
-    { label: "Awarding (luring)", start: "2027-01-30" },
+    { label: "Awarding (luring)", start: "2027-01-31" },
   ],
   /**
    * The guidebooks (PRD 8.1, #512), each null until Program & Development share it: one per category by track, and
