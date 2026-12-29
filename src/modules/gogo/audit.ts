@@ -4,12 +4,13 @@ import { auditAreaActions, auditAreas } from "../../../packages/shared/src/lib/g
 import { after, cursorKey, pageLimit, paginationOpts, toPage } from "../../db/paginate";
 import { gogoActions, gogoAudit as log, gogoChannels, gogoFacts } from "../../db/schema/gogo";
 import { ApiError, query } from "../../functions";
+import { literals } from "../../literals";
 import { requirePermission } from "../access/permissions";
 import { accountNames, discordNames } from "./names";
 
 /** Resolve current subject names for the page. Deleted facts never leave a copy of their text in the log. */
 export const auditLog = query({
-  args: t.Object({ paginationOpts, area: t.Optional(t.Union(auditAreas.map((value) => t.Literal(value)))) }),
+  args: t.Object({ paginationOpts, area: t.Optional(literals(auditAreas)) }),
   handler: async (ctx, { paginationOpts: { cursor, numItems }, area = "all" }) => {
     await requirePermission(ctx, "gogo.manage");
     const key = cursorKey(cursor);

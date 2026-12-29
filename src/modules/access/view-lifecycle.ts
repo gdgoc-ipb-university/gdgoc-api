@@ -2,6 +2,7 @@ import { t } from "elysia";
 import { cleanReason, defaultViewAsLength, reasonProblem, viewAsLengths } from "../../../packages/shared/src/lib/view-as";
 import { viewAs } from "../../db/schema/members";
 import { ApiError, mutation, query } from "../../functions";
+import { literals } from "../../literals";
 import { logAccess } from "./access-log";
 import { requirePermission } from "./permissions";
 import { activeSessionView, sessionView } from "./session-view";
@@ -12,7 +13,7 @@ export const start = mutation({
   args: t.Object({ target: t.Union([
     t.Object({ kind: t.Literal("user"), ownerId: t.String() }),
     t.Object({ kind: t.Literal("role"), roleId: t.Union([t.String(), t.Null()]) }),
-  ]), reason: t.String(), minutes: t.Optional(t.Union(viewAsLengths.map(length => t.Literal(length)))) }),
+  ]), reason: t.String(), minutes: t.Optional(literals(viewAsLengths)) }),
   handler: async (ctx, { target, reason, minutes = defaultViewAsLength }) => {
     const actor = await requirePermission(ctx, "impersonate.view");
     const sessionId = ctx.identity?.sessionId;

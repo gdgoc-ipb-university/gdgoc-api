@@ -5,12 +5,13 @@ import { matchesSearch } from "../../../packages/shared/src/lib/list-params";
 import { pageSlice } from "../../../packages/shared/src/lib/member-table";
 import { gogoActivity, gogoChannels, gogoDays, gogoLivelinesses } from "../../db/schema/gogo";
 import { ApiError, mutation, query } from "../../functions";
+import { literals } from "../../literals";
 import { requirePermission } from "../access/permissions";
 import { audit, gogoState, nextVersion, patchState } from "./store";
 
 export const channels = query({
   args: t.Object({
-    search: t.String(), show: t.Union(channelFilters.map((value) => t.Literal(value))), keep: t.Array(t.String()), now: t.Number(),
+    search: t.String(), show: literals(channelFilters), keep: t.Array(t.String()), now: t.Number(),
     page: t.Number(), pageSize: t.Number(),
   }),
   handler: async (ctx, { search, show, keep, now, page, pageSize }) => {
@@ -42,7 +43,7 @@ const onOff = (value: boolean) => (value ? "on" : "off");
  * so every channel takes a new version and the bot gets the whole set.
  */
 export const saveChannel = mutation({
-  args: t.Object({ channelId: t.String(), reads: t.Boolean(), chimes: t.Boolean(), liveliness: t.Union(gogoLivelinesses.map((value) => t.Literal(value))), paused: t.Boolean(), pausedUntil: t.Union([t.Number(), t.Null()]) }),
+  args: t.Object({ channelId: t.String(), reads: t.Boolean(), chimes: t.Boolean(), liveliness: literals(gogoLivelinesses), paused: t.Boolean(), pausedUntil: t.Union([t.Number(), t.Null()]) }),
   handler: async (ctx, { channelId, reads, chimes, liveliness, paused, pausedUntil }) => {
     const actor = await requirePermission(ctx, "gogo.manage");
     const [row] = await ctx.db.select().from(gogoChannels).where(eq(gogoChannels.channelId, channelId)).limit(1);

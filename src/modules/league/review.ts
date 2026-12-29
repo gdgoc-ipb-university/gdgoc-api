@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { t } from "elysia";
 import { leagueDocuments, leagueParticipants, leaguePayments, leagueTeamMembers, leagueTeams, leagueWithdrawals, memberProfiles } from "../../db/schema";
 import { mutation, query, type MutationCtx } from "../../functions";
+import { literals } from "../../literals";
 import { logAccess } from "../access/access-log";
 import { requirePermission } from "../access/permissions";
 import { notifyDocuments } from "./documents";
@@ -18,7 +19,6 @@ export async function documentLabel(ctx: MutationCtx, document: typeof leagueDoc
   return `${documentKind(document.kind)?.label ?? document.kind} · ${await profileName(ctx, document.ownerId)}, tim “${team.name}”`;
 }
 
-const literals = <T extends string>(values: readonly T[]) => t.Union(values.map((value) => t.Literal(value)));
 
 /**
  * The season's teams for holders of `league.documents.review`, one row per team: its documents in numbers, where they

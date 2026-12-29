@@ -17,6 +17,7 @@ import { nameSearch } from "../../db/search";
 import { unique } from "../../db/unique";
 import { assignments, assignmentSlugs, assignmentSubmissions, cohorts, enrolments, flagSolves, submissionFiles, submissionReviews } from "../../db/schema/programs";
 import { action, ApiError, mutation, query, type MutationCtx, type QueryCtx } from "../../functions";
+import { literals } from "../../literals";
 import { type RouteDeps, serve } from "../../routes";
 import { accountAccess, type AccountAccess, holdersOf, ownerIds, requireMember, requirePermission, unauthenticated } from "../access/permissions";
 import { checkFlag, flagOf, type FlagResult, flagSummary, notifyChallenge, openedTutorial, pointsOf, recordOpen, removeFlagRows, setFlag, setTutorial, solveOf, solvesOf, tutorialOf } from "./challenge";
@@ -641,7 +642,7 @@ export const adminList = query({
  * the whole document. The same keys as `adminList`.
  */
 export const staffList = query({
-  args: t.Object({ search: t.String(), status: t.Union(assignmentListFilters.map((value) => t.Literal(value))), page: t.Number(), pageSize: t.Number() }),
+  args: t.Object({ search: t.String(), status: literals(assignmentListFilters), page: t.Number(), pageSize: t.Number() }),
   handler: async (ctx, { search, status, page, pageSize }) => {
     await requireStaff(ctx);
     const all = await ctx.db.select().from(assignments).orderBy(...newest);
@@ -743,7 +744,7 @@ async function submissionFor(ctx: QueryCtx, id: string) {
 }
 
 export const submissions = query({
-  args: t.Object({ id: t.String(), search: t.String(), review: t.Union(submissionFilters.map((value) => t.Literal(value))), page: t.Number(), pageSize: t.Number() }),
+  args: t.Object({ id: t.String(), search: t.String(), review: literals(submissionFilters), page: t.Number(), pageSize: t.Number() }),
   handler: async (ctx, { id, search, review, page, pageSize }) => {
     const { assignment, staff } = await requireReviewer(ctx, id);
     const all = (await submissionsOf(ctx, id)).reverse();

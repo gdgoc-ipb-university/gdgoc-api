@@ -3,6 +3,7 @@ import { t } from "elysia";
 import { validateStaffRole } from "../../../packages/shared/src/lib/onboarding";
 import { memberTypes, roles } from "../../db/schema/members";
 import { ApiError, mutation, type MutationCtx } from "../../functions";
+import { literals } from "../../literals";
 import { logAccess, tagValue } from "../access/access-log";
 import { confirmedDivision, ownerIds, requireNotProtected, requirePermission } from "../access/permissions";
 import { requireHolds } from "../access/role-policy";
@@ -47,7 +48,7 @@ export const setActive = mutation({
  * Team or BoD tag brings its division's tag roles, so changing which one counts as giving and taking those roles' keys.
  */
 export const setMemberType = mutation({
-  args: t.Object({ ownerId: t.String(), memberType: t.Union(memberTypes.map((value) => t.Literal(value))), division: t.String() }),
+  args: t.Object({ ownerId: t.String(), memberType: literals(memberTypes), division: t.String() }),
   handler: async (ctx, { ownerId, memberType, division: typed }) => {
     const actor = await requirePermission(ctx, "members.manage");
     const { profile } = await target(ctx, ownerId);

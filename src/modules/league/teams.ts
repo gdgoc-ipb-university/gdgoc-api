@@ -9,10 +9,11 @@ import { teamRegistrationClosed, teamRegistrationState, techLeague } from "../..
 import { leagueParticipants, leagueTeamMembers, leagueTeams, leagueTracks } from "../../db/schema/league";
 import { institutionKinds } from "../../db/schema/members";
 import { ApiError, mutation, type MutationCtx, query, type QueryCtx } from "../../functions";
+import { literals } from "../../literals";
 import { requireLeagueAccount, requireParticipant } from "../access/permissions";
 import { profileName } from "./file-context";
 
-export const trackArg = t.Union(leagueTracks.map((track) => t.Literal(track)));
+export const trackArg = literals(leagueTracks);
 export const maintenance = query({ args: t.Object({}), handler: async ({ config }) => config.leagueMaintenance });
 export const opensEarly = query({ args: t.Object({}), handler: async ({ config }) => config.leagueTeamsOpen });
 
@@ -107,7 +108,7 @@ export const teamsRegistered = query({
 export const profileClosed = `Pendaftaran Tech League dibuka ${wibLabel(opensAtTime(techLeague.registration))}. Profil peserta bisa diisi mulai saat itu.`;
 
 export const saveProfile = mutation({
-  args: t.Object({ fullName: t.String(), institutionKind: t.Union(institutionKinds.map((kind) => t.Literal(kind))), campus: t.String(), studyProgram: t.String() }),
+  args: t.Object({ fullName: t.String(), institutionKind: literals(institutionKinds), campus: t.String(), studyProgram: t.String() }),
   handler: async (ctx, args) => {
     const { user, participant } = await requireLeagueAccount(ctx);
     requireNoMaintenance(ctx, "registration");
