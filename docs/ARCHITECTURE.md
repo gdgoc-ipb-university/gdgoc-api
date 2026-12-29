@@ -246,7 +246,7 @@ listener reconnects means refetch every active live query, as a socket reconnect
 
 ## Shared code
 
-`packages/shared` holds the rules the frontend also runs: league fees and rules, permissions, the Bogor Run engine. Until the switch it is a copy of `gdgoc-web/src/lib` files, listed in `packages/shared/files.txt`; CI fails when a copy differs from gdgoc-web's `main`. After the switch gdgoc-web imports the package instead.
+`packages/shared` holds the rules the frontend also runs: league fees and rules, permissions, the Bogor Run engine. This is their only copy: gdgoc-web imports them from a pinned version of this repository, and moves the pin when it needs a change.
 
 ## Browser hook for live queries
 

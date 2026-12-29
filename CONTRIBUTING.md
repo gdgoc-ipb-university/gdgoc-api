@@ -35,7 +35,7 @@ Trunk based: only `main` and `release` live long.
 - **Size:** under about 500 changed lines, not counting lockfiles and generated migrations. Bigger work becomes a stack: each pull request is based on the previous one's branch, says which part of the stack it is, and merges in order.
 - **Test evidence:** the commands you ran and their result; for a route, a request and its response (with personal data removed). Screenshots only when there is something to see.
 - **Deployment prerequisites:** every new or renamed environment variable, migration, deleted route or changed response field, or "None".
-- **Twins with gdgoc-web:** until the switch, a change to the backend's logic in `gdgoc-web/convex/` or a shared `src/lib` file needs the same change here. Those gdgoc-web pull requests carry the `needs-api-twin` label; link the twin.
+- **Shared rules:** gdgoc-web imports `packages/shared` and the `App` type from a pinned version of this repository. After changing either, open the gdgoc-web pull request that moves its pin, and link it in the body.
 
 ## 5. Review and merge
 

@@ -65,7 +65,7 @@ export function parseFlagPoints(input: FlagInput): FlagPoints {
 }
 
 /** A stored flag task's points. */
-export function flagPointsOf(task: { maxPoints?: number; minPoints?: number; decrement?: number }): FlagPoints {
+export function flagPointsOf(task: { maxPoints?: number | null; minPoints?: number | null; decrement?: number | null }): FlagPoints {
   return { maxPoints: task.maxPoints ?? 0, minPoints: task.minPoints ?? 0, decrement: task.decrement ?? 0 };
 }
 
