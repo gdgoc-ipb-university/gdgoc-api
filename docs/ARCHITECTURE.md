@@ -209,6 +209,12 @@ Keep `DISCORD_ROLE_IDS` unset on staging. Before adding a managed role in produc
 run `bun tools/discord-preview.ts <key> <roleId>` with the deployment settings. It only reads Discord
 and reports affected accounts by ID and username, so keep the output private.
 
+Solving the flag task `join-our-discord-server` gives the Flag Hunter role, key `flag-hunter`. The task is found
+through `assignment_slugs`, which keeps old slugs, so renaming it is safe. A correct flag queues
+`discordRoles.syncOwner` in the same transaction; other flag tasks queue nothing.
+**Release a new role key to both the API and the worker before adding it to `DISCORD_ROLE_IDS`:** a key the
+running code doesn't know turns the whole map off. Before rolling back to code without the key, take it out.
+
 Bogor Run issues a signed seed at `POST /bogorRun/issueRun`. `POST /bogorRun/submitRun` replays the inputs with
 the shared engine and saves a verified score once. The worker prunes run records after 30 days, keeping bests and
 counts. The public `/bogorRun/leaderboard` shows ten scores. Members see a hundred on `/bogorRun/board`, with

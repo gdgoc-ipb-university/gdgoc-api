@@ -5,6 +5,7 @@ import { memberProfiles } from "../../db/schema/members";
 import { assignmentFlags, type assignments, flagAttempts, flagSolves, flagTaskStats } from "../../db/schema/programs";
 import { unique } from "../../db/unique";
 import { type MutationCtx, type QueryCtx } from "../../functions";
+import { isFlagHunterTask } from "../discord/role-facts";
 import { requestBoardRebuild } from "../flags/board";
 
 type Assignment = typeof assignments.$inferSelect;
@@ -112,6 +113,7 @@ export async function checkFlag(ctx: MutationCtx, assignment: Assignment, ownerI
   const place = total + 1;
   const points = flagPointsFor(pointsOf(assignment), place);
   await ctx.db.insert(flagSolves).values({ assignmentId: assignment.id, ownerId, points, place, solvedAt: now });
+  if (await isFlagHunterTask(ctx, assignment.id)) await ctx.scheduler.runAfter(0, "discordRoles.syncOwner", { ownerId });
   await requestBoardRebuild(ctx);
   await notifyChallenge(ctx, assignment.id);
   return { ok: true, points, place, solvedAt: now };
