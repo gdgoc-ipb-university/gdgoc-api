@@ -1,4 +1,4 @@
-import { boolean, doublePrecision, jsonb, pgTable, text } from "drizzle-orm/pg-core";
+import { boolean, doublePrecision, index, jsonb, pgTable, primaryKey, text } from "drizzle-orm/pg-core";
 import { convexIndex, everyOf, oneOf, system } from "./convex";
 import { memberTypes } from "./members";
 
@@ -155,6 +155,25 @@ export const assignmentFlags = pgTable("assignment_flags", {
   updatedBy: text().notNull(),
 }, (t) => [convexIndex("assignment_flags", "by_assignment", t, t.assignmentId)]);
 
+/** A flag task's optional tutorial (gdgoc-web#970), apart from the assignment so a read of the task never carries it. */
+export const assignmentTutorials = pgTable("assignment_tutorials", {
+  assignmentId: text().primaryKey(),
+  text: text().notNull(),
+  doc: text(),
+  updatedAt: doublePrecision().notNull(),
+  updatedBy: text().notNull(),
+});
+
+/** Who opened a task's tutorial: kept for good, even if the tutorial is edited or removed, so its cost stays. */
+export const flagTutorialOpens = pgTable("flag_tutorial_opens", {
+  assignmentId: text().notNull(),
+  ownerId: text().notNull(),
+  openedAt: doublePrecision().notNull(),
+}, (t) => [
+  primaryKey({ columns: [t.assignmentId, t.ownerId] }),
+  index("flag_tutorial_opens_by_owner").on(t.ownerId),
+]);
+
 export const flagSolves = pgTable("flag_solves", {
   ...system("flagSolves"),
   assignmentId: text().notNull(),
@@ -162,6 +181,8 @@ export const flagSolves = pgTable("flag_solves", {
   points: doublePrecision().notNull(),
   place: doublePrecision().notNull(),
   solvedAt: doublePrecision().notNull(),
+  /** Solved after opening the tutorial. Null for every other solve, including those from before tutorials. */
+  withTutorial: boolean(),
 }, (t) => [
   convexIndex("flag_solves", "by_assignment", t, t.assignmentId, t.solvedAt),
   convexIndex("flag_solves", "by_assignment_owner", t, t.assignmentId, t.ownerId),

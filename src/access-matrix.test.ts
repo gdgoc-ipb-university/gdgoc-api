@@ -180,6 +180,7 @@ const OPEN: Record<string, string> = {
   "assignments.mine": "the member's task tabs and their own work",
   "assignments.get": "the assignment audience, permitted reviewers and staff",
   "assignments.submitFlag": "active members in the assignment audience, excluding staff who can read answers",
+  "assignments.openTutorial": "active members in the assignment audience, excluding staff who read the tutorial in the editor",
   "flags.board": "the Challenge board for active members",
   "assignments.reviewing": "assignments where the caller is a reviewer or cohort mentor",
 
@@ -633,7 +634,7 @@ const mutations = [
   ...cases(GOGO, "gogo.addFact", "gogo.editFact", "gogo.pinFact", "gogo.removeFact", "gogo.saveChannel", "gogo.resetChannels"),
   ...cases(TEACHERS, "gogo.allowTeacher", "gogo.removeTeacher"),
   ...cases(DMS, "gogo.openDm", "gogo.readDm", "gogo.dmAttachments", "gogo.replyDm", "gogo.dmRecipient", "gogo.startDm", "gogo.handBackDm"),
-  ...cases(MEMBERS.filter((role) => !STAFF.includes(role)), "assignments.submitFlag"),
+  ...cases(MEMBERS.filter((role) => !STAFF.includes(role)), "assignments.submitFlag", "assignments.openTutorial"),
   ...cases(LEAGUE, "league.create"),
   ...cases(["fresh", "entrant", ...MEMBERS], "league.saveProfile"),
   ...cases(HANDLERS, "techSupport.handle"),
@@ -672,7 +673,7 @@ async function seededAccounts() {
   await db.insert(cohortMentors).values({ cohortId, ownerId: "mentor", role: "hacker", addedBy: "owner", addedAt: 1 });
   const flag = "GDGOC{matrix}";
   const flagTask = await owner.mutation(createTask, { publish: true, values: {
-    ...taskValues, audience: ["member", "core", "bod"], flag: { flag, maxPoints: "100", minPoints: "20", decrement: "10" },
+    ...taskValues, audience: ["member", "core", "bod"], flag: { flag, maxPoints: "100", minPoints: "20", decrement: "10", tutorial: "Buka situsnya." },
   } });
   const [team] = await db.insert(leagueTeams).values({
     season: leagueSeason, name: "Tim Hujan", track: "software", code: "K7M2Q9XA", inviteToken: "ABCD2345",
@@ -689,6 +690,7 @@ async function seededAccounts() {
     "assignments.reviewing": async () => ({}),
     "assignments.get": async () => ({ id: await matrixTask(["grader"]) }),
     "assignments.submitFlag": async () => ({ assignmentId: flagTask, flag }),
+    "assignments.openTutorial": async () => ({ assignmentId: flagTask }),
     "flags.solves": async () => ({ id: flagTask, search: "", page: 1, pageSize: 25 }),
     "flags.board": async () => ({}),
     "bogorRun.board": async () => ({ period: "all" }),

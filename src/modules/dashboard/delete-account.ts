@@ -28,7 +28,7 @@ import { memberRows } from "./rows";
  * Holders of `members.delete` (owners) delete a member's account on request (`/privasi`): profile, Apresiasi, assignment
  * submissions with their files and review rows, pending uploads, Bogor Run rows, reviewer grants, role assignments, the
  * member card, check-ins and door helper grants, Tech Support requests, Tech League teams and participant profiles
- * (gdgoc-web#458), the uploaded photo and its file, flag task solves and wrong-try counts, their DMs with Gogo (gdgoc-web#929), the Discord link (gdgoc-web#242),
+ * (gdgoc-web#458), the uploaded photo and its file, flag task solves, wrong-try counts and opened tutorials, their DMs with Gogo (gdgoc-web#929), the Discord link (gdgoc-web#242),
  * and the sign-in accounts (Google's and Discord's), sessions and user. Other people's records keep the bare account ID
  * they referenced (who reviewed, who changed access), which then resolves to no name. Files go by jobs after the commit.
  * `confirmName` must match the profile name, so a stray call cannot delete anyone. One accountDeletions row keeps the counts.
