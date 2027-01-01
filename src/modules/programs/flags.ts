@@ -15,14 +15,14 @@ const BOARD_PAGE = 500;
 
 type RankedPlayer = Pick<typeof flagBoardRanks.$inferSelect, "ownerId" | "rank" | "name" | "points" | "tasks" | "firstBloods" | "reachedAt">;
 type TaskStats = Pick<typeof flagTaskStats.$inferSelect, "assignmentId" | "solves" | "firstBlood">;
-type BoardInput = Pick<typeof flagSolves.$inferSelect, "assignmentId" | "ownerId" | "points" | "solvedAt"> & { fullName: string | null };
+type BoardInput = Pick<typeof flagSolves.$inferSelect, "assignmentId" | "ownerId" | "points" | "solvedAt" | "withTutorial"> & { fullName: string | null };
 
 /** Read one ordered snapshot, retaining totals per player and task rather than the full solve history. */
 async function boardTotals({ db }: QueryCtx) {
   const players = new Map<string, RankedPlayer>(), tasks = new Map<string, TaskStats>();
   let solves = 0;
   await db.execute(sql`declare board_inputs no scroll cursor for
-    select s.assignment_id as "assignmentId", s.owner_id as "ownerId", s.points, s.solved_at as "solvedAt", p.full_name as "fullName"
+    select s.assignment_id as "assignmentId", s.owner_id as "ownerId", s.points, s.solved_at as "solvedAt", s.with_tutorial as "withTutorial", p.full_name as "fullName"
     from ${flagSolves} s left join ${memberProfiles} p on p.owner_id = s.owner_id and p.deactivated_at is null
     order by s.solved_at, s.place, s.id`);
   for (;;) {
@@ -40,7 +40,8 @@ async function boardTotals({ db }: QueryCtx) {
       player.tasks++;
       solves++;
       if (row.points > 0) player.reachedAt = row.solvedAt;
-      if (!task.firstBlood) {
+      // First blood is the first solve without the tutorial, and nobody's until there is one (gdgoc-web#970).
+      if (!task.firstBlood && !row.withTutorial) {
         task.firstBlood = { ownerId: row.ownerId, name: player.name };
         player.firstBloods++;
       }
@@ -196,6 +197,7 @@ export const solves = query({
       for (const { id } of results) named.add(id);
     }
     const matching = all.map((solve, index) => ({ solve, order: index + 1 })).filter(({ solve }) => !named || named.has(solve.ownerId));
+    const firstBlood = all.find((solve) => !solve.withTutorial)?.id;
     const slice = pageSlice(matching.length, page, pageSize);
     const shown = matching.slice(slice.start, slice.end);
     const people = await ctx.db.select({ id: memberProfiles.ownerId, fullName: memberProfiles.fullName, deactivatedAt: memberProfiles.deactivatedAt })
@@ -204,7 +206,7 @@ export const solves = query({
     return {
       rows: shown.map(({ solve, order }) => {
         const profile = profiles.get(solve.ownerId);
-        return { order, name: profile?.fullName ?? "Member", inactive: Boolean(profile?.deactivatedAt), solvedAt: solve.solvedAt, points: solve.points, wrong: wrong.get(solve.ownerId) ?? 0 };
+        return { order, name: profile?.fullName ?? "Member", inactive: Boolean(profile?.deactivatedAt), solvedAt: solve.solvedAt, points: solve.points, withTutorial: Boolean(solve.withTutorial), firstBlood: solve.id === firstBlood, wrong: wrong.get(solve.ownerId) ?? 0 };
       }),
       total: matching.length, page: slice.page, pageSize: slice.pageSize, pageCount: slice.pageCount,
       solved: all.length, wrong: attempts.reduce((sum, row) => sum + row.wrong, 0), wrongMembers: attempts.length,

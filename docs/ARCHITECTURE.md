@@ -107,6 +107,13 @@ of solves requests one refresh after ten seconds. `/flags/solves` is for assignm
 locked points in the same serializable write. Staff with the answer cannot compete. A committed
 attempt invalidates `challenge:<assignmentId>`; the worker publishes `board:challenge` after rebuilding.
 
+A flag task may have a tutorial (gdgoc-web#970), kept in `assignment_tutorials` and never on the assignment.
+`/assignments/get` gives its text to task managers and to members who opened it; everyone else in the audience
+learns only that it exists and its cost. `/assignments/openTutorial` records one open per member and task in
+`flag_tutorial_opens` and returns the text. Opening before the solve marks the solve `with_tutorial`, which costs 20%
+of the maximum points and skips first blood. The open and the solve each read what the other writes in serializable
+transactions, so a race between them never gives both the text and full points. Opening after solving is free.
+
 Assignment editors need `assignments.manage`. The editor retains prior slugs, validates cohort roles
 and rich instructions, and protects tasks with submissions or solves from deletion or a return to draft.
 

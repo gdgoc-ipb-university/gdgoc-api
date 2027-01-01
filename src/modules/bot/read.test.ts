@@ -7,7 +7,7 @@ import { testDatabase } from "../../../test/db";
 import { createApp } from "../../app";
 import { botEventVersions, botRequests } from "../../db/schema/discord";
 import { memberOprec } from "../../db/schema/members";
-import { assignmentFlags, assignments, assignmentSubmissions, cohorts, enrolments, flagSolves } from "../../db/schema/programs";
+import { assignmentFlags, assignments, assignmentTutorials, assignmentSubmissions, cohorts, enrolments, flagSolves } from "../../db/schema/programs";
 
 const key = "bot-key-0123456789abcdef";
 const site = "https://staging.example";
@@ -17,7 +17,7 @@ let database: Awaited<ReturnType<typeof testDatabase>>;
 beforeAll(async () => { database = await testDatabase(); });
 afterAll(async () => { await database.drop(); });
 afterEach(async () => {
-  for (const table of [botEventVersions, botRequests, memberOprec, assignmentFlags, assignments, assignmentSubmissions, cohorts, enrolments, flagSolves]) {
+  for (const table of [botEventVersions, botRequests, memberOprec, assignmentFlags, assignmentTutorials, assignments, assignmentSubmissions, cohorts, enrolments, flagSolves]) {
     await database.db.delete(table);
   }
 });
@@ -137,7 +137,7 @@ describe("the allowlist", () => {
 });
 
 const due = Date.parse("2026-12-01T23:59:00+07:00");
-const secrets = ["GDG{rahasia-flag}", "Jawaban rahasia", "Isi tugas", "member-account-id", "staff-account-id", "reviewer-account-id", "peserta@example.com"];
+const secrets = ["GDG{rahasia-flag}", "Langkah rahasia tutorial", "Jawaban rahasia", "Isi tugas", "member-account-id", "staff-account-id", "reviewer-account-id", "peserta@example.com"];
 
 /** A cohort and one task of each kind of audience and status, with a flag, a submission and a reviewer that must never show. */
 function seed(t: T) {
@@ -166,6 +166,7 @@ function seed(t: T) {
     };
     await db.delete(cohorts).where(eq(cohorts.id, goneCohort));
     await db.insert(assignmentFlags).values({ assignmentId: ids.flag, flag: "GDG{rahasia-flag}", updatedAt: 1, updatedBy: "staff-account-id" });
+    await db.insert(assignmentTutorials).values({ assignmentId: ids.flag, text: "Langkah rahasia tutorial", updatedAt: 1, updatedBy: "staff-account-id" });
     await db.insert(assignmentSubmissions).values({ assignmentId: ids.member, ownerId: "member-account-id", answer: "Jawaban rahasia", revision: 1, submittedAt: 2, score: 87 });
     await db.insert(flagSolves).values({ assignmentId: ids.flag, ownerId: "member-account-id", points: 100, place: 1, solvedAt: 3 });
     await db.insert(enrolments).values({ cohortId, email: "peserta@example.com", name: "Peserta", role: "hacker", status: "active", importedAt: 1, importedBy: "staff-account-id" });
