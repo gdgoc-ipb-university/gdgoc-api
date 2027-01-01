@@ -13,7 +13,7 @@ import { leagueDocuments, leagueParticipants, leagueTeamMembers, leagueTeams, le
 import { accessLog as log, accountDeletions, memberCards, memberProfiles, roles } from "../../db/schema/members";
 import {
   appreciationReviews, appreciations, assignments, assignmentSubmissions, checkIns, cohortMentors, enrolments, flagAttempts,
-  flagBoardRanks, flagSolves, gatherings, submissionFiles, submissionReviews, techSupportRequests,
+  flagBoardRanks, flagSolves, flagTutorialOpens, gatherings, submissionFiles, submissionReviews, techSupportRequests,
 } from "../../db/schema/programs";
 import { seedRoles } from "../access/seed";
 import { updateProfile } from "../members/members";
@@ -110,6 +110,7 @@ async function belongings(who: Account, email: string, teamId: string) {
     await tx.insert(memberCards).values({ ownerId, period: "2026", number: `2026-${ownerId}`, token: `card-${ownerId}`, issuedAt: now });
     await tx.insert(flagSolves).values({ assignmentId: "flag", ownerId, points: 100, place: 1, solvedAt: now });
     await tx.insert(flagAttempts).values({ assignmentId: "flag", ownerId, wrong: 1, lastWrongAt: now, tokens: 3, tokensAt: now });
+    await tx.insert(flagTutorialOpens).values({ assignmentId: "flag", ownerId, openedAt: now });
     await tx.insert(flagBoardRanks).values({ ownerId, rank: 1, name: "Anggota", points: 100, tasks: 1, firstBloods: 1, reachedAt: now });
     // Claimed by the account, and one still waiting for its email.
     await tx.insert(enrolments).values([ownerId, null].map((owner, index) => ({ cohortId: `cohort-${index}`, email, name: "Anggota", role: "peserta", ownerId: owner, claimedAt: owner ? now : null, status: "active" as const, importedAt: now, importedBy: "owner" })));
@@ -161,7 +162,7 @@ describe("deleting an account", () => {
     expect(await owner.mutation(deleteAccount, { ownerId: member.id, confirmName: " Anggota Hapus " })).toEqual({
       appreciations: 1, appreciationReviews: 1, submissions: 1, submissionReviews: 1, files: 2, gameRuns: 1, gameBests: 1, reviewerGrants: 1,
       sessions: 1, accounts: 1, enrolments: 2, mentorGrants: 1, cards: 1, checkIns: 1, helperGrants: 1, techSupportRequests: 1, photos: 1,
-      leagueTeams: 3, flagSolves: 1, flagAttempts: 1, discordLinks: 1, leagueParticipants: 1, roleAssignments: 1,
+      leagueTeams: 3, flagSolves: 1, flagAttempts: 1, tutorialOpens: 1, discordLinks: 1, leagueParticipants: 1, roleAssignments: 1,
     });
     // The conversation goes with its messages; the keeper's stays.
     expect(await t.run((tx) => tx.select({ discordId: gogoDmConversations.discordId }).from(gogoDmConversations))).toEqual([{ discordId: "100000000000000002" }]);
