@@ -1,8 +1,9 @@
 /**
  * The Discord roles the site keeps in step with what it knows about a linked account (#243, epic #241): Member and
  * Verified for every active, onboarded member, Core Team or BoD with their division's role for a tag staff confirmed,
- * and Tech League with the category's role for anyone in a team this season (#630), member or not. Shared by Convex
- * and the pages. Each deployment names the roles in `DISCORD_ROLE_IDS`; the site never touches a role outside it.
+ * Tech League with the category's role for anyone in a team this season (#630), member or not, and Flag Hunter for who
+ * solved the Discord flag task (#967). Shared by the backend and the pages. Each deployment names the roles in
+ * `DISCORD_ROLE_IDS`; the site never touches a role outside it.
  */
 import type { DiscordEnv } from "./discord";
 import type { LeagueTrack } from "./league-team";
@@ -14,12 +15,14 @@ export const discordRoleEnvName = "DISCORD_ROLE_IDS";
 const divisionKeys = ["program-development", "media-creative", "technical", "community-external", "secretary-treasurer"] as const;
 export const discordRoleKeys = [
   "member", "core", "bod", ...divisionKeys, "verified", "league", "league-software", "league-uiux", "league-business",
+  "flag-hunter",
 ] as const;
 export type DiscordRoleKey = (typeof discordRoleKeys)[number];
 export const discordRoleLabels: Record<DiscordRoleKey, string> = {
   member: "Member", core: "Core Team", bod: "BoD", "program-development": "Program & Development", "media-creative": "Media & Creative",
   technical: "Technical", "community-external": "Community & External", "secretary-treasurer": "Secretary Treasurer",
   verified: "Verified", league: "Tech League", "league-software": "TL · Software Development", "league-uiux": "TL · UI/UX", "league-business": "TL · Business Plan",
+  "flag-hunter": "Flag Hunter",
 };
 
 /** A division's role, by the division's name as staff set it on the tag. */
@@ -60,18 +63,18 @@ export function discordRoleMap(env: DiscordEnv): { map: DiscordRoleMap | null; p
 /**
  * What the site knows about an account that decides its roles. `onboarded` is false for an account without a member
  * profile, such as a Tech League participant who isn't a member; `leagueTrack` is the track of its team this season, or
- * null when it has none or the team withdrew.
+ * null when it has none or the team withdrew. `flagHunter` is whether it solved the Discord flag task (#967).
  */
 export type DiscordRoleFacts = {
   onboarded: boolean; active: boolean; memberType?: MemberType | null; division?: string | null; tagConfirmed: boolean;
-  leagueTrack?: LeagueTrack | null;
+  leagueTrack?: LeagueTrack | null; flagHunter?: boolean;
 };
 
 /**
  * The roles an account should have: none while deactivated. A member who finished onboarding holds Member and Verified,
  * and with a tag staff set or confirmed, Core Team or BoD and the division's role; a tag a member chose themselves
  * before #156 counts for nothing. Anyone in a team this season holds Tech League and their category's role (#630),
- * whether or not they are a member. In display order.
+ * whether or not they are a member, and who solved the Discord flag task holds Flag Hunter (#967). In display order.
  */
 export function wantedRoleKeys(facts: DiscordRoleFacts): DiscordRoleKey[] {
   if (!facts.active) return [];
@@ -85,6 +88,7 @@ export function wantedRoleKeys(facts: DiscordRoleFacts): DiscordRoleKey[] {
     }
   }
   if (facts.leagueTrack) keys.push("league", leagueRoleKeys[facts.leagueTrack]);
+  if (facts.flagHunter) keys.push("flag-hunter");
   return discordRoleKeys.filter((key) => keys.includes(key));
 }
 
