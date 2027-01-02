@@ -1,6 +1,7 @@
 import { and, count, eq, gt, inArray, isNull, sql, sum } from "drizzle-orm";
 import { t } from "elysia";
 import { query, type QueryCtx } from "../../functions";
+import { literals } from "../../literals";
 import { requirePermission } from "../access/permissions";
 import { emailsOf } from "../../auth/accounts";
 import { leagueDocuments, leagueParticipants, leaguePaymentEvents, leaguePaymentLog, leaguePaymentLogTeams,
@@ -92,7 +93,7 @@ async function people({ db }: QueryCtx, facts: Season) {
 export const teams = query({
   args: t.Object({
     search: t.String(), track: t.String(),
-    standing: t.Union(standingFilters.map((value) => t.Literal(value))), registration: t.Union(registrationFilters.map((value) => t.Literal(value))),
+    standing: literals(standingFilters), registration: literals(registrationFilters),
     page: t.Number(), pageSize: t.Number(),
   }),
   handler: async (ctx, { search, track, standing, registration, page, pageSize }) => {

@@ -4,6 +4,7 @@ import { checkFact, FACT_LIMIT, factFilters, inFactFilter, matchesFact, refusalL
 import { pageSlice } from "../../../packages/shared/src/lib/member-table";
 import { gogoFacts, gogoRequests } from "../../db/schema/gogo";
 import { ApiError, mutation, type MutationCtx, query } from "../../functions";
+import { literals } from "../../literals";
 import { requirePermission } from "../access/permissions";
 import { accountNames, discordNames, knownNames } from "./names";
 import { audit, deleteFact, gogoState, insertFact, liveFacts, updateFact } from "./store";
@@ -29,7 +30,7 @@ export const overview = query({
  * page's rows only.
  */
 export const facts = query({
-  args: t.Object({ search: t.String(), filter: t.Union(factFilters.map((value) => t.Literal(value))), page: t.Number(), pageSize: t.Number() }),
+  args: t.Object({ search: t.String(), filter: literals(factFilters), page: t.Number(), pageSize: t.Number() }),
   handler: async (ctx, { search, filter, page, pageSize }) => {
     await requirePermission(ctx, "gogo.manage");
     const live = (await liveFacts(ctx)).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.lastUsedAt - a.lastUsedAt);

@@ -9,6 +9,7 @@ import { memberProfiles } from "../../db/schema/members";
 import { techSupportRequests as requests, techSupportStatuses } from "../../db/schema/programs";
 import { nameSearch } from "../../db/search";
 import { ApiError, mutation, type MutationCtx, query } from "../../functions";
+import { literals } from "../../literals";
 import { type RouteDeps, serve } from "../../routes";
 import { requireMember, requirePermission } from "../access/permissions";
 
@@ -26,7 +27,7 @@ const requestInput = t.Object({
 }, { additionalProperties: false });
 
 const newest = [desc(requests.submittedAt), desc(requests.creationTime), desc(requests.id)];
-const statusArg = t.Union(techSupportStatuses.map((status) => t.Literal(status)));
+const statusArg = literals(techSupportStatuses);
 const paging = { page: t.Number(), pageSize: t.Number() };
 
 export const mine = query({

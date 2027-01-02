@@ -2,6 +2,7 @@ import { and, desc, eq, gt, gte } from "drizzle-orm";
 import { t } from "elysia";
 import { accessLog, leaguePaymentLog, leaguePaymentEvents, leaguePayments, leagueTeams, leagueWithdrawals } from "../../db/schema";
 import { mutation, action, type MutationCtx } from "../../functions";
+import { literals } from "../../literals";
 import { chargeOf } from "../../../packages/shared/src/lib/league-payment";
 import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import { payByOf, techLeagueFees, waveOf } from "../../../packages/shared/src/lib/tech-league";
@@ -49,7 +50,7 @@ export async function logPayment(ctx: MutationCtx, { attempt, ...entry }: LogEnt
 }
 
 const steps = ["payments", "webhooks", "extensions", "teams"] as const;
-const stepArg = t.Union(steps.map((value) => t.Literal(value)));
+const stepArg = literals(steps);
 /** Rows per call of `rebuild`; a team's step also reads its events again. */
 const batch = { payments: 100, webhooks: 200, extensions: 200, teams: 25 } as const;
 

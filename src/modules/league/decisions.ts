@@ -2,6 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { t } from "elysia";
 import { leagueTeams, leagueParticipants, leagueWithdrawals as records } from "../../db/schema";
 import { mutation, query, type QueryCtx } from "../../functions";
+import { literals } from "../../literals";
 import { requirePermission } from "../access/permissions";
 import { logAccess } from "../access/access-log";
 import { profileName } from "./file-context";
@@ -42,7 +43,7 @@ async function participantNames(ctx: QueryCtx) {
  * asked, who decided and each team's size and payment are read only for the page's rows.
  */
 export const staffList = query({
-  args: t.Object({ search: t.String(), state: t.Union(withdrawalFilters.map((value) => t.Literal(value))), page: t.Number(), pageSize: t.Number() }),
+  args: t.Object({ search: t.String(), state: literals(withdrawalFilters), page: t.Number(), pageSize: t.Number() }),
   handler: async (ctx, { search, state, page, pageSize }) => {
     await requirePermission(ctx, "league.withdrawals.review");
     const term = search.slice(0, 80);
