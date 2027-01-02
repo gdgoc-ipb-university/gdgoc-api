@@ -40,7 +40,7 @@ export function changedProfileFields(stored: Partial<Record<ProfileField, string
 }
 
 /** A stored profile as form values; a profile from before the kind was asked had a campus, as onboarding assumes. */
-export function profileDraft(profile: Partial<Record<Exclude<ProfileField, "institutionKind">, string>> & { institutionKind?: InstitutionKind | null }): ProfileDraft {
+export function profileDraft(profile: Partial<Record<Exclude<ProfileField, "institutionKind">, string | null>> & { institutionKind?: InstitutionKind | null }): ProfileDraft {
   return {
     fullName: profile.fullName ?? "", campus: profile.campus ?? "", studyProgram: profile.studyProgram ?? "", instagram: profile.instagram ?? "",
     institutionKind: profile.institutionKind ?? (profile.campus ? "campus" : undefined),

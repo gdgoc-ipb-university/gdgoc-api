@@ -107,6 +107,13 @@ of solves requests one refresh after ten seconds. `/flags/solves` is for assignm
 locked points in the same serializable write. Staff with the answer cannot compete. A committed
 attempt invalidates `challenge:<assignmentId>`; the worker publishes `board:challenge` after rebuilding.
 
+A flag task may have a tutorial (gdgoc-web#970), kept in `assignment_tutorials` and never on the assignment.
+`/assignments/get` gives its text to task managers and to members who opened it; everyone else in the audience
+learns only that it exists and its cost. `/assignments/openTutorial` records one open per member and task in
+`flag_tutorial_opens` and returns the text. Opening before the solve marks the solve `with_tutorial`, which costs 20%
+of the maximum points and skips first blood. The open and the solve each read what the other writes in serializable
+transactions, so a race between them never gives both the text and full points. Opening after solving is free.
+
 Assignment editors need `assignments.manage`. The editor retains prior slugs, validates cohort roles
 and rich instructions, and protects tasks with submissions or solves from deletion or a return to draft.
 
@@ -209,6 +216,12 @@ Keep `DISCORD_ROLE_IDS` unset on staging. Before adding a managed role in produc
 run `bun tools/discord-preview.ts <key> <roleId>` with the deployment settings. It only reads Discord
 and reports affected accounts by ID and username, so keep the output private.
 
+Solving the flag task `join-our-discord-server` gives the Flag Hunter role, key `flag-hunter`. The task is found
+through `assignment_slugs`, which keeps old slugs, so renaming it is safe. A correct flag queues
+`discordRoles.syncOwner` in the same transaction; other flag tasks queue nothing.
+**Release a new role key to both the API and the worker before adding it to `DISCORD_ROLE_IDS`:** a key the
+running code doesn't know turns the whole map off. Before rolling back to code without the key, take it out.
+
 Bogor Run issues a signed seed at `POST /bogorRun/issueRun`. `POST /bogorRun/submitRun` replays the inputs with
 the shared engine and saves a verified score once. The worker prunes run records after 30 days, keeping bests and
 counts. The public `/bogorRun/leaderboard` shows ten scores. Members see a hundred on `/bogorRun/board`, with
@@ -233,7 +246,7 @@ listener reconnects means refetch every active live query, as a socket reconnect
 
 ## Shared code
 
-`packages/shared` holds the rules the frontend also runs: league fees and rules, permissions, the Bogor Run engine. Until the switch it is a copy of `gdgoc-web/src/lib` files, listed in `packages/shared/files.txt`; CI fails when a copy differs from gdgoc-web's `main`. After the switch gdgoc-web imports the package instead.
+`packages/shared` holds the rules the frontend also runs: league fees and rules, permissions, the Bogor Run engine. This is their only copy: gdgoc-web imports them from a pinned version of this repository, and moves the pin when it needs a change.
 
 ## Browser hook for live queries
 

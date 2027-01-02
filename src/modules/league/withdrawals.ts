@@ -2,6 +2,7 @@ import { and, count, eq, gt } from "drizzle-orm";
 import { t } from "elysia";
 import { leagueTeams, leagueTeamMembers, leagueWithdrawalKinds, leagueWithdrawals as records } from "../../db/schema";
 import { mutation, query, action, type MutationCtx, type QueryCtx } from "../../functions";
+import { literals } from "../../literals";
 import { participantAccess } from "../access/permissions";
 import { profileName } from "./file-context";
 import { isLocked, myTeam } from "./manage";
@@ -14,7 +15,7 @@ import { leagueSeason } from "../../../packages/shared/src/lib/league-team";
 import { maxRefusalLength, withdrawalLimits, withdrawalStatement, type WithdrawalKind } from "../../../packages/shared/src/lib/league-withdrawal";
 import { presign } from "../../../packages/shared/src/lib/s3-sign";
 
-const leagueWithdrawalKind = t.Union(leagueWithdrawalKinds.map((kind) => t.Literal(kind)));
+const leagueWithdrawalKind = literals(leagueWithdrawalKinds);
 export async function notifyWithdrawals(ctx: MutationCtx, teamId: string) {
   await notifyTeam(ctx, teamId, ["leagueWithdrawals.current", "leagueDocuments.current", "leagueSubmissions.current"]);
   await notify(ctx, "staff:withdrawals", ["leagueWithdrawals.staffList", "leagueStaff.teams", "leagueStaff.summary"]);

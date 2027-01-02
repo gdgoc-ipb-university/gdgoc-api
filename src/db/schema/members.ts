@@ -140,7 +140,7 @@ export type AccountDeletionCounts = {
   appreciations: number; appreciationReviews: number; submissions: number; submissionReviews: number; files: number;
   gameRuns: number; gameBests: number; reviewerGrants: number; sessions: number; accounts: number;
   enrolments?: number; mentorGrants?: number; cards?: number; checkIns?: number; helperGrants?: number;
-  techSupportRequests?: number; photos?: number; leagueTeams?: number; flagSolves?: number; flagAttempts?: number;
+  techSupportRequests?: number; photos?: number; leagueTeams?: number; flagSolves?: number; flagAttempts?: number; tutorialOpens?: number;
   discordLinks?: number; leagueParticipants?: number; roleAssignments?: number;
 };
 

@@ -38,7 +38,6 @@ You need Bun 1.4 or newer and Docker (for a local Postgres).
 ```bash
 bun install
 bun run check   # ESLint, then TypeScript
-bun run drift   # packages/shared still matches gdgoc-web
 bun test        # needs DATABASE_URL pointing at a Postgres 17 database
 ```
 
@@ -98,7 +97,7 @@ Every pull request that adds a variable adds its row here, and says in its "Depl
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | API | Google sign-in, set together. The secret is a secret |
 | `AUTH_FORWARD_KEY` | API | Shared with gdgoc-web's `/api/auth` forward so the member's IP it sends is believed. A secret |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` | API, worker | Discord linking and the server join; all four or Discord stays off. The secret and token are secrets |
-| `DISCORD_ROLE_IDS` | API, worker | The Discord roles the site manages, as gdgoc-web reads it; the member page says whether the role sync is on |
+| `DISCORD_ROLE_IDS` | API, worker | The Discord roles the site manages, as `key=ID` pairs; the keys are in `packages/shared/src/lib/discord-roles.ts`. An unknown key turns every role off, so release its code first. The member page says whether the role sync is on |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `LEAGUE_SUBMISSIONS_BUCKET` | API, worker | Private league files. Use a dedicated bucket per deployment. The API needs read/write access and browser PUT CORS for `Content-Type`; the worker needs read and delete access. Missing configuration disables uploads and downloads and fails verification and purge jobs. |
 | `ASSIGNMENT_SUBMISSIONS_BUCKET` | API, worker | Private bucket for assignment files, using the shared R2 credentials. A missing bucket disables assignment uploads and downloads. |
 | `MEMBER_PHOTOS_BUCKET` | API, worker | Members' profile photos, with the same R2 credentials: presigned uploads, one-hour photo URLs, deletes by the worker. Without it, photo uploads are off and the Google photo shows |

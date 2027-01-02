@@ -17,9 +17,10 @@ import { nameSearch } from "../../db/search";
 import { unique } from "../../db/unique";
 import { assignments, assignmentSlugs, assignmentSubmissions, cohorts, enrolments, flagSolves, submissionFiles, submissionReviews } from "../../db/schema/programs";
 import { action, ApiError, mutation, query, type MutationCtx, type QueryCtx } from "../../functions";
+import { literals } from "../../literals";
 import { type RouteDeps, serve } from "../../routes";
 import { accountAccess, type AccountAccess, holdersOf, ownerIds, requireMember, requirePermission, unauthenticated } from "../access/permissions";
-import { checkFlag, flagOf, type FlagResult, flagSummary, notifyChallenge, pointsOf, removeFlagRows, setFlag, solveOf, solvesOf } from "./challenge";
+import { checkFlag, flagOf, type FlagResult, flagSummary, notifyChallenge, openedTutorial, pointsOf, recordOpen, removeFlagRows, setFlag, setTutorial, solveOf, solvesOf, tutorialOf } from "./challenge";
 import { enrolledRoles, mentoredRoles, mentors } from "./cohorts";
 
 function notFound(): never { throw new ApiError("NOT_FOUND", "Tugas tidak ditemukan.", 404); }
@@ -50,6 +51,21 @@ function reaches(assignment: typeof assignments.$inferSelect, access: Reach) {
   return inAudience({ audience: assignment.audience ?? undefined }, access.profile?.memberType ?? undefined);
 }
 
+/** A flag task this member may take part in. Those who set or review tasks can see the answer, so they don't. */
+async function memberFlagTask(ctx: QueryCtx, id: string, refusal: string) {
+  const access = await requireMember(ctx);
+  if (seesEveryTask(access)) throw new ApiError("FORBIDDEN", refusal, 403);
+  const [assignment] = await ctx.db.select().from(assignments).where(eq(assignments.id, id));
+  if (!assignment || assignment.kind !== "flag" || assignment.status === "draft" || !reaches(assignment, await reachOf(ctx, access))) notFound();
+  return { assignment, ownerId: access.user.id, solve: await solveOf(ctx, assignment.id, access.user.id) };
+}
+
+/** Unlike a submission, a solve has no late mark, so the due date ends the task. Without one (#276), closing it does. */
+function requireTakingFlags(assignment: typeof assignments.$inferSelect) {
+  if (assignment.status !== "published") closed();
+  if (assignment.dueAt !== null && Date.now() > assignment.dueAt) throw new ApiError("CLOSED", "Tenggat tugas ini sudah lewat, jadi flag tidak diterima lagi.", 409);
+}
+
 /**
  * A member's flag for a flag task (#240). Refusals that write nothing throw, as `submit` does; a wrong flag and the rate
  * limit are returned instead, so the wrong try is counted. Those who set or review tasks can see the flag, so they don't solve.
@@ -57,15 +73,30 @@ function reaches(assignment: typeof assignments.$inferSelect, access: Reach) {
 export const submitFlag = mutation({
   args: t.Object({ assignmentId: t.String(), flag: t.String() }),
   handler: async (ctx, args): Promise<FlagResult> => {
-    const access = await requireMember(ctx);
-    if (seesEveryTask(access)) throw new ApiError("FORBIDDEN", "Tugas flag hanya untuk member; pengelola dan penilai tugas tidak ikut memecahkannya.", 403);
-    const [assignment] = await ctx.db.select().from(assignments).where(eq(assignments.id, args.assignmentId));
-    if (!assignment || assignment.kind !== "flag" || assignment.status === "draft" || !reaches(assignment, await reachOf(ctx, access))) notFound();
-    if (await solveOf(ctx, assignment.id, access.user.id)) throw new ApiError("SOLVED", "Kamu sudah memecahkan tugas ini.", 409);
-    if (assignment.status !== "published") closed();
-    // Unlike a submission, a solve has no late mark, so the due date ends the task. Without one (#276), closing it does.
-    if (assignment.dueAt !== null && Date.now() > assignment.dueAt) throw new ApiError("CLOSED", "Tenggat tugas ini sudah lewat, jadi flag tidak diterima lagi.", 409);
-    return checkFlag(ctx, assignment, access.user.id, args.flag);
+    const { assignment, ownerId, solve } = await memberFlagTask(ctx, args.assignmentId, "Tugas flag hanya untuk member; pengelola dan penilai tugas tidak ikut memecahkannya.");
+    if (solve) throw new ApiError("SOLVED", "Kamu sudah memecahkan tugas ini.", 409);
+    requireTakingFlags(assignment);
+    return checkFlag(ctx, assignment, ownerId, args.flag);
+  },
+});
+
+/**
+ * Opens a flag task's tutorial and returns it (gdgoc-web#970). Before solving, this costs the member points and first blood,
+ * so it is its own mutation and only works while the task takes flags. After solving it is free, also once the task is
+ * closed. Opening again returns the text and changes nothing; `get` returns it too from then on.
+ */
+export const openTutorial = mutation({
+  args: t.Object({ assignmentId: t.String() }),
+  handler: async (ctx, args) => {
+    const { assignment, ownerId, solve } = await memberFlagTask(ctx, args.assignmentId, "Tutorial ini dibuka oleh member yang mengerjakan tugasnya.");
+    const tutorial = await tutorialOf(ctx, assignment.id);
+    if (!tutorial) throw new ApiError("NO_TUTORIAL", "Tugas ini tidak punya tutorial. Muat ulang halaman untuk melihat versi terbarunya.", 404);
+    if (!await openedTutorial(ctx, assignment.id, ownerId)) {
+      if (!solve) requireTakingFlags(assignment);
+      await recordOpen(ctx, assignment.id, ownerId);
+      await notifyChallenge(ctx, assignment.id); // The member's other tabs show the new points.
+    }
+    return tutorial;
   },
 });
 
@@ -78,7 +109,7 @@ const assignmentInput = t.Object({
   title: t.String(), slug: t.Optional(t.String()), description: t.String(), descriptionDoc: t.Optional(t.String()), dueAt: t.String(), noDue: t.Optional(t.Boolean()), maxScore: t.Optional(t.String()),
   rubric: t.Optional(t.Array(t.Object({ name: t.String(), max: t.String() }))), audience: t.Optional(t.Array(memberType)),
   cohortId: t.Optional(t.Union([t.String(), t.Null()])), cohortRoles: t.Optional(t.Array(t.String())),
-  flag: t.Optional(t.Object({ flag: t.String(), maxPoints: t.String(), minPoints: t.String(), decrement: t.String() })),
+  flag: t.Optional(t.Object({ flag: t.String(), maxPoints: t.String(), minPoints: t.String(), decrement: t.String(), tutorial: t.Optional(t.String()), tutorialDoc: t.Optional(t.String()) })),
 });
 
 function conflict(): never {
@@ -102,7 +133,8 @@ function cleanAssignment(values: { title: string; slug?: string; description: st
 function cleanFlag(input: FlagInput) {
   const errors = validateFlag(input);
   if (Object.keys(errors).length) throw new ApiError("VALIDATION", "Lengkapi isian flag yang ditandai.", 400, errors);
-  return { flag: normalizeFlag(input).flag, fields: { kind: "flag" as const, ...parseFlagPoints(input), maxScore: null, rubric: null } };
+  const { flag, tutorial, tutorialDoc } = normalizeFlag(input);
+  return { flag, tutorial: tutorial === undefined ? undefined : { text: tutorial, doc: tutorialDoc ?? null }, fields: { kind: "flag" as const, ...parseFlagPoints(input), maxScore: null, rubric: null } };
 }
 
 /**
@@ -164,6 +196,7 @@ export const create = mutation({
     }).returning({ id: assignments.id });
     await claimSlug(ctx, id, slug);
     if (flag) await setFlag(ctx, id, flag.flag, user.id);
+    if (flag?.tutorial) await setTutorial(ctx, id, flag.tutorial, user.id);
     return id;
   },
 });
@@ -179,7 +212,7 @@ export const update = mutation({
     // A flag task keeps its flag and points when the tab sends none; new points apply to later solves only.
     const stored = doc.kind === "flag" ? await flagOf(ctx, doc.id) : null;
     const flag = doc.kind !== "flag" ? null : args.values.flag ? cleanFlag(args.values.flag)
-      : { flag: stored?.flag ?? "", fields: { kind: "flag" as const, ...pointsOf(doc), maxScore: null, rubric: null } };
+      : { flag: stored?.flag ?? "", tutorial: undefined, fields: { kind: "flag" as const, ...pointsOf(doc), maxScore: null, rubric: null } };
     // Keep the current slug unless a different one was requested.
     const slug = args.values.slug === undefined && doc.slug ? doc.slug : await availableSlug(ctx, clean.slug, doc.id);
     // A tab from before audiences or cohorts sends none; it must not move the assignment to the default.
@@ -189,13 +222,16 @@ export const update = mutation({
       // A retried request after an acknowledged write is not a conflict.
       if (doc.title === values.title && doc.slug === values.slug && doc.description === values.description && doc.descriptionDoc === values.descriptionDoc && doc.dueAt === values.dueAt && (flag || assignmentMaxScore({ maxScore: doc.maxScore ?? undefined }) === values.maxScore) && isDeepStrictEqual(doc.rubric, values.rubric) && isDeepStrictEqual(assignmentAudience({ audience: doc.audience ?? undefined }), values.audience)
         && doc.cohortId === values.cohortId && isDeepStrictEqual(doc.cohortRoles, values.cohortRoles)
-        && (!flag || (isDeepStrictEqual(pointsOf(doc), pointsOf({ ...doc, ...flag.fields })) && stored?.flag === flag.flag))) return doc.slug;
+        && (!flag || (isDeepStrictEqual(pointsOf(doc), pointsOf({ ...doc, ...flag.fields })) && stored?.flag === flag.flag
+          && (!flag.tutorial || isDeepStrictEqual(await tutorialOf(ctx, doc.id) ?? { text: "", doc: null }, flag.tutorial))))) return doc.slug;
       conflict();
     }
     await ctx.db.update(assignments).set({ ...values, revision: doc.revision + 1, updatedAt: Date.now() }).where(eq(assignments.id, doc.id));
     if (doc.kind === "flag") await notifyChallenge(ctx, doc.id);
     await claimSlug(ctx, doc.id, slug);
     if (flag) await setFlag(ctx, doc.id, flag.flag, user.id);
+    // A form from before tutorials sends none, which keeps the stored one.
+    if (flag?.tutorial) await setTutorial(ctx, doc.id, flag.tutorial, user.id);
     return slug;
   },
 });
@@ -382,6 +418,8 @@ export const get = query({
       reviewers: canManage ? await Promise.all((assignment.reviewers ?? []).map(async (ownerId) => ({ ownerId, name: (await nameOf(ctx, ownerId)).name }))) : [],
       // A flag task's flag, for staff only (#240); members never get it from any query. Everyone gets its points and solves.
       flag: canManage && assignment.kind === "flag" ? (await flagOf(ctx, assignment.id))?.flag ?? "" : null,
+      // Its tutorial likewise (gdgoc-web#970); a member's copy, once opened, is in `challenge`.
+      tutorial: canManage && assignment.kind === "flag" ? await tutorialOf(ctx, assignment.id) : null,
       challenge: assignment.kind === "flag" ? await flagSummary(ctx, assignment, user.id) : null,
       submission: submission && { id: submission.id, answer: submission.answer, answerDoc: submission.answerDoc ?? null, revision: submission.revision, submittedAt: submission.submittedAt, late: isLate(submission.submittedAt, assignment.dueAt), ...(await reviewView(ctx, submission)) },
       files: await Promise.all(files.map((file) => fileView(ctx, file))),
@@ -604,7 +642,7 @@ export const adminList = query({
  * the whole document. The same keys as `adminList`.
  */
 export const staffList = query({
-  args: t.Object({ search: t.String(), status: t.Union(assignmentListFilters.map((value) => t.Literal(value))), page: t.Number(), pageSize: t.Number() }),
+  args: t.Object({ search: t.String(), status: literals(assignmentListFilters), page: t.Number(), pageSize: t.Number() }),
   handler: async (ctx, { search, status, page, pageSize }) => {
     await requireStaff(ctx);
     const all = await ctx.db.select().from(assignments).orderBy(...newest);
@@ -706,7 +744,7 @@ async function submissionFor(ctx: QueryCtx, id: string) {
 }
 
 export const submissions = query({
-  args: t.Object({ id: t.String(), search: t.String(), review: t.Union(submissionFilters.map((value) => t.Literal(value))), page: t.Number(), pageSize: t.Number() }),
+  args: t.Object({ id: t.String(), search: t.String(), review: literals(submissionFilters), page: t.Number(), pageSize: t.Number() }),
   handler: async (ctx, { id, search, review, page, pageSize }) => {
     const { assignment, staff } = await requireReviewer(ctx, id);
     const all = (await submissionsOf(ctx, id)).reverse();
@@ -938,4 +976,5 @@ export const assignmentsRoutes = (deps: RouteDeps) => new Elysia({ prefix: "/ass
   .post("/update", serve(deps, update), { body: update.args, detail })
   .post("/setStatus", serve(deps, setStatus), { body: setStatus.args, detail })
   .post("/remove", serve(deps, remove), { body: remove.args, detail })
-  .post("/submitFlag", serve(deps, submitFlag), { body: submitFlag.args, detail });
+  .post("/submitFlag", serve(deps, submitFlag), { body: submitFlag.args, detail })
+  .post("/openTutorial", serve(deps, openTutorial), { body: openTutorial.args, detail });

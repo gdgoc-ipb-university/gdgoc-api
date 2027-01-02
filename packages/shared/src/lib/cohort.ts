@@ -46,12 +46,12 @@ export function validateCohort(values: CohortValues): CohortErrors {
 }
 
 /** Whether an assignment for these roles (absent or empty means every role) is given to a participant with this role. */
-export function inCohortRoles(assignment: { cohortRoles?: string[] }, role: string) {
+export function inCohortRoles(assignment: { cohortRoles?: string[] | null }, role: string) {
   return !assignment.cohortRoles?.length || assignment.cohortRoles.includes(role);
 }
 
 /** The roles a cohort task is for, in words: "Semua peran" or e.g. "Hacker · Hipster". */
-export function cohortRolesLabel(roles: CohortRole[], cohortRoles: string[] | undefined) {
+export function cohortRolesLabel(roles: CohortRole[], cohortRoles: string[] | null | undefined) {
   const chosen = roles.filter((role) => inCohortRoles({ cohortRoles }, role.key));
   return chosen.length === roles.length ? "Semua peran" : chosen.map((role) => role.name).join(" · ");
 }

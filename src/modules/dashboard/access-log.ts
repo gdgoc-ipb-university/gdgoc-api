@@ -8,6 +8,7 @@ import { leagueTeamMembers, leagueTeams } from "../../db/schema/league";
 import { accessLog as log, memberProfiles } from "../../db/schema/members";
 import { assignments, cohorts, enrolments, gatherings } from "../../db/schema/programs";
 import { query, type QueryCtx } from "../../functions";
+import { literals } from "../../literals";
 import { requirePermission } from "../access/permissions";
 
 /** Rows of `table` whose `id` is one of `ids`, by id; one read however many rows a page names. */
@@ -48,7 +49,7 @@ async function people({ db }: QueryCtx, ids: string[]) {
 export const accessLog = query({
   args: t.Object({
     ownerId: t.Optional(t.String()),
-    area: t.Optional(t.Union(accessAreas.map((value) => t.Literal(value)))),
+    area: t.Optional(literals(accessAreas)),
     paginationOpts,
   }),
   handler: async (ctx, { ownerId, area = "all", paginationOpts: { numItems, cursor } }) => {

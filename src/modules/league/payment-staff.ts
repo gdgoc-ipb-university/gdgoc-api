@@ -2,6 +2,7 @@ import { desc, eq, inArray } from "drizzle-orm";
 import { t } from "elysia";
 import { leaguePayments, leagueTeams, leaguePaymentEvents } from "../../db/schema";
 import { query, mutation, type QueryCtx, type MutationCtx } from "../../functions";
+import { literals } from "../../literals";
 import { requirePermission } from "../access/permissions";
 import { logAccess } from "../access/access-log";
 import { logPayment } from "./payment-log";
@@ -51,7 +52,7 @@ async function seasonPayments(ctx: QueryCtx) {
  * is read only for the page's rows.
  */
 export const staffPayments = query({
-  args: t.Object({ search: t.String(), status: t.Union(paymentFilters.map((value) => t.Literal(value))), page: t.Number(), pageSize: t.Number() }),
+  args: t.Object({ search: t.String(), status: literals(paymentFilters), page: t.Number(), pageSize: t.Number() }),
   handler: async (ctx, { search, status, page, pageSize }) => {
     await requirePermission(ctx, "league.view");
     const term = search.slice(0, 80);

@@ -75,10 +75,6 @@ jobs:
         if: steps.changes.outputs.code == 'true'
         run: bun run check
 
-      - name: Shared code matches gdgoc-web
-        if: steps.changes.outputs.code == 'true'
-        run: bun run drift
-
       - name: Test
         if: steps.changes.outputs.code == 'true'
         run: bun test

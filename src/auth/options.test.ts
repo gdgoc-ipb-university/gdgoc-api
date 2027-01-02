@@ -4,7 +4,7 @@ import { betterAuth } from "better-auth/minimal";
 import { CLIENT_IP_HEADER } from "../../packages/shared/src/lib/client-ip";
 import { type TestDatabase, testDatabase } from "../../test/db";
 import { authRateLimit, authSchema, authSession } from "../db/schema/auth";
-import { ACCOUNT_PATHS, HEALTH_CHECKS, ipAddressOptions, rateLimit, SESSION_READS, SIGN_IN_PATHS, sessionCache } from "./options";
+import { ACCOUNT_PATHS, HEALTH_CHECKS, ipAddressOptions, networkOptions, rateLimit, SESSION_READS, SIGN_IN_PATHS, sessionCache } from "./options";
 
 // Ported from gdgoc-web convex/auth.test.ts, case by case, on Postgres instead of Better Auth's memory adapter. Email
 // sign-in stands in for a path that stays limited; Google has made-up credentials, so starting a sign-in only builds
@@ -37,6 +37,18 @@ const post = (auth: Auth, path: string, body: Record<string, unknown>, ip = room
 }));
 const signIn = (auth: Auth, ip = room) => post(auth, "/sign-in/email", { email: "teman@example.com", password: "kata-sandi-uji-123" }, ip);
 const counted = () => t.db.select().from(authRateLimit);
+
+describe("one login across hosts", () => {
+  const siteUrl = "https://www.example.com", advanced = { ipAddress: ipAddressOptions };
+
+  it("trusts the league and shares cookies on the parent domain only when configured", () => {
+    expect(networkOptions({ siteUrl })).toEqual({ trustedOrigins: [siteUrl], advanced });
+    expect(networkOptions({ siteUrl, leagueUrl: "https://league.example.com", cookieDomain: "example.com" })).toEqual({
+      trustedOrigins: [siteUrl, "https://league.example.com"],
+      advanced: { crossSubDomainCookies: { enabled: true, domain: "example.com" }, ...advanced },
+    });
+  });
+});
 
 describe("auth rate limit", () => {
   it("leaves the session check out of the database limit; the Convex token reads went with Convex", () => {

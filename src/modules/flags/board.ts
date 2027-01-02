@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { flagAttempts, flagBoardState, flagSolves } from "../../db/schema/programs";
+import { flagAttempts, flagBoardState, flagSolves, flagTutorialOpens } from "../../db/schema/programs";
 import type { MutationCtx } from "../../functions";
 
 /** How long after a change the stored Challenge board is rebuilt; changes in between share that one rebuild (#624). */
@@ -22,12 +22,13 @@ export async function requestBoardRebuild({ db, scheduler }: MutationCtx) {
 }
 
 /**
- * Account deletion: the member's solves and wrong-try counts. Others keep their points; the rebuild this asks for takes
+ * Account deletion: the member's solves, wrong-try counts and opened tutorials. Others keep their points; the rebuild this asks for takes
  * the member off the stored board and passes first blood to the next solver.
  */
 export async function deleteFlagRows(ctx: MutationCtx, ownerId: string) {
   const solves = await ctx.db.delete(flagSolves).where(eq(flagSolves.ownerId, ownerId)).returning({ id: flagSolves.id });
   const attempts = await ctx.db.delete(flagAttempts).where(eq(flagAttempts.ownerId, ownerId)).returning({ id: flagAttempts.id });
+  const opens = await ctx.db.delete(flagTutorialOpens).where(eq(flagTutorialOpens.ownerId, ownerId)).returning({ id: flagTutorialOpens.assignmentId });
   if (solves.length) await requestBoardRebuild(ctx);
-  return { flagSolves: solves.length, flagAttempts: attempts.length };
+  return { flagSolves: solves.length, flagAttempts: attempts.length, tutorialOpens: opens.length };
 }
