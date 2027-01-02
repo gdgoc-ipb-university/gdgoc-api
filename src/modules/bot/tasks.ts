@@ -24,7 +24,7 @@ export function taskView(task: Task, cohort: Cohort | null, site: SiteLinks) {
     // `roles` are the cohort role keys the task is for; empty means every role.
     cohort: cohort && { id: cohort.id, name: cohort.name, roles: [...(task.cohortRoles ?? [])] },
     // Both null for a task without a deadline (#276).
-    dueAt: task.dueAt ?? null, dueAtIso: task.dueAt === null ? null : new Date(task.dueAt).toISOString(), url: site.page(assignmentPath({ _id: task.id, slug: task.slug ?? undefined })),
+    dueAt: task.dueAt ?? null, dueAtIso: task.dueAt === null ? null : new Date(task.dueAt).toISOString(), url: site.page(assignmentPath(task)),
     publishedAt: task.publishedAt ?? null, updatedAt: task.updatedAt,
   };
 }

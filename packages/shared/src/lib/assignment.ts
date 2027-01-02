@@ -4,7 +4,7 @@ import { richField } from "./rich-text";
 export const assignmentLimits = { title: 160, description: 6000, answer: 5000, fileName: 120, feedback: 2000, maxScore: 1000, rubricCriteria: 8, rubricName: 80 } as const;
 /** Assignments created before scores existed have no `maxScore`; they are graded out of this. */
 export const defaultMaxScore = 100;
-export function assignmentMaxScore(assignment: { maxScore?: number }) { return assignment.maxScore ?? defaultMaxScore; }
+export function assignmentMaxScore(assignment: { maxScore?: number | null }) { return assignment.maxScore ?? defaultMaxScore; }
 export const maxSubmissionFiles = 5;
 export const maxFileBytes = 10 * 1024 * 1024;
 export const pendingFileLifetime = 24 * 60 * 60 * 1000;
@@ -49,10 +49,10 @@ export const defaultAudience: AudienceGroup[] = ["member"];
 /** Assignments from before audiences existed (all of production on 9 Oct 2026) were for the core team. */
 export const legacyAudience: AudienceGroup[] = ["core"];
 
-export function assignmentAudience(assignment: { audience?: AudienceGroup[] }) { return assignment.audience ?? legacyAudience; }
+export function assignmentAudience(assignment: { audience?: AudienceGroup[] | null }) { return assignment.audience ?? legacyAudience; }
 
 /** Whether a member with this community tag is given the assignment. A profile without a tag is in no audience. */
-export function inAudience(assignment: { audience?: AudienceGroup[] }, memberType: string | undefined) {
+export function inAudience(assignment: { audience?: AudienceGroup[] | null }, memberType: string | undefined) {
   return assignmentAudience(assignment).some((group) => group === memberType);
 }
 
@@ -122,8 +122,8 @@ export function slugify(value: string) {
     .replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, maxSlugLength).replace(/-+$/, "");
 }
 
-export function assignmentPath(assignment: { _id: string; slug?: string }) {
-  return `/dashboard/tugas/${assignment.slug ?? assignment._id}`;
+export function assignmentPath(assignment: { id: string; slug?: string | null }) {
+  return `/dashboard/tugas/${assignment.slug ?? assignment.id}`;
 }
 
 export function normalizeAssignment(values: AssignmentValues): AssignmentValues {
